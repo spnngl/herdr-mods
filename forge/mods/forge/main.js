@@ -1,8 +1,9 @@
 // GENERATED from forge/src by `just forge build`, do not edit.
 
 // src/main.ts
-import { View, div } from "gpui-kit";
-import { props } from "herdr";
+import { View, div as div3 } from "gpui-kit";
+import { Input, InputState, ScrollHandle, h_flex as h_flex3, v_flex as v_flex3 } from "gpui-base";
+import { appHome as appHome2, checking, nextCommand, props, settings, watchFolder, window } from "herdr";
 
 // ../node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
@@ -43,6 +44,14 @@ function cleanRegex(source) {
   const start = source.startsWith("^") ? 1 : 0;
   const end = source.endsWith("$") ? source.length - 1 : source.length;
   return source.slice(start, end);
+}
+function floatSafeRemainder(val, step) {
+  const ratio = val / step;
+  const roundedRatio = Math.round(ratio);
+  const tolerance = 4 * Number.EPSILON * Math.max(Math.abs(ratio), 1);
+  if (Math.abs(ratio - roundedRatio) < tolerance)
+    return 0;
+  return ratio - roundedRatio;
 }
 function assignProp(target, prop, value) {
   Object.defineProperty(target, prop, {
@@ -783,6 +792,35 @@ function formatError(error, mapper = (issue) => issue.message) {
   processError(error);
   return fieldErrors;
 }
+function toDotPath(_path) {
+  const segs = [];
+  const path = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path) {
+    if (typeof seg === "number")
+      segs.push(`[${seg}]`);
+    else if (typeof seg === "symbol")
+      segs.push(`[${JSON.stringify(String(seg))}]`);
+    else if (/[^\w$]/.test(seg))
+      segs.push(`[${JSON.stringify(seg)}]`);
+    else {
+      if (segs.length)
+        segs.push(".");
+      segs.push(seg);
+    }
+  }
+  return segs.join("");
+}
+function prettifyError(error) {
+  const lines = [];
+  const issues = [...error.issues].sort((a, b) => (a.path ?? []).length - (b.path ?? []).length);
+  for (const issue of issues) {
+    lines.push(`✖ ${issue.message}`);
+    if (issue.path?.length)
+      lines.push(`  → at ${toDotPath(issue.path)}`);
+  }
+  return lines.join(`
+`);
+}
 
 // ../node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
@@ -983,6 +1021,8 @@ function datetime(args) {
   return new RegExp(`^${dateSource}T(?:${timeRegex})$`);
 }
 var anyString = /^[\s\S]{0,}$/;
+var number = /^-?\d+(?:\.\d+)?$/;
+var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
@@ -997,6 +1037,136 @@ var _whenHasLength = (payload) => {
   const val = payload.value;
   return !nullish(val) && val.length !== undefined;
 };
+var numericOriginMap = {
+  number: "number",
+  bigint: "bigint",
+  object: "date"
+};
+var $ZodCheckLessThan = /* @__PURE__ */ $constructor("$ZodCheckLessThan", (inst, def) => {
+  $ZodCheck.init(inst, def);
+  const origin = numericOriginMap[typeof def.value];
+  inst._zod.check = (payload) => {
+    if (def.inclusive ? payload.value <= def.value : payload.value < def.value) {
+      return;
+    }
+    payload.issues.push({
+      origin: numericOriginMap[typeof payload.value] ?? origin,
+      code: "too_big",
+      maximum: typeof def.value === "object" ? def.value.getTime() : def.value,
+      input: payload.value,
+      inclusive: def.inclusive,
+      inst,
+      continue: !def.abort
+    });
+  };
+});
+var $ZodCheckGreaterThan = /* @__PURE__ */ $constructor("$ZodCheckGreaterThan", (inst, def) => {
+  $ZodCheck.init(inst, def);
+  const origin = numericOriginMap[typeof def.value];
+  inst._zod.check = (payload) => {
+    if (def.inclusive ? payload.value >= def.value : payload.value > def.value) {
+      return;
+    }
+    payload.issues.push({
+      origin: numericOriginMap[typeof payload.value] ?? origin,
+      code: "too_small",
+      minimum: typeof def.value === "object" ? def.value.getTime() : def.value,
+      input: payload.value,
+      inclusive: def.inclusive,
+      inst,
+      continue: !def.abort
+    });
+  };
+});
+var $ZodCheckMultipleOf = /* @__PURE__ */ $constructor("$ZodCheckMultipleOf", (inst, def) => {
+  $ZodCheck.init(inst, def);
+  inst._zod.check = (payload) => {
+    if (typeof payload.value !== typeof def.value)
+      throw new Error("Cannot mix number and bigint in multiple_of check.");
+    const isMultiple = typeof payload.value === "bigint" ? def.value !== BigInt(0) && payload.value % def.value === BigInt(0) : floatSafeRemainder(payload.value, def.value) === 0;
+    if (isMultiple)
+      return;
+    payload.issues.push({
+      origin: typeof payload.value,
+      code: "not_multiple_of",
+      divisor: def.value,
+      input: payload.value,
+      inst,
+      continue: !def.abort
+    });
+  };
+});
+var $ZodCheckNumberFormat = /* @__PURE__ */ $constructor("$ZodCheckNumberFormat", (inst, def) => {
+  $ZodCheck.init(inst, def);
+  def.format = def.format || "float64";
+  const isInt = def.format?.includes("int");
+  const origin = isInt ? "int" : "number";
+  const [minimum, maximum] = NUMBER_FORMAT_RANGES[def.format];
+  inst._zod.check = (payload) => {
+    const input = payload.value;
+    if (isInt) {
+      if (!Number.isInteger(input)) {
+        payload.issues.push({
+          expected: origin,
+          format: def.format,
+          code: "invalid_type",
+          continue: false,
+          input,
+          inst
+        });
+        return;
+      }
+      if (!Number.isSafeInteger(input)) {
+        if (input > 0) {
+          payload.issues.push({
+            input,
+            code: "too_big",
+            maximum: Number.MAX_SAFE_INTEGER,
+            note: "Integers must be within the safe integer range.",
+            inst,
+            origin,
+            inclusive: true,
+            continue: !def.abort
+          });
+        } else {
+          payload.issues.push({
+            input,
+            code: "too_small",
+            minimum: Number.MIN_SAFE_INTEGER,
+            note: "Integers must be within the safe integer range.",
+            inst,
+            origin,
+            inclusive: true,
+            continue: !def.abort
+          });
+        }
+        return;
+      }
+    }
+    if (input < minimum) {
+      payload.issues.push({
+        origin: "number",
+        input,
+        code: "too_small",
+        minimum,
+        inclusive: true,
+        inst,
+        continue: !def.abort
+      });
+    }
+    if (input > maximum) {
+      payload.issues.push({
+        origin: "number",
+        input,
+        code: "too_big",
+        maximum,
+        inclusive: true,
+        inst,
+        continue: !def.abort
+      });
+    }
+  };
+});
 var $ZodCheckMaxLength = /* @__PURE__ */ $constructor("$ZodCheckMaxLength", (inst, def) => {
   var _a;
   $ZodCheck.init(inst, def);
@@ -1707,6 +1877,53 @@ var $ZodJWT = /* @__PURE__ */ $constructor("$ZodJWT", (inst, def) => {
     });
   };
 });
+var $ZodNumber = /* @__PURE__ */ $constructor("$ZodNumber", (inst, def) => {
+  $ZodType.init(inst, def);
+  inst._zod.pattern = number;
+  inst._zod.parse = (payload, _ctx) => {
+    if (def.coerce)
+      try {
+        payload.value = Number(payload.value);
+      } catch (_) {}
+    const input = payload.value;
+    if (typeof input === "number" && !Number.isNaN(input) && Number.isFinite(input)) {
+      return payload;
+    }
+    const received = typeof input === "number" ? Number.isNaN(input) ? "NaN" : !Number.isFinite(input) ? String(input) : undefined : undefined;
+    payload.issues.push({
+      expected: "number",
+      code: "invalid_type",
+      input,
+      inst,
+      ...received ? { received } : {}
+    });
+    return payload;
+  };
+});
+var $ZodNumberFormat = /* @__PURE__ */ $constructor("$ZodNumberFormat", (inst, def) => {
+  $ZodCheckNumberFormat.init(inst, def);
+  $ZodNumber.init(inst, def);
+});
+var $ZodBoolean = /* @__PURE__ */ $constructor("$ZodBoolean", (inst, def) => {
+  $ZodType.init(inst, def);
+  inst._zod.pattern = boolean;
+  inst._zod.parse = (payload, _ctx) => {
+    if (def.coerce)
+      try {
+        payload.value = Boolean(payload.value);
+      } catch (_) {}
+    const input = payload.value;
+    if (typeof input === "boolean")
+      return payload;
+    payload.issues.push({
+      expected: "boolean",
+      code: "invalid_type",
+      input,
+      inst
+    });
+    return payload;
+  };
+});
 var $ZodUnknown = /* @__PURE__ */ $constructor("$ZodUnknown", (inst, def) => {
   $ZodType.init(inst, def);
   inst._zod.parse = (payload) => payload;
@@ -2273,6 +2490,129 @@ function handleIntersectionResults(result, left, right) {
   }
   result.value = merged.data;
   return result;
+}
+var $ZodTuple = /* @__PURE__ */ $constructor("$ZodTuple", (inst, def) => {
+  $ZodType.init(inst, def);
+  const items = def.items;
+  const memo = globalConfig.memoizer;
+  memo?.attach(inst);
+  inst._zod.parse = (payload, ctx) => {
+    const input = payload.value;
+    if (!Array.isArray(input)) {
+      payload.issues.push({
+        input,
+        inst,
+        expected: "tuple",
+        code: "invalid_type"
+      });
+      return payload;
+    }
+    payload.value = memo ? memo.alloc(inst, payload, [], ctx) : [];
+    const proms = [];
+    const optinStart = getTupleOptStart(items, "optin");
+    const optoutStart = getTupleOptStart(items, "optout");
+    if (!def.rest) {
+      if (input.length < optinStart) {
+        payload.issues.push({
+          code: "too_small",
+          minimum: optinStart,
+          inclusive: true,
+          input,
+          inst,
+          origin: "array"
+        });
+        return payload;
+      }
+      if (input.length > items.length) {
+        payload.issues.push({
+          code: "too_big",
+          maximum: items.length,
+          inclusive: true,
+          input,
+          inst,
+          origin: "array"
+        });
+      }
+    }
+    const itemResults = new Array(items.length);
+    const abortEarly = def.rest ? ctx?.abortEarly : undefined;
+    let itemAborted = false;
+    for (let i = 0;i < items.length; i++) {
+      const r = items[i]._zod.run({ value: input[i], issues: [] }, ctx);
+      if (r instanceof Promise) {
+        proms.push(r.then((rr) => {
+          itemResults[i] = rr;
+        }));
+      } else {
+        itemResults[i] = r;
+        if (abortEarly && !itemAborted && r.issues.length)
+          itemAborted = aborted(r);
+      }
+    }
+    if (def.rest && !itemAborted) {
+      let i = items.length - 1;
+      const rest = input.slice(items.length);
+      let seen = payload.issues.length;
+      for (const el of rest) {
+        if (abortEarly && payload.issues.length !== seen) {
+          if (aborted(payload, seen))
+            break;
+          seen = payload.issues.length;
+        }
+        i++;
+        const result = def.rest._zod.run({ value: el, issues: [] }, ctx);
+        if (result instanceof Promise) {
+          proms.push(result.then((r) => handleTupleResult(r, payload, i)));
+        } else {
+          handleTupleResult(result, payload, i);
+        }
+      }
+    }
+    if (proms.length) {
+      return Promise.all(proms).then(() => handleTupleResults(itemResults, payload, items, input, optoutStart));
+    }
+    return handleTupleResults(itemResults, payload, items, input, optoutStart);
+  };
+});
+function getTupleOptStart(items, key) {
+  for (let i = items.length - 1;i >= 0; i--) {
+    const omittable = key === "optin" ? items[i]._zod.optin !== undefined : items[i]._zod.optout === "optional";
+    if (!omittable)
+      return i + 1;
+  }
+  return 0;
+}
+function handleTupleResult(result, final, index) {
+  if (result.issues.length) {
+    final.issues.push(...prefixIssues(index, result.issues));
+  }
+  final.value[index] = result.value;
+}
+function handleTupleResults(itemResults, final, items, input, optoutStart) {
+  for (let i = 0;i < items.length; i++) {
+    const r = itemResults[i];
+    const isPresent = i < input.length;
+    if (!isPresent && i >= optoutStart && items[i]._zod.optin === "optional") {
+      final.value.length = i;
+      break;
+    }
+    if (r.issues.length) {
+      if (!isPresent && i >= optoutStart) {
+        final.value.length = i;
+        break;
+      }
+      final.issues.push(...prefixIssues(i, r.issues));
+    }
+    final.value[i] = r.value;
+  }
+  for (let i = final.value.length - 1;i >= input.length; i--) {
+    if (items[i]._zod.optout === "optional" && final.value[i] === undefined) {
+      final.value.length = i;
+    } else {
+      break;
+    }
+  }
+  return final;
 }
 var $ZodEnum = /* @__PURE__ */ $constructor("$ZodEnum", (inst, def) => {
   $ZodType.init(inst, def);
@@ -3234,6 +3574,24 @@ function _isoDuration(Class, params) {
     ...normalizeParams(params)
   });
 }
+function _number(Class, params) {
+  return new Class(snapshotChecks({ type: "number", checks: [], ...normalizeParams(params) }));
+}
+function _int(Class, params) {
+  return new Class({
+    type: "number",
+    check: "number_format",
+    abort: false,
+    format: "safeint",
+    ...normalizeParams(params)
+  });
+}
+function _boolean(Class, params) {
+  return new Class({
+    type: "boolean",
+    ...normalizeParams(params)
+  });
+}
 function _unknown(Class) {
   return new Class({
     type: "unknown"
@@ -3243,6 +3601,45 @@ function _never(Class, params) {
   return new Class({
     type: "never",
     ...normalizeParams(params)
+  });
+}
+function _lt(value, params) {
+  return new $ZodCheckLessThan({
+    check: "less_than",
+    ...normalizeParams(params),
+    value,
+    inclusive: false
+  });
+}
+function _lte(value, params) {
+  return new $ZodCheckLessThan({
+    check: "less_than",
+    ...normalizeParams(params),
+    value,
+    inclusive: true
+  });
+}
+function _gt(value, params) {
+  return new $ZodCheckGreaterThan({
+    check: "greater_than",
+    ...normalizeParams(params),
+    value,
+    inclusive: false
+  });
+}
+function _gte(value, params) {
+  return new $ZodCheckGreaterThan({
+    check: "greater_than",
+    ...normalizeParams(params),
+    value,
+    inclusive: true
+  });
+}
+function _multipleOf(value, params) {
+  return new $ZodCheckMultipleOf({
+    check: "multiple_of",
+    ...normalizeParams(params),
+    value
   });
 }
 function _maxLength(maximum, params) {
@@ -4035,6 +4432,51 @@ var stringProcessor = (schema, ctx, _json, _params) => {
     }
   }
 };
+var numberProcessor = (schema, ctx, _json, params) => {
+  const json = _json;
+  const { minimum, maximum, multipleOf, exclusiveMaximum, exclusiveMinimum, isInt } = aggregateChecks(schema);
+  json.type = isInt ? "integer" : "number";
+  const exMin = typeof exclusiveMinimum === "number" && exclusiveMinimum >= (minimum ?? Number.NEGATIVE_INFINITY);
+  const exMax = typeof exclusiveMaximum === "number" && exclusiveMaximum <= (maximum ?? Number.POSITIVE_INFINITY);
+  const legacy = ctx.target === "draft-04" || ctx.target === "openapi-3.0";
+  if (exMin) {
+    if (legacy) {
+      json.minimum = exclusiveMinimum;
+      json.exclusiveMinimum = true;
+    } else {
+      json.exclusiveMinimum = exclusiveMinimum;
+    }
+  } else if (typeof minimum === "number") {
+    json.minimum = minimum;
+  }
+  if (exMax) {
+    if (legacy) {
+      json.maximum = exclusiveMaximum;
+      json.exclusiveMaximum = true;
+    } else {
+      json.exclusiveMaximum = exclusiveMaximum;
+    }
+  } else if (typeof maximum === "number") {
+    json.maximum = maximum;
+  }
+  if (multipleOf) {
+    const divisors = new Set;
+    for (const divisor of multipleOf) {
+      if (Number.isFinite(divisor) && divisor !== 0)
+        divisors.add(Math.abs(divisor));
+      else
+        handleUnrepresentable(schema, ctx, json, params, `A multipleOf divisor of ${divisor} cannot be represented in JSON Schema`);
+    }
+    const [first, ...rest] = divisors;
+    if (first !== undefined)
+      json.multipleOf = first;
+    if (rest.length)
+      json.allOf = [...json.allOf ?? [], ...rest.map((m) => ({ multipleOf: m }))];
+  }
+};
+var booleanProcessor = (_schema, _ctx, json, _params) => {
+  json.type = "boolean";
+};
 var neverProcessor = (_schema, _ctx, json, _params) => {
   json.not = {};
 };
@@ -4150,6 +4592,70 @@ var intersectionProcessor = (schema, ctx, json, params) => {
   ];
   json.allOf = allOf;
   ctx.intersections.push(allOf);
+};
+var tupleProcessor = (schema, ctx, _json, params) => {
+  const json = _json;
+  const def = schema._zod.def;
+  json.type = "array";
+  const prefixPath = ctx.target === "draft-2020-12" ? "prefixItems" : "items";
+  const restPath = ctx.target === "draft-2020-12" ? "items" : ctx.target === "openapi-3.0" ? "items" : "additionalItems";
+  const prefixItems = def.items.map((x, i) => processSchema(x, ctx, {
+    ...params,
+    path: [...params.path, prefixPath, i]
+  }));
+  const rest = def.rest ? processSchema(def.rest, ctx, {
+    ...params,
+    path: [...params.path, restPath, ...ctx.target === "openapi-3.0" ? [def.items.length] : []]
+  }) : null;
+  let minItems = def.items.length;
+  while (minItems > 0) {
+    const item = def.items[minItems - 1];
+    const optional = ctx.io === "input" ? inputOptin(item) !== undefined : item._zod.optout === "optional";
+    if (!optional)
+      break;
+    minItems--;
+  }
+  const maxItems = def.items.length;
+  const isClosed = !def.rest;
+  if (ctx.target === "draft-2020-12") {
+    json.prefixItems = prefixItems;
+    if (isClosed) {
+      json.items = false;
+    } else if (rest) {
+      json.items = rest;
+    }
+    if (minItems > 0)
+      json.minItems = minItems;
+    if (isClosed)
+      json.maxItems = maxItems;
+  } else if (ctx.target === "openapi-3.0") {
+    json.items = {
+      anyOf: prefixItems
+    };
+    if (rest) {
+      json.items.anyOf.push(rest);
+    }
+    if (minItems > 0)
+      json.minItems = minItems;
+    if (isClosed)
+      json.maxItems = maxItems;
+  } else {
+    json.items = prefixItems;
+    if (isClosed) {
+      json.additionalItems = false;
+    } else if (rest) {
+      json.additionalItems = rest;
+    }
+    if (minItems > 0)
+      json.minItems = minItems;
+    if (isClosed)
+      json.maxItems = maxItems;
+  }
+  const { minimum, maximum } = aggregateChecks(schema);
+  if (typeof minimum === "number")
+    json.minItems = minimum;
+  if (typeof maximum === "number")
+    json.maxItems = maximum;
 };
 var pendingRecords = new WeakMap;
 var nullableProcessor = (schema, ctx, json, params) => {
@@ -4654,6 +5160,9 @@ var ZodURL = /* @__PURE__ */ $constructor("ZodURL", (inst, def) => {
   $ZodURL.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
+function url(params) {
+  return _url(ZodURL, params);
+}
 var ZodEmoji = /* @__PURE__ */ $constructor("ZodEmoji", (inst, def) => {
   $ZodEmoji.init(inst, def);
   ZodStringFormat.init(inst, def);
@@ -4714,6 +5223,90 @@ var ZodJWT = /* @__PURE__ */ $constructor("ZodJWT", (inst, def) => {
   $ZodJWT.init(inst, def);
   ZodStringFormat.init(inst, def);
 });
+var ZodNumber = /* @__PURE__ */ $constructor("ZodNumber", (inst, def) => {
+  $ZodNumber.init(inst, def);
+  ZodType.init(inst, def);
+  inst._zod.processJSONSchema = (ctx, json, params) => numberProcessor(inst, ctx, json, params);
+  inst.isFinite = true;
+}, /* @__PURE__ */ derived({
+  minValue: (inst) => {
+    const { minimum, exclusiveMinimum } = aggregateChecks(inst);
+    return Math.max(minimum ?? Number.NEGATIVE_INFINITY, exclusiveMinimum ?? Number.NEGATIVE_INFINITY);
+  },
+  maxValue: (inst) => {
+    const { maximum, exclusiveMaximum } = aggregateChecks(inst);
+    return Math.min(maximum ?? Number.POSITIVE_INFINITY, exclusiveMaximum ?? Number.POSITIVE_INFINITY);
+  },
+  isInt: (inst) => {
+    const { isInt, multipleOf } = aggregateChecks(inst);
+    return !!isInt || !!multipleOf?.some(Number.isSafeInteger);
+  },
+  format: (inst) => aggregateChecks(inst).format ?? null
+}, {
+  gt(value, params) {
+    return this.check(_gt(value, params));
+  },
+  gte(value, params) {
+    return this.check(_gte(value, params));
+  },
+  min(value, params) {
+    return this.check(_gte(value, params));
+  },
+  lt(value, params) {
+    return this.check(_lt(value, params));
+  },
+  lte(value, params) {
+    return this.check(_lte(value, params));
+  },
+  max(value, params) {
+    return this.check(_lte(value, params));
+  },
+  int(params) {
+    return this.check(int(params));
+  },
+  safe(params) {
+    return this.check(int(params));
+  },
+  positive(params) {
+    return this.check(_gt(0, params));
+  },
+  nonnegative(params) {
+    return this.check(_gte(0, params));
+  },
+  negative(params) {
+    return this.check(_lt(0, params));
+  },
+  nonpositive(params) {
+    return this.check(_lte(0, params));
+  },
+  multipleOf(value, params) {
+    return this.check(_multipleOf(value, params));
+  },
+  step(value, params) {
+    return this.check(_multipleOf(value, params));
+  },
+  finite() {
+    return this;
+  }
+}));
+function number2(params) {
+  return _number(ZodNumber, params);
+}
+var ZodNumberFormat = /* @__PURE__ */ $constructor("ZodNumberFormat", (inst, def) => {
+  $ZodNumberFormat.init(inst, def);
+  ZodNumber.init(inst, def);
+});
+function int(params) {
+  return _int(ZodNumberFormat, params);
+}
+var ZodBoolean = /* @__PURE__ */ $constructor("ZodBoolean", (inst, def) => {
+  $ZodBoolean.init(inst, def);
+  ZodType.init(inst, def);
+  inst._zod.processJSONSchema = (ctx, json, params) => booleanProcessor(inst, ctx, json, params);
+});
+function boolean2(params) {
+  return _boolean(ZodBoolean, params);
+}
 var ZodUnknown = /* @__PURE__ */ $constructor("ZodUnknown", (inst, def) => {
   $ZodUnknown.init(inst, def);
   ZodType.init(inst, def);
@@ -4814,6 +5407,14 @@ function object(shape, params) {
   };
   return new ZodObject(def);
 }
+function strictObject(shape, params) {
+  return new ZodObject({
+    type: "object",
+    shape,
+    catchall: never(),
+    ...normalizeParams(params)
+  });
+}
 var ZodUnion = /* @__PURE__ */ $constructor("ZodUnion", (inst, def) => {
   $ZodUnion.init(inst, def);
   ZodType.init(inst, def);
@@ -4837,6 +5438,39 @@ function intersection(left, right) {
     type: "intersection",
     left,
     right
+  });
+}
+var ZodTuple = /* @__PURE__ */ $constructor("ZodTuple", (inst, def) => {
+  _ensureDefaultMemoizer();
+  $ZodTuple.init(inst, def);
+  ZodType.init(inst, def);
+  inst._zod.processJSONSchema = (ctx, json, params) => tupleProcessor(inst, ctx, json, params);
+}, {
+  rest(rest) {
+    return this.clone({
+      ...this._zod.def,
+      rest
+    });
+  },
+  partial() {
+    const def = this._zod.def;
+    if (def.checks?.length)
+      throw new Error(".partial() cannot be used on tuple schemas containing refinements");
+    return this.clone({
+      ...def,
+      items: def.items.map((item) => new ZodOptional({ type: "optional", innerType: item }))
+    });
+  }
+});
+function tuple(items, _paramsOrRest, _params) {
+  const hasRest = _paramsOrRest instanceof $ZodType;
+  const params = hasRest ? _params : _paramsOrRest;
+  const rest = hasRest ? _paramsOrRest : null;
+  return new ZodTuple({
+    type: "tuple",
+    items,
+    rest,
+    ...normalizeParams(params)
   });
 }
 var ZodEnum = /* @__PURE__ */ $constructor("ZodEnum", (inst, def) => {
@@ -5064,26 +5698,1160 @@ function parseProps(value) {
   return ForgePropsSchema.parse(value);
 }
 
-// src/main.ts
-class Forge extends View {
-  state = { kind: "booting" };
-  init(given, _cx) {
-    const raw = given ?? props();
-    this.state = { kind: "ready", props: parseProps(raw) };
-  }
-  render() {
-    const root = div().size_full().p(16).child("forge");
-    switch (this.state.kind) {
-      case "booting":
-        return root;
-      case "ready": {
-        const { select } = this.state.props;
-        return select === undefined ? root : root.child(`select: ${select}`);
-      }
-      default:
-        this.state;
-        throw new Error("unknown view state");
+// src/core/selection.ts
+var NO_SELECTION = { id: null, index: 0 };
+function current(rows, selection) {
+  return rows.find((row) => row.id === selection.id) ?? rows[Math.min(selection.index, rows.length - 1)] ?? null;
+}
+function select(rows, row) {
+  return {
+    id: row.id,
+    index: Math.max(rows.findIndex((candidate) => candidate.id === row.id), 0)
+  };
+}
+function move(rows, selection, delta) {
+  const from = current(rows, selection);
+  if (from === null)
+    return NO_SELECTION;
+  const index = Math.min(Math.max(rows.indexOf(from) + delta, 0), rows.length - 1);
+  const to = rows[index];
+  return to === undefined ? NO_SELECTION : { id: to.id, index };
+}
+
+// src/core/model.ts
+var FORGE_KINDS = ["github", "gitlab", "forgejo"];
+var AccountIdSchema = string2().regex(/^[a-z0-9-]+$/, "use lowercase letters, digits and -").brand();
+var PrKeySchema = string2().regex(/^[a-z0-9-]+:[^!]+![1-9][0-9]*$/).brand();
+var MERGE_METHODS = ["merge", "squash", "rebase"];
+var prKey = (account, repo, number) => PrKeySchema.parse(`${account}:${repo.path}!${number}`);
+var ROLES = ["author", "reviewer", "assignee", "mentioned"];
+
+// src/core/view.ts
+var PR_SECTIONS = {
+  review_requested: { title: "Review requested", role: "reviewer" },
+  mine: { title: "Mine", role: "author" },
+  assigned: { title: "Assigned", role: "assignee" },
+  mentioned: { title: "Mentioned", role: "mentioned" }
+};
+function listQuery(sections) {
+  const roles = new Set(sections.flatMap((id) => PR_SECTIONS[id]?.role ?? []));
+  return { roles: ROLES.filter((role) => roles.has(role)), inbox: sections.includes("inbox") };
+}
+function describeError(error) {
+  switch (error.kind) {
+    case "auth":
+      return "the forge rejected the token";
+    case "auth_command": {
+      const why = error.exit === null ? "did not run" : `exited with ${error.exit}`;
+      return error.stderr === "" ? `token_command ${why}` : `token_command ${why}: ${error.stderr}`;
     }
+    case "rate_limited":
+      return "rate limited";
+    case "network":
+      return error.message;
+    case "http":
+      return `HTTP ${error.status}: ${error.message}`;
+    case "schema":
+      return `unexpected answer: ${error.message}`;
+    default:
+      throw new Error("unknown forge error");
+  }
+}
+var UNITS = [
+  ["w", 7 * 24 * 3600000],
+  ["d", 24 * 3600000],
+  ["h", 3600000],
+  ["m", 60000]
+];
+function age(iso, now) {
+  const elapsed = now - Date.parse(iso);
+  for (const [unit, ms] of UNITS)
+    if (elapsed >= ms)
+      return `${Math.floor(elapsed / ms)}${unit}`;
+  return "now";
+}
+var actionable = (pr) => pr.roles.includes("reviewer") || pr.roles.includes("author") && (pr.ci.kind === "known" && pr.ci.state === "failure" || pr.review === "changes_requested") || pr.unread > 0;
+var matches = (filter, ...fields) => filter === "" || fields.some((field) => field.toLowerCase().includes(filter));
+function sorted(fresh, compare) {
+  return fresh.sort(compare);
+}
+var byPriority = (a, b) => Number(actionable(b)) - Number(actionable(a)) || b.updatedAt.localeCompare(a.updatedAt);
+function prRows(section, prs, role, filter, now) {
+  const shown = prs.filter((pr) => pr.roles.includes(role) && matches(filter, pr.repo.path, pr.title, pr.author, `#${pr.number}`));
+  return sorted(shown, byPriority).map((pr) => ({
+    kind: "pr",
+    id: `${section}:${pr.key}`,
+    key: pr.key,
+    repo: pr.repo.path,
+    number: pr.number,
+    title: pr.title,
+    author: pr.author,
+    draft: pr.draft,
+    ci: pr.ci.kind === "known" ? pr.ci.state : null,
+    review: pr.review,
+    conflicts: pr.mergeable === "conflicts",
+    unread: pr.unread,
+    age: age(pr.updatedAt, now),
+    url: pr.url,
+    actionable: actionable(pr)
+  }));
+}
+function inboxRows(items, filter, now) {
+  const shown = items.filter((item) => matches(filter, item.repo.path, item.title));
+  return sorted(shown, (a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => ({
+    kind: "inbox",
+    id: `inbox:${item.account}:${item.id}`,
+    repo: item.repo.path,
+    title: item.title,
+    reason: item.reason,
+    age: age(item.updatedAt, now),
+    url: item.subject.url,
+    key: item.subject.kind === "pr" ? item.subject.key : null
+  }));
+}
+function chip({ account, state, busy }, now) {
+  switch (state.status) {
+    case "loading":
+      return { id: account.id, status: "loading" };
+    case "ok":
+      return { id: account.id, status: "ok", busy };
+    case "error":
+      return {
+        id: account.id,
+        status: "error",
+        message: describeError(state.error),
+        retryInMin: Math.max(Math.ceil((state.retryAt - now) / 60000), 0)
+      };
+    default:
+      throw new Error("unknown account state");
+  }
+}
+var listings = (accounts) => accounts.flatMap(({ state }) => {
+  if (state.status === "ok")
+    return [state.listing];
+  if (state.status === "error" && state.last !== null)
+    return [state.last];
+  return [];
+});
+function listView({ accounts, sections, filter, now }) {
+  const needle = filter.trim().toLowerCase();
+  const shown = listings(accounts);
+  const prs = shown.flatMap((listing) => listing.prs);
+  const inbox = shown.flatMap((listing) => listing.inbox);
+  const views = sections.flatMap((id) => {
+    if (id === "inbox")
+      return [{ id, title: "Inbox", rows: inboxRows(inbox, needle, now) }];
+    const pr = PR_SECTIONS[id];
+    if (pr === undefined)
+      return [];
+    return [{ id, title: pr.title, rows: prRows(id, prs, pr.role, needle, now) }];
+  });
+  return {
+    accounts: accounts.map((entry) => chip(entry, now)),
+    sections: views,
+    rows: views.flatMap((section) => section.rows)
+  };
+}
+var REVIEW_TEXT = {
+  approved: "approved",
+  changes_requested: "changes requested",
+  required: "review required",
+  none: "none"
+};
+var MERGEABLE_TEXT = {
+  clean: "ready",
+  conflicts: "conflicts",
+  blocked: "blocked",
+  behind: "behind its base",
+  unknown: "unknown"
+};
+function prDetail(pr, now) {
+  const fork = pr.head.repo.path === pr.repo.path ? "" : `${pr.head.repo.path}:`;
+  return {
+    title: pr.draft ? `[draft] ${pr.title}` : pr.title,
+    ref: `${pr.repo.path}#${pr.number}`,
+    url: pr.url,
+    facts: [
+      { label: "Author", value: pr.author },
+      { label: "Branch", value: `${fork}${pr.head.branch} → ${pr.base}` },
+      { label: "Review", value: REVIEW_TEXT[pr.review] },
+      { label: "Merge", value: MERGEABLE_TEXT[pr.mergeable] },
+      { label: "CI", value: pr.ci.kind === "known" ? pr.ci.state : "none" },
+      { label: "You are", value: pr.roles.join(", ") },
+      { label: "Updated", value: age(pr.updatedAt, now) },
+      { label: "Unread", value: String(pr.unread) }
+    ]
+  };
+}
+function detailView(accounts, row, now) {
+  if (row.kind === "inbox") {
+    return {
+      title: row.title,
+      ref: row.repo,
+      url: row.url,
+      facts: [
+        { label: "Reason", value: row.reason.replaceAll("_", " ") },
+        { label: "Updated", value: row.age }
+      ]
+    };
+  }
+  const pr = listings(accounts).flatMap((listing) => listing.prs).find((candidate) => candidate.key === row.key);
+  return pr === undefined ? null : prDetail(pr, now);
+}
+
+// src/host/forge.ts
+import { appHome, readTextFile } from "herdr";
+
+// src/core/result.ts
+var ok = (value) => ({ ok: true, value });
+var err = (error) => ({ ok: false, error });
+
+// src/core/auth.ts
+var TIMEOUT_MS = 1e4;
+function createTokens(exec) {
+  const pending = new Map;
+  const known = new Set;
+  const redact = (text) => {
+    let out = text;
+    for (const token of known)
+      out = out.replaceAll(token, "***");
+    return out;
+  };
+  const run = async (account) => {
+    const [command, ...args] = account.tokenCommand;
+    const ran = await exec(command, args, { on: null, timeout: TIMEOUT_MS });
+    if (!ran.ok)
+      return err({ kind: "auth_command", exit: null, stderr: redact(ran.error) });
+    const token = ran.value.stdout.trim();
+    if (ran.value.code !== 0 || token === "") {
+      const stderr = token === "" ? ran.value.stderr : ran.value.stderr.replaceAll(token, "***");
+      return err({ kind: "auth_command", exit: ran.value.code, stderr: redact(stderr).trim() });
+    }
+    known.add(token);
+    return ok(token);
+  };
+  return {
+    token(account) {
+      const cached = pending.get(account.id);
+      if (cached !== undefined)
+        return cached;
+      const started = run(account).then((result) => {
+        if (!result.ok && pending.get(account.id) === started)
+          pending.delete(account.id);
+        return result;
+      });
+      pending.set(account.id, started);
+      return started;
+    },
+    invalidate(id) {
+      pending.delete(id);
+    },
+    redact
+  };
+}
+
+// src/core/config.ts
+var SECTIONS = [
+  "this_space",
+  "review_requested",
+  "mine",
+  "assigned",
+  "mentioned",
+  "pipelines",
+  "inbox"
+];
+var NOTIFY_EVENTS = [
+  "review_requested",
+  "ci_failed",
+  "approved",
+  "changes_requested",
+  "merged",
+  "mentioned"
+];
+var HostSchema = string2().regex(/^[a-z0-9.-]+(?::[0-9]+)?$/i, "a host name, with no scheme or path").transform((host) => host.toLowerCase());
+var ArgvSchema = tuple([string2().min(1)], string2());
+function defaultApi(forge, host) {
+  switch (forge) {
+    case "github":
+      return host === "github.com" ? "https://api.github.com" : `https://${host}/api/v3`;
+    case "gitlab":
+      return `https://${host}/api/v4`;
+    case "forgejo":
+      return `https://${host}/api/v1`;
+    default:
+      throw new Error("unknown forge");
+  }
+}
+var AccountSchema = strictObject({
+  id: AccountIdSchema,
+  forge: _enum(FORGE_KINDS).refine((forge) => forge === "github", "gitlab and forgejo are coming in M2"),
+  host: HostSchema,
+  api: url({ protocol: /^https?$/ }).transform((api) => api.replace(/\/+$/, "")).optional(),
+  token_command: ArgvSchema,
+  ssh_aliases: array(HostSchema).default([]),
+  repos: array(string2().min(1)).default([])
+}).transform((a) => ({
+  id: a.id,
+  forge: a.forge,
+  host: a.host,
+  api: a.api ?? defaultApi(a.forge, a.host),
+  tokenCommand: a.token_command,
+  sshAliases: a.ssh_aliases,
+  repos: a.repos.map((glob) => glob.toLowerCase())
+}));
+var WatchSchema = string2().regex(/^[a-z0-9.-]+(?::[0-9]+)?\/[^@\s/]+(?:\/[^@\s/]+)+@\S+$/i, "use host/owner/repo@branch").transform((entry) => {
+  const at = entry.lastIndexOf("@");
+  const slash = entry.indexOf("/");
+  const repo = entry.slice(0, at).toLowerCase();
+  return {
+    repo: { host: repo.slice(0, slash), path: repo.slice(slash + 1) },
+    branch: entry.slice(at + 1)
+  };
+});
+var ConfigSchema = strictObject({
+  poll_seconds: int().min(10).default(60),
+  poll_hidden_seconds: int().min(60).default(300),
+  accounts: array(AccountSchema).superRefine((accounts, ctx) => {
+    const seen = new Set;
+    for (const [index, account] of accounts.entries()) {
+      if (seen.has(account.id)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `duplicate id "${account.id}"`,
+          path: [index, "id"]
+        });
+      }
+      seen.add(account.id);
+    }
+  }),
+  sections: array(_enum(SECTIONS)).default([...SECTIONS]),
+  watch: array(WatchSchema).default([]),
+  clones: string2().refine((clones) => clones.includes("{path}"), "must contain {path}").default("~/src/{host}/{path}"),
+  agent: strictObject({ argv: ArgvSchema }).optional(),
+  notify: array(_enum(NOTIFY_EVENTS)).default([...NOTIFY_EVENTS]),
+  badge: _enum(["actionable", "unread", "off"]).default("actionable")
+}).transform((c) => ({
+  pollSeconds: c.poll_seconds,
+  pollHiddenSeconds: c.poll_hidden_seconds,
+  accounts: c.accounts,
+  sections: c.sections,
+  watch: c.watch,
+  clones: c.clones,
+  agent: c.agent ?? null,
+  notify: c.notify,
+  badge: c.badge
+}));
+function parseConfig(text) {
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    return err(`forge.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const parsed = ConfigSchema.safeParse(json);
+  return parsed.success ? ok(parsed.data) : err(prettifyError(parsed.error));
+}
+function configState(text) {
+  if (text === null)
+    return { kind: "missing" };
+  const parsed = parseConfig(text);
+  return parsed.ok ? { kind: "ok", config: parsed.value } : { kind: "invalid", message: parsed.error };
+}
+
+// src/core/forges/github.ts
+var SEARCH_PAGE = 50;
+var INBOX_PAGE = 50;
+var MAX_PAGES = 4;
+var NODES_CHUNK = 10;
+var OPEN_PRS = "is:pr is:open archived:false";
+var SEARCHES = {
+  author: "author:@me",
+  reviewer: "review-requested:@me",
+  assignee: "assignee:@me",
+  mentioned: "mentions:@me"
+};
+var SEARCH_QUERY = `query($q: String!, $after: String) {
+  search(type: ISSUE, query: $q, first: ${SEARCH_PAGE}, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { id } }
+  }
+}`;
+var NODES_QUERY = `query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequest {
+      id number title url isDraft updatedAt
+      author { login }
+      repository { nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }
+      headRepository { nameWithOwner }
+      headRefName headRefOid baseRefName
+      reviewDecision mergeable mergeStateStatus
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    }
+  }
+}`;
+var GraphqlErrorsSchema = array(object({ message: string2(), type: string2().optional() })).optional();
+var SearchSchema = object({
+  data: object({
+    search: object({
+      pageInfo: object({ hasNextPage: boolean2(), endCursor: string2().nullable() }),
+      nodes: array(object({ id: string2() }))
+    })
+  }).nullish(),
+  errors: GraphqlErrorsSchema
+});
+var PrNodeSchema = object({
+  id: string2(),
+  number: number2().int().positive(),
+  title: string2(),
+  url: string2(),
+  isDraft: boolean2(),
+  updatedAt: string2(),
+  author: object({ login: string2() }).nullable(),
+  repository: object({
+    nameWithOwner: string2(),
+    mergeCommitAllowed: boolean2(),
+    squashMergeAllowed: boolean2(),
+    rebaseMergeAllowed: boolean2()
+  }),
+  headRepository: object({ nameWithOwner: string2() }).nullable(),
+  headRefName: string2(),
+  headRefOid: string2(),
+  baseRefName: string2(),
+  reviewDecision: string2().nullable(),
+  mergeable: string2(),
+  mergeStateStatus: string2(),
+  commits: object({
+    nodes: array(object({
+      commit: object({ statusCheckRollup: object({ state: string2() }).nullable() })
+    }))
+  })
+});
+var NodesSchema = object({
+  data: object({ nodes: array(PrNodeSchema.nullable()) }).nullish(),
+  errors: GraphqlErrorsSchema
+});
+var NotificationSchema = object({
+  id: string2(),
+  reason: string2(),
+  updated_at: string2(),
+  subject: object({ title: string2(), type: string2(), url: string2().nullable() }),
+  repository: object({ full_name: string2(), html_url: string2() })
+});
+var ROLLUP = {
+  EXPECTED: "queued",
+  PENDING: "running",
+  SUCCESS: "success",
+  FAILURE: "failure",
+  ERROR: "failure"
+};
+var REVIEW = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes_requested",
+  REVIEW_REQUIRED: "required"
+};
+var MERGE_STATE = {
+  CLEAN: "clean",
+  HAS_HOOKS: "clean",
+  UNSTABLE: "clean",
+  DIRTY: "conflicts",
+  BEHIND: "behind",
+  BLOCKED: "blocked",
+  DRAFT: "blocked"
+};
+var HEADERS = {
+  Accept: "application/vnd.github+json",
+  "X-GitHub-Api-Version": "2022-11-28"
+};
+var graphqlUrl = (api) => api.endsWith("/api/v3") ? `${api.slice(0, -"/v3".length)}/graphql` : `${api}/graphql`;
+function errorMessage(text) {
+  try {
+    const parsed = object({ message: string2() }).safeParse(JSON.parse(text));
+    if (parsed.success)
+      return parsed.data.message;
+  } catch {}
+  return text.slice(0, 200);
+}
+async function call(http, request, schema) {
+  const answer = await http(request);
+  if (!answer.ok)
+    return answer;
+  const { status, text } = answer.value;
+  if (status === 401)
+    return err({ kind: "auth" });
+  if ((status === 403 || status === 429) && /rate limit/i.test(text))
+    return err({ kind: "rate_limited" });
+  if (status < 200 || status > 299)
+    return err({ kind: "http", status, message: errorMessage(text) });
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return err({
+      kind: "schema",
+      message: `${request.url} answered with something that is not JSON`
+    });
+  }
+  const parsed = schema.safeParse(body);
+  return parsed.success ? ok(parsed.data) : err({ kind: "schema", message: prettifyError(parsed.error) });
+}
+async function graphql(account, http, query, variables, schema) {
+  const answer = await call(http, {
+    method: "POST",
+    url: graphqlUrl(account.api),
+    headers: { ...HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables })
+  }, schema);
+  if (!answer.ok)
+    return answer;
+  const { data, errors } = answer.value;
+  if (errors !== undefined && errors.length > 0) {
+    if (errors.some((e) => e.type === "RATE_LIMITED"))
+      return err({ kind: "rate_limited" });
+    return err({ kind: "http", status: 200, message: errors.map((e) => e.message).join("; ") });
+  }
+  if (data === null || data === undefined)
+    return err({ kind: "schema", message: "the answer has no data" });
+  return ok(data);
+}
+async function search(account, http, role) {
+  const ids = [];
+  let after = null;
+  for (let page = 0;page < MAX_PAGES; page += 1) {
+    const answer = await graphql(account, http, SEARCH_QUERY, { q: `${OPEN_PRS} ${SEARCHES[role]}`, after }, SearchSchema);
+    if (!answer.ok)
+      return answer;
+    const { nodes, pageInfo } = answer.value.search;
+    ids.push(...nodes.map((node) => node.id));
+    const cursor = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+    if (cursor === null)
+      break;
+    after = cursor;
+  }
+  return ok(ids);
+}
+function toCi(node) {
+  const rollup = node.commits.nodes[0]?.commit.statusCheckRollup ?? null;
+  if (rollup === null)
+    return { kind: "none" };
+  return { kind: "known", state: ROLLUP[rollup.state] ?? "neutral", url: `${node.url}/checks` };
+}
+function toMergeable(node) {
+  if (node.mergeable === "CONFLICTING")
+    return "conflicts";
+  return MERGE_STATE[node.mergeStateStatus] ?? "unknown";
+}
+function toPullRequest(account, node, roles) {
+  const repo = { host: account.host, path: node.repository.nameWithOwner.toLowerCase() };
+  const { mergeCommitAllowed, squashMergeAllowed, rebaseMergeAllowed } = node.repository;
+  const allowed = {
+    merge: mergeCommitAllowed,
+    squash: squashMergeAllowed,
+    rebase: rebaseMergeAllowed
+  };
+  return {
+    key: prKey(account.id, repo, node.number),
+    account: account.id,
+    id: node.id,
+    number: node.number,
+    title: node.title,
+    url: node.url,
+    author: node.author?.login ?? "ghost",
+    draft: node.isDraft,
+    repo,
+    head: {
+      repo: node.headRepository === null ? repo : { host: account.host, path: node.headRepository.nameWithOwner.toLowerCase() },
+      branch: node.headRefName,
+      sha: node.headRefOid
+    },
+    base: node.baseRefName,
+    review: REVIEW[node.reviewDecision ?? ""] ?? "none",
+    mergeable: toMergeable(node),
+    ci: toCi(node),
+    roles: ROLES.filter((role) => roles.has(role)),
+    mergeMethods: MERGE_METHODS.filter((method) => allowed[method]),
+    updatedAt: node.updatedAt,
+    unread: 0
+  };
+}
+async function pullRequests(account, http, roles) {
+  const found = await Promise.all(roles.map((role) => search(account, http, role)));
+  const rolesById = new Map;
+  for (const [i, ids] of found.entries()) {
+    if (!ids.ok)
+      return ids;
+    const role = roles[i];
+    if (role === undefined)
+      continue;
+    for (const id of ids.value)
+      rolesById.set(id, (rolesById.get(id) ?? new Set).add(role));
+  }
+  const ids = [...rolesById.keys()];
+  const chunks = Array.from({ length: Math.ceil(ids.length / NODES_CHUNK) }, (_, i) => ids.slice(i * NODES_CHUNK, (i + 1) * NODES_CHUNK));
+  const answers = await Promise.all(chunks.map((chunk) => graphql(account, http, NODES_QUERY, { ids: chunk }, NodesSchema)));
+  const prs = [];
+  for (const answer of answers) {
+    if (!answer.ok)
+      return answer;
+    for (const node of answer.value.nodes) {
+      if (node !== null)
+        prs.push(toPullRequest(account, node, rolesById.get(node.id) ?? new Set));
+    }
+  }
+  return ok(prs);
+}
+var NUMBER_AT_END = /\/(pulls|issues)\/([1-9][0-9]*)$/;
+function toSubject(account, repo, item) {
+  const htmlRepo = item.repository.html_url;
+  const match = NUMBER_AT_END.exec(item.subject.url ?? "");
+  if (match === null)
+    return { kind: "other", url: htmlRepo };
+  const [, kind, number] = match;
+  if (kind === "pulls") {
+    return {
+      kind: "pr",
+      key: prKey(account.id, repo, Number(number)),
+      url: `${htmlRepo}/pull/${number}`
+    };
+  }
+  return { kind: "other", url: `${htmlRepo}/issues/${number}` };
+}
+async function inbox(account, http) {
+  const items = [];
+  for (let page = 1;page <= MAX_PAGES; page += 1) {
+    const answer = await call(http, {
+      method: "GET",
+      url: `${account.api}/notifications?per_page=${INBOX_PAGE}&page=${page}`,
+      headers: HEADERS
+    }, array(NotificationSchema));
+    if (!answer.ok)
+      return answer;
+    for (const item of answer.value) {
+      const repo = { host: account.host, path: item.repository.full_name.toLowerCase() };
+      items.push({
+        id: item.id,
+        account: account.id,
+        title: item.subject.title,
+        reason: item.reason,
+        repo,
+        subject: toSubject(account, repo, item),
+        updatedAt: item.updated_at
+      });
+    }
+    if (answer.value.length < INBOX_PAGE)
+      break;
+  }
+  return ok(items);
+}
+var github = {
+  async list(account, http, query) {
+    const [prs, items] = await Promise.all([
+      pullRequests(account, http, query.roles),
+      query.inbox ? inbox(account, http) : Promise.resolve(ok([]))
+    ]);
+    if (!prs.ok)
+      return prs;
+    if (!items.ok)
+      return items;
+    const unread = new Map;
+    for (const item of items.value) {
+      if (item.subject.kind === "pr")
+        unread.set(item.subject.key, (unread.get(item.subject.key) ?? 0) + 1);
+    }
+    return ok({
+      prs: prs.value.map((pr) => ({ ...pr, unread: unread.get(pr.key) ?? 0 })),
+      inbox: items.value
+    });
+  }
+};
+
+// src/core/forges/adapter.ts
+var ADAPTERS = {
+  github,
+  gitlab: null,
+  forgejo: null
+};
+function adapterFor(forge) {
+  const adapter = ADAPTERS[forge];
+  if (adapter === null)
+    throw new Error(`no ${forge} adapter before M2`);
+  return adapter;
+}
+
+// src/core/http.ts
+var USER_AGENT = "herdr-forge";
+function authedHttp(fetch2, tokens, account) {
+  const send = async (request, token) => {
+    const answer = await fetch2({
+      ...request,
+      headers: { ...request.headers, Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT }
+    });
+    return answer.ok ? answer : err({ kind: "network", message: tokens.redact(answer.error) });
+  };
+  return async (request) => {
+    const token = await tokens.token(account);
+    if (!token.ok)
+      return token;
+    const answer = await send(request, token.value);
+    if (!answer.ok || answer.value.status !== 401)
+      return answer;
+    tokens.invalidate(account.id);
+    const fresh = await tokens.token(account);
+    if (!fresh.ok)
+      return fresh;
+    return send(request, fresh.value);
+  };
+}
+
+// src/core/store.ts
+var MINUTE = 60000;
+var MAX_DELAY = 15 * MINUTE;
+var nextRetry = (failures, now) => now + Math.min(MINUTE * 2 ** Math.max(failures - 1, 0), MAX_DELAY);
+var COPY_TIMEOUT = 3000;
+function due(state, { now, pollMs, force }) {
+  if (force)
+    return true;
+  switch (state.status) {
+    case "loading":
+      return true;
+    case "ok":
+      return now - state.listing.at >= pollMs;
+    case "error":
+      return now >= state.retryAt;
+    default:
+      throw new Error("unknown account state");
+  }
+}
+var lastListing = (state) => {
+  if (state.status === "ok")
+    return state.listing;
+  if (state.status === "error")
+    return state.last;
+  return null;
+};
+function createStore(deps) {
+  const states = new Map;
+  const flights = new Map;
+  const seen = new WeakMap;
+  let version = 0;
+  const alive = (copy, now) => now - (seen.get(copy) ?? -Infinity) < COPY_TIMEOUT;
+  const state = (id) => states.get(id) ?? { status: "loading" };
+  const start = async (account, flight, force) => {
+    const result = await deps.list(account);
+    if (flights.get(account.id) !== flight)
+      return;
+    flights.delete(account.id);
+    const now = deps.now();
+    const prev = state(account.id);
+    if (result.ok) {
+      states.set(account.id, { status: "ok", listing: { ...result.value, at: now } });
+    } else {
+      const failures = !force && prev.status === "error" ? prev.failures + 1 : 1;
+      states.set(account.id, {
+        status: "error",
+        error: result.error,
+        last: lastListing(prev),
+        failures,
+        retryAt: nextRetry(failures, now)
+      });
+    }
+    version += 1;
+  };
+  return {
+    get version() {
+      return version;
+    },
+    state,
+    busy: (id) => flights.has(id),
+    tick(copy, now) {
+      seen.set(copy, now);
+    },
+    poll(copy, accounts, options) {
+      seen.set(copy, options.now);
+      const ids = new Set(accounts.map((account) => account.id));
+      for (const id of states.keys())
+        if (!ids.has(id))
+          states.delete(id);
+      for (const id of flights.keys())
+        if (!ids.has(id))
+          flights.delete(id);
+      for (const account of accounts) {
+        const flying = flights.get(account.id);
+        if (flying !== undefined && alive(flying.copy, options.now))
+          continue;
+        if (flying === undefined && !due(state(account.id), options))
+          continue;
+        const flight = { copy };
+        flights.set(account.id, flight);
+        version += 1;
+        start(account, flight, options.force);
+      }
+    }
+  };
+}
+
+// src/host/herdr.ts
+import { exec } from "herdr";
+var message = (error) => error instanceof Error ? error.message : String(error);
+var fetches = 0;
+var fetchCount = () => fetches;
+var herdrFetch = async ({ method, url, headers, body }) => {
+  fetches += 1;
+  try {
+    const response = await fetch(url, body === undefined ? { method, headers } : { method, headers, body });
+    return ok({ status: response.status, text: await response.text() });
+  } catch (error) {
+    return err(message(error));
+  }
+};
+var herdrExec = async (command, args, { on, timeout }) => {
+  try {
+    return ok(await exec(command, [...args], { on, timeout }));
+  } catch (error) {
+    return err(message(error));
+  }
+};
+
+// src/host/forge.ts
+function createForge() {
+  const configPath = `${appHome()}/forge.json`;
+  let config = { kind: "loading" };
+  let configText;
+  let configVersion = 0;
+  let tokens = createTokens(herdrExec);
+  const store = createStore({
+    list: (account) => {
+      const sections = config.kind === "ok" ? config.config.sections : [];
+      return adapterFor(account.forge).list(account, authedHttp(herdrFetch, tokens, account), listQuery(sections));
+    },
+    now: Date.now
+  });
+  return {
+    configPath,
+    store,
+    config: () => config,
+    configVersion: () => configVersion,
+    async reloadConfig() {
+      const text = await readTextFile(configPath);
+      if (text === configText)
+        return;
+      configText = text;
+      config = configState(text);
+      tokens = createTokens(herdrExec);
+      configVersion += 1;
+    }
+  };
+}
+var forge;
+function sharedForge() {
+  forge ??= createForge();
+  return forge;
+}
+
+// src/ui/detail.ts
+import { div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+function detail(shown, open, t) {
+  if (shown === null) {
+    return v_flex().p(16).text_color(t.muted_foreground).child("Select a pull request.");
+  }
+  return v_flex().p(16).gap(10).min_w(0).child(div().text_size(12).text_color(t.muted_foreground).child(shown.ref)).child(div().text_size(15).font_semibold().text_color(t.foreground).child(shown.title)).child(v_flex().gap(4).text_size(12).children(shown.facts.map((fact) => h_flex().gap(8).child(div().w(72).flex_none().text_color(t.muted_foreground).child(fact.label)).child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(fact.value))))).child(div().id("forge-open").px(8).py(4).rounded(6).border_1().border_color(t.border).text_size(12).text_color(t.foreground).cursor_pointer().hover((style) => style.bg(t.secondary)).on_click((_event, cx) => open(shown.url, cx)).child("Open in browser  o"));
+}
+
+// src/ui/list.ts
+import { div as div2 } from "gpui-kit";
+import { h_flex as h_flex2, v_flex as v_flex2 } from "gpui-base";
+
+// src/ui/style.ts
+var GREEN = "#3fae6a";
+var AMBER = "#d9a33f";
+function ciMark(state, t) {
+  switch (state) {
+    case "success":
+      return { glyph: "✓", color: GREEN };
+    case "failure":
+      return { glyph: "✗", color: t.destructive };
+    case "running":
+      return { glyph: "●", color: AMBER };
+    case "queued":
+      return { glyph: "○", color: AMBER };
+    case "canceled":
+      return { glyph: "⊘", color: t.muted_foreground };
+    case "manual":
+      return { glyph: "▷", color: t.muted_foreground };
+    case "neutral":
+    case "skipped":
+      return { glyph: "–", color: t.muted_foreground };
+    default:
+      throw new Error("unknown CI state");
+  }
+}
+
+// src/ui/list.ts
+var ROW_HEIGHT = 30;
+function chip2(account, t) {
+  const base = h_flex2().gap(4).px(6).h(20).items_center().rounded(5).border_1().border_color(t.border).text_size(11);
+  switch (account.status) {
+    case "loading":
+      return base.text_color(t.muted_foreground).child(`${account.id} …`);
+    case "ok":
+      return base.text_color(t.foreground).child(account.busy ? `${account.id} ↻` : account.id);
+    case "error": {
+      const retry = account.retryInMin > 0 ? ` · retry in ${account.retryInMin} min` : "";
+      return base.text_color(t.destructive).border_color(t.destructive).child(`${account.id} ⚠ ${account.message}${retry}`);
+    }
+    default:
+      throw new Error("unknown account chip");
+  }
+}
+function chips(accounts, t) {
+  return h_flex2().gap(6).flex_wrap().children(accounts.map((account) => chip2(account, t)));
+}
+var tag = (text, color) => div2().flex_none().text_size(11).text_color(color).child(text);
+function prRow(row, t) {
+  const ci = row.ci === null ? null : ciMark(row.ci, t);
+  return h_flex2().gap(8).child(div2().w(12).flex_none().text_color(ci?.color ?? t.muted_foreground).child(ci?.glyph ?? " ")).child(div2().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}#${row.number}`)).child(div2().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).child(tag(row.author, t.muted_foreground)).child(div2().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+}
+function inboxRow(row, t) {
+  return h_flex2().gap(8).child(div2().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div2().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div2().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+}
+function rowElement(item, { selected, click }, t) {
+  const content = item.kind === "pr" ? prRow(item, t) : inboxRow(item, t);
+  return div2().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content.w_full());
+}
+function sections(view, handlers, t) {
+  const children = [];
+  let selectedChild = -1;
+  for (const section of view.sections) {
+    children.push(h_flex2().px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(section.title).child(String(section.rows.length)));
+    for (const item of section.rows) {
+      if (item.id === handlers.selected?.id)
+        selectedChild = children.length;
+      children.push(rowElement(item, handlers, t));
+    }
+  }
+  if (view.rows.length === 0) {
+    children.push(v_flex2().p(14).text_color(t.muted_foreground).child("Nothing here."));
+  }
+  return { children, selectedChild };
+}
+
+// src/main.ts
+var NARROW = 520;
+var REDRAW_MS = 30000;
+var EXAMPLE = JSON.stringify({
+  accounts: [
+    { id: "gh", forge: "github", host: "github.com", token_command: ["gh", "auth", "token"] }
+  ]
+}, null, 2);
+var zoom = () => {
+  const value = settings()["zoom"];
+  return typeof value === "number" && value > 0 ? value : 1;
+};
+var message2 = (text, t) => div3().p(16).text_color(t.muted_foreground).child(text);
+
+class Forge extends View {
+  handles = null;
+  screen = { kind: "list" };
+  selection = NO_SELECTION;
+  pending = null;
+  filter = "";
+  typing = false;
+  width = Number.POSITIVE_INFINITY;
+  seenVersion = -1;
+  seenConfig = -1;
+  drawnAt = 0;
+  dev = false;
+  init(given, cx) {
+    const raw = given ?? props();
+    this.pending = parseProps(raw).select ?? null;
+    this.dev = appHome2().endsWith("/.dev/home");
+    this.handles = {
+      input: this.filterInput(),
+      focus: cx.focus_handle(),
+      scroll: ScrollHandle.new()
+    };
+    if (checking())
+      return;
+    cx.spawn(async (task) => this.watchConfig(task));
+    cx.spawn(async (task) => this.listenCommands(task));
+    cx.timer.every(1000, (timer) => this.tick(timer, false));
+    this.handles.focus.focus();
+  }
+  async watchConfig(task) {
+    const forge = sharedForge();
+    await forge.reloadConfig();
+    this.tick(task, false);
+    for (;; ) {
+      const changed = await watchFolder(appHome2());
+      if (changed.length === 0)
+        await task.sleep(1000);
+      if (changed.length === 0 || changed.some((path) => path.endsWith("/forge.json"))) {
+        await forge.reloadConfig();
+        this.tick(task, false);
+      }
+    }
+  }
+  async listenCommands(task) {
+    for (;; )
+      if (await nextCommand() === "refresh")
+        this.tick(task, true);
+  }
+  filterInput() {
+    const input = InputState.new({ placeholder: "Filter: repo, title, author, #N" });
+    input.on("change", (_event, cx) => {
+      this.filter = input.value();
+      cx.notify();
+    });
+    input.on("focus", (_event, cx) => {
+      this.typing = true;
+      cx.notify();
+    });
+    input.on("blur", (_event, cx) => {
+      this.typing = false;
+      cx.notify();
+    });
+    input.on("submit", (_event, cx) => {
+      this.handles?.focus.focus();
+      this.openDetail(cx);
+    });
+    return input;
+  }
+  tick(cx, force) {
+    const forge = sharedForge();
+    const now = Date.now();
+    forge.store.tick(this, now);
+    const config = forge.config();
+    const configChanged = forge.configVersion() !== this.seenConfig;
+    this.seenConfig = forge.configVersion();
+    if (config.kind === "ok") {
+      const visible = window()?.visible ?? false;
+      const seconds = visible ? config.config.pollSeconds : config.config.pollHiddenSeconds;
+      forge.store.poll(this, config.config.accounts, {
+        now,
+        pollMs: seconds * 1000,
+        force: force || configChanged
+      });
+    }
+    if (configChanged || forge.store.version !== this.seenVersion || now - this.drawnAt >= REDRAW_MS) {
+      cx.notify();
+    }
+  }
+  listInput(config) {
+    const { store } = sharedForge();
+    return {
+      accounts: config.accounts.map((account) => ({
+        account,
+        state: store.state(account.id),
+        busy: store.busy(account.id)
+      })),
+      sections: config.sections,
+      filter: this.filter,
+      now: Date.now()
+    };
+  }
+  narrow() {
+    return this.width < NARROW;
+  }
+  openDetail(cx) {
+    if (this.narrow())
+      this.screen = { kind: "detail" };
+    cx.notify();
+  }
+  clearFilter(handles) {
+    handles.input.set_value("");
+    this.filter = "";
+    handles.focus.focus();
+  }
+  keyDown(event, cx, handles, view, selected) {
+    const moveBy = (delta) => {
+      this.selection = move(view.rows, this.selection, delta);
+    };
+    const { key } = event;
+    if (key === "up")
+      moveBy(-1);
+    else if (key === "down")
+      moveBy(1);
+    else if (key === "escape" && (this.typing || this.filter !== ""))
+      this.clearFilter(handles);
+    else if (key === "escape")
+      this.screen = { kind: "list" };
+    else if (this.typing)
+      return;
+    else if (key === "k")
+      moveBy(-1);
+    else if (key === "j")
+      moveBy(1);
+    else if (key === "enter")
+      this.openDetail(cx);
+    else if (key === "o" && selected !== null)
+      cx.open_url(selected.url);
+    else if (key === "r")
+      this.tick(cx, true);
+    else if (key === "/")
+      handles.input.focus();
+    else
+      return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+  render(cx) {
+    const t = cx.theme();
+    const now = Date.now();
+    this.drawnAt = now;
+    const forge = sharedForge();
+    this.seenVersion = forge.store.version;
+    const config = forge.config();
+    const root = v_flex3().id("forge").size_full().bg(t.background).text_color(t.foreground).text_size(13).on_size_change((size, sizeCx) => {
+      const width = size.width / zoom();
+      if (width === this.width)
+        return;
+      this.width = width;
+      sizeCx.notify();
+    });
+    if (this.handles === null)
+      return root;
+    switch (config.kind) {
+      case "loading":
+        return root.child(message2("Reading forge.json…", t));
+      case "missing":
+        return root.child(v_flex3().p(16).gap(8).child(`No forge.json yet. Create ${forge.configPath}, for example:`).child(div3().font_family("monospace").text_size(12).text_color(t.muted_foreground).child(EXAMPLE)));
+      case "invalid":
+        return root.child(v_flex3().p(16).gap(8).child(`${forge.configPath} is not valid:`).child(div3().font_family("monospace").text_size(12).text_color(t.destructive).child(config.message)));
+      case "ok":
+        return root.child(this.main(config.config, this.handles, cx, t, now));
+      default:
+        throw new Error("unknown config state");
+    }
+  }
+  main(config, handles, cx, t, now) {
+    if (config.accounts.length === 0)
+      return message2("forge.json lists no accounts.", t);
+    const input = this.listInput(config);
+    const view = listView(input);
+    if (this.pending !== null) {
+      const wanted = view.rows.find((row) => row.kind === "pr" && row.key === this.pending);
+      if (wanted !== undefined) {
+        this.selection = select(view.rows, wanted);
+        this.pending = null;
+        if (this.narrow())
+          this.screen = { kind: "detail" };
+      }
+    }
+    const selected = current(view.rows, this.selection);
+    const pane = detail(selected === null ? null : detailView(input.accounts, selected, now), (url, clickCx) => clickCx.open_url(url), t);
+    const body = this.narrow() && this.screen.kind === "detail" ? pane : this.listPane(view, selected, handles, t);
+    const layout = this.narrow() ? body : h_flex3().flex_1().min_h(0).child(body).child(div3().w(380).flex_none().h_full().border_l(1).border_color(t.border).child(pane));
+    return v_flex3().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected)).child(h_flex3().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(chips(view.accounts, t)).child(div3().flex_1()).when(this.dev, (el) => el.child(div3().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetchCount()}`)))).child(layout);
+  }
+  listPane(view, selected, handles, t) {
+    const click = (row, cx) => {
+      this.selection = select(view.rows, row);
+      this.openDetail(cx);
+    };
+    const { children, selectedChild } = sections(view, { selected, click }, t);
+    if (selectedChild >= 0)
+      handles.scroll.scroll_to_item(selectedChild);
+    return v_flex3().flex_1().min_w(0).h_full().child(h_flex3().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(this.typing ? t.ring : t.border).child(Input.new(handles.input).flex_1().h_full().text_size(12.5))).child(v_flex3().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(handles.scroll).pb(8).children(children));
   }
 }
 export {

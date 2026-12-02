@@ -104,6 +104,12 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
   `:1298`). Check `window()?.visible` to poll gently.
 - A task's `cx` belongs to the copy that started it: `cx.notify()` redraws that
   copy, even when another copy resolved the shared promise.
+- A host call (`fetch`, `exec`, `readTextFile`) belongs to the copy that made
+  it. When that copy closes, or the mod reloads, the promise never settles
+  (herdr-app `crates/herdr-shell/src/host_modules.rs`, `async_function`). A
+  promise shared between copies must not wait for ever on a gone copy: forge's
+  store restarts a request whose copy stopped ticking (`COPY_TIMEOUT`). Only
+  `watchFolder` can be cancelled.
 
 ## Notifications
 
@@ -134,6 +140,10 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
   its own `window`, `fetch` and `console`.
 - `URL` and `URLSearchParams` exist at runtime (`ci-dash` uses both).
   `ci-dash/mods/ci-dash/gh.js:126` reports that there is no `Buffer`.
+- `es2022` has no `Array.prototype.toSorted`; sort a fresh array instead.
+- `gpui-kit` has the elements and `View`; `gpui-base` has the components
+  (`Input`, `InputState`, `ScrollHandle`, `h_flex`, `v_flex`) and the `Theme`
+  that `cx.theme()` returns. A `Color` is a `#rrggbb` string.
 
 ## Patterns worth copying
 
@@ -189,3 +199,9 @@ herdr-app 0.1.18, macOS, 2026-12-02.
   through `run()` in a mod (the toast's click), opens a tab whose copy gets
   `select`.
 - `mod.open {name: "forge"}` opens the `mod.json` overlay.
+- `herdr-app do <command> '<json args>'` takes the arguments as one JSON
+  object after the command name.
+- Copies of one mod share its module: a module-level store and counter are
+  seen by the overlay and every tab.
+- `watchFolder(appHome())` reports `forge.json` written, rewritten and
+  removed.
