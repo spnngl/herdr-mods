@@ -1,0 +1,143 @@
+# Herdr platform facts
+
+What the herdr-app runtime gives a mod, and where it falls short, as it
+affects `forge`. Read it before a step that calls a `herdr` function, `fetch`
+or `exec`.
+
+Sources, as of herdr-app 0.1.18:
+- `~/src/github.com/herdrdev/herdr-app`, cited as `file:line`
+- `~/.config/herdr-app/herdr.d.ts` and `gpui-kit.d.ts`, which the app rewrites on
+  every start
+- Two published mods built on the same runtime, cited by path:
+  - `~/src/github.com/munza/herdr-mods` (`branch-pr`, `better-sidebar`)
+  - `~/src/github.com/cybertron288/herdr-mods/ci-dash`
+
+## Loading and reload
+
+- Herdr loads `mods/<name>/main.js` (`src/mods.rs:421`), an ES module whose
+  default export is a class extending `View`. Relative imports between files
+  work; `branch-pr` and `ci-dash` ship several files.
+- When Herdr loads a mod it writes `gpui-kit.d.ts` and `jsconfig.json` into the
+  mod folder (`src/mods.rs:336`). Through a symlinked mod folder they land in
+  this repo, so `.gitignore` lists them.
+- A copy starts when it is first shown. It stays alive while its block is in
+  the layout, hidden or not. A closed window overlay is gone, so it does not
+  poll; a panel block or a tab does.
+- Saving any file in the mod reloads every copy, and the old timers stop. A
+  value on `globalThis` survives the reload: key it with a versioned
+  `Symbol.for(...)`, and keep the module's top level free of side effects.
+- `herdr-app check <dir>` runs `init()` for real. Guard side effects with
+  `if (checking()) return;`.
+
+## Props
+
+- `init(props, cx)` receives the copy's props. Read them there, once, and keep
+  them: `ci-dash/mods/ci-dash/main.js:83` notes that `props()` called from a
+  later callback can answer for another copy.
+- `props()` is typed `any` and `terminals()` returns `Record<string, any>`
+  (`herdr.d.ts`). Assign the result to `unknown` and parse it with Zod on the
+  same line.
+
+## Commands and overlays
+
+- A mod's own command (`<mod>.<command>`) carries no arguments.
+  `src/window.rs:3273` keeps only the part after the first `.`, and
+  `mods::send_command` delivers that string to the copies that are shown.
+  With no copy shown, `run` fails with an "unknown command" error.
+- `nextCommand(): Promise<string>` hands a copy the next of those strings.
+- `mod.open {name}` takes no props and toggles: on an open overlay it closes
+  it (`src/window.rs:3895`). The overlay spec comes from `mod.json` `overlay`
+  (`fn mod_overlay`, `src/window.rs:5869`).
+- So a notification that opens a PR uses
+  `tab.new {mod: "forge", props: {select: <key>}}`. Each click opens a new
+  tab.
+- `space.new {folder, machine, tab, argv, task}` appends `task` to `argv`. The
+  shipped `worktree` mod passes `argv` through but not `task`, so the prompt
+  goes at the end of `argv`.
+
+## `exec`
+
+```ts
+exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number }): Promise<ExecResult>
+// ExecResult = { code: number; stdout: string; stderr: string }
+```
+
+- It resolves with a non-zero `code`. It rejects only when the program cannot
+  start, the folder is missing or the machine is unreachable.
+- `timeout` defaults to 30 s and is capped at 10 min. Output is capped at
+  8 MiB.
+- No `env` and no stdin. A token in argv shows in `ps`, so tokens never go
+  into argv. `ci-dash/mods/ci-dash/gh.js:40` sets `GH_TOKEN` through
+  `sh -c '…' gh <host> <user> …` to run `gh` as a non-active login.
+- `on` runs on another machine (a space's `machine`) through herdr-core.
+- It runs with the user's environment (HOME, PATH, auth), so `gh auth token`
+  works.
+
+## `fetch`
+
+- Options: `method`, `headers` and `body` only.
+- The response has `status`, `ok`, `url`, `text()` and `json(): unknown`, and
+  no headers: no ETag/304, no `Link` pagination, no rate-limit headers.
+  Paginate with GraphQL cursors, or loop pages until one is shorter than the
+  limit.
+- Requests time out after 30 s, and bodies are capped at 8 MiB.
+- A cross-origin redirect is refused when the request carries an
+  `Authorization` header. GitHub job logs redirect to blob storage.
+
+## Timers and visibility
+
+- No `setTimeout`. Use `cx.timer.every` / `cx.timer.after`, and never keep a
+  `cx` beyond its callback.
+- Timers keep running while the window is hidden (`defaults/AGENTS.md:1145`,
+  `:1298`). Check `window()?.visible` to poll gently.
+- A task's `cx` belongs to the copy that started it: `cx.notify()` redraws that
+  copy, even when another copy resolved the shared promise.
+
+## Notifications
+
+- `notify({title, body, level, timeout, icon, action: {name, args}})` posts an
+  in-app toast (the replaceable `toast` mod). Clicking it runs `action`. It is
+  not a system notification.
+- While the window is hidden only the macOS dock badge (`setBadge`) is seen.
+
+## Storage
+
+- `localStorage` is kept per mod and props, so a panel copy (`{bare: true}`)
+  and a window copy (no props) each have their own.
+- `shared(key)` / `setShared(key, value)` is one persisted value every mod
+  sees; `setShared` re-renders every mod (`herdr.d.ts`).
+  - Herdr writes it to `shared.json` in the app home. An invalid file is kept
+    as `shared.json.corrupt-<time>` and Herdr starts empty (`AGENTS.md`).
+  - Herdr and its default mods use keys of their own (`layout`,
+    `agents.sort`, `workspace.panels`): prefix a mod's keys with its name
+    (`forge.state`).
+- `readTextFile`, `writeTextFile(path, text, expected)` (rejected when the file
+  no longer holds `expected`) and `watchFolder` cover files.
+
+## Types
+
+- `gpui-kit.d.ts` refers to `Crypto`, `globalThis.URL` and `URLSearchParams`,
+  which `lib: ["es2022"]` does not declare. Adding `lib: ["dom"]` clashes with
+  its own `window`, `fetch` and `console`.
+- `URL` and `URLSearchParams` exist at runtime (`ci-dash` uses both).
+  `ci-dash/mods/ci-dash/gh.js:126` reports that there is no `Buffer`.
+
+## Patterns worth copying
+
+- Repo of the focused place: focused pane, then its tab, then its space, with
+  the last folder kept as a fallback (`ci-dash/mods/ci-dash/main.js:37-56`,
+  `location()`).
+- PR status per checkout, polled every 60 s, cached by `gh` argv, keeping the
+  last good status on a network error but never across a branch switch
+  (`better-sidebar/mods/better-sidebar/git/pr-status.js`).
+- One PR state label, in priority order: merged, closed, draft, conflicts,
+  checks failed, changes requested, ready (`mergeStateStatus` CLEAN and
+  approved or no review required), open (`prAppearance`, same file).
+- Messages to agents tell them to treat forge text as data, and not to push,
+  post or resolve threads unless asked (`branch-pr/README.md`).
+- Several `gh` logins: try the active one, then the others, and keep the first
+  that sees the repo (`ci-dash/mods/ci-dash/gh.js`, `resolveRepo`).
+
+## Verified in the app
+
+Step 0 fills this in.
