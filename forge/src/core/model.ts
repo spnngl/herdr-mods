@@ -158,6 +158,75 @@ export interface BranchCi {
   readonly ci: Ci;
 }
 
+/** How a job can be driven from the mod. */
+export type JobControl =
+  /** A GitHub Actions job: its log is readable, and later rerunnable. */
+  | {
+      readonly kind: "github-actions";
+      readonly repo: RepoRef;
+      readonly runId: number;
+      readonly jobId: number;
+    }
+  /** A status or check from another CI: the browser only. */
+  | { readonly kind: "external" };
+
+/** One CI job of a head commit. */
+export interface Job {
+  /** Unique among the commit's jobs. */
+  readonly id: string;
+  readonly name: string;
+  /** The workflow (GitHub Actions), the app of other checks, or `null` for a commit status. */
+  readonly group: string | null;
+  readonly state: CiState;
+  readonly url: string;
+  readonly control: JobControl;
+}
+
+export interface Comment {
+  readonly author: string;
+  /** Markdown. */
+  readonly body: string;
+  /** ISO 8601. */
+  readonly createdAt: string;
+  readonly url: string;
+}
+
+export type Verdict = "approved" | "changes_requested" | "commented" | "dismissed";
+
+/** A PR's conversation, item by item. */
+export type Discussion =
+  | { readonly kind: "comment"; readonly id: string; readonly comment: Comment }
+  /** A review's summary, when it has text. */
+  | {
+      readonly kind: "review";
+      readonly id: string;
+      readonly verdict: Verdict;
+      readonly comment: Comment;
+    }
+  /** Comments on a line of the diff, the first one opening it. */
+  | {
+      readonly kind: "thread";
+      readonly id: string;
+      readonly path: string;
+      readonly line: number | null;
+      readonly resolved: boolean;
+      readonly comments: readonly [Comment, ...Comment[]];
+    };
+
+/** What the list does not carry: fetched for the selected row. */
+export interface Detail {
+  /** Markdown; `null` for a branch, which has none. */
+  readonly body: string | null;
+  /** Oldest first. */
+  readonly discussions: readonly Discussion[];
+  readonly jobs: readonly Job[];
+}
+
+/** A job's log, or why to read it in the browser. */
+export type LogResult =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "browser"; readonly url: string; readonly error: ForgeError | null };
+
 /** One account's answer to a poll. */
 export interface Listing {
   /** Yours, and others' PRs found on a space's branch (with no role). */
@@ -166,6 +235,9 @@ export interface Listing {
   /** The pipelines asked for; a branch the forge does not have is left out. */
   readonly branches: readonly BranchCi[];
 }
+
+/** Orders CI states worst first, as the rollup ranks them. */
+export const byCiRank = (a: CiState, b: CiState): number => CI_RANK[a] - CI_RANK[b];
 
 /** The state CI shows for a set of jobs; `null` when there are none. */
 export function rollupCi(states: Iterable<CiState>): CiState | null {

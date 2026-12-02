@@ -47,6 +47,8 @@ export interface Job<V, E> {
   /** What `load` asks for. A new signature makes the job due. */
   readonly signature: string;
   readonly load: () => Promise<Result<V, E>>;
+  /** Overrides `PollOptions.maxAgeMs` for this job. */
+  readonly maxAgeMs?: number;
 }
 
 export interface PollOptions {
@@ -81,7 +83,7 @@ interface Flight {
 
 function due<V, E>(
   state: EntryState<V, E>,
-  signature: string,
+  { signature, maxAgeMs: own }: Job<V, E>,
   { now, maxAgeMs, force }: PollOptions,
 ): boolean {
   if (force) return true;
@@ -89,7 +91,7 @@ function due<V, E>(
     case "loading":
       return true;
     case "ok":
-      return state.signature !== signature || now - state.at >= maxAgeMs;
+      return state.signature !== signature || now - state.at >= (own ?? maxAgeMs);
     case "error":
       return state.signature !== signature || now >= state.retryAt;
     default:
@@ -154,7 +156,7 @@ export function createStore<V, E>(now: () => number): Store<V, E> {
       for (const job of jobs) {
         const flying = flights.get(job.key);
         if (flying !== undefined && alive(flying.copy, options.now)) continue;
-        if (flying === undefined && !due(state(job.key), job.signature, options)) continue;
+        if (flying === undefined && !due(state(job.key), job, options)) continue;
         const flight: Flight = { copy };
         flights.set(job.key, flight);
         version += 1;
