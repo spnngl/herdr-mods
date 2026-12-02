@@ -126,11 +126,6 @@ describe("parseConfig", () => {
     ["no accounts", {}, ["accounts"]],
     ["a typo", { accounts: [gh], pol_seconds: 5 }, ["pol_seconds"]],
     ["an unknown forge", { accounts: [{ ...gh, forge: "bitbucket" }] }, ["accounts[0].forge"]],
-    [
-      "forgejo before it is built",
-      { accounts: [{ ...gh, forge: "forgejo" }] },
-      ["accounts[0].forge", "coming in M2"],
-    ],
     ["a bad id", { accounts: [{ ...gh, id: "My GH" }] }, ["accounts[0].id", "lowercase letters"]],
     ["an id with a capital first", { accounts: [{ ...gh, id: "Gh" }] }, ["accounts[0].id"]],
     ["an id with a symbol last", { accounts: [{ ...gh, id: "gh!" }] }, ["accounts[0].id"]],

@@ -2,8 +2,15 @@ import { div } from "gpui-kit";
 import type { Context, Element } from "gpui-kit";
 import { Textarea, h_flex, v_flex } from "gpui-base";
 import type { TextareaState, Theme } from "gpui-base";
-import { actionId, actionLabel, handoffId } from "../core/actions";
-import type { Action, ActionStatus, ActionTarget, HandoffOffer, Offers } from "../core/actions";
+import { JOB_KEYS, actionId, actionLabel, handoffId } from "../core/actions";
+import type {
+  Action,
+  ActionStatus,
+  ActionTarget,
+  HandoffOffer,
+  JobActions,
+  Offers,
+} from "../core/actions";
 import { PROMPT_LABEL } from "../core/prompts";
 import type { PromptKind } from "../core/prompts";
 import { AMBER, GREEN, button } from "./style";
@@ -149,22 +156,18 @@ export function actionBar(
     .child(agentMenu(handoff, menu, armed, handlers, t));
 }
 
-/** Re-run and cancel for the job under the cursor. */
+/** Start, re-run and cancel for the job under the cursor. */
 export function jobButtons(
-  actions: readonly (Action | null)[],
+  actions: JobActions,
   armed: string | null,
   handlers: ActionHandlers,
   t: Theme,
 ): Element | null {
-  const shown = actions.flatMap((action) => (action === null ? [] : [action]));
-  if (shown.length === 0) return null;
-  return h_flex()
-    .gap(6)
-    .children(
-      shown.map((action) =>
-        actionButton(action, action.kind === "retry" ? "R" : "C", armed, handlers, t),
-      ),
-    );
+  const shown = JOB_KEYS.flatMap(([kind, key]) => {
+    const action = actions[kind];
+    return action === null ? [] : [actionButton(action, key, armed, handlers, t)];
+  });
+  return shown.length === 0 ? null : h_flex().gap(6).children(shown);
 }
 
 /** The line that says what the last press did. */

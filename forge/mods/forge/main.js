@@ -6237,13 +6237,13 @@ var matches = (filter, ...fields) => filter === "" || fields.some((field) => fie
 var byPriority = (a, b) => Number(actionable(b)) - Number(actionable(a)) || b.updatedAt.localeCompare(a.updatedAt);
 var chipsOf = (spaces, has) => spaces.filter((space) => has(space.repos)).map(({ id, name }) => ({ id, name }));
 function prRows(section, prs, cx) {
-  const shown = prs.filter((pr) => matches(cx.filter, pr.repo.path, pr.title, pr.author, `#${pr.number}`));
+  const shown = prs.filter((pr) => matches(cx.filter, pr.repo.path, pr.title, pr.author, pr.numberLabel, `#${pr.number}`));
   return sorted(shown, byPriority).map((pr) => ({
     kind: "pr",
     id: `${section}:${pr.key}`,
     key: pr.key,
     repo: pr.repo.path,
-    number: pr.number,
+    numberLabel: pr.numberLabel,
     title: pr.title,
     author: pr.author,
     draft: pr.draft,
@@ -6380,7 +6380,7 @@ function prDetail(pr, row, now) {
   const fork = pr.head.repo.path === pr.repo.path ? "" : `${pr.head.repo.path}:`;
   return {
     title: pr.draft ? `[draft] ${pr.title}` : pr.title,
-    ref: `${pr.repo.path}#${pr.number}`,
+    ref: `${pr.repo.path}${pr.numberLabel}`,
     url: pr.url,
     facts: [
       { label: "Author", value: pr.author },
@@ -6545,7 +6545,7 @@ var quote = (text) => text.trim().split(`
 `);
 function about({ subject, branch, readOnly }) {
   const lines = subject.kind === "pr" ? [
-    `PR #${subject.pr.number} in ${repoKey(subject.pr.repo)}: ${subject.pr.url}`,
+    `PR ${subject.pr.numberLabel} in ${repoKey(subject.pr.repo)}: ${subject.pr.url}`,
     `Title: ${subject.pr.title}`,
     `It merges into \`${subject.pr.base}\`. You are on its head, in the local branch \`${branch}\`.`
   ] : [
@@ -6621,7 +6621,8 @@ function actionId(action) {
     case "retry":
       return `retry:${action.scope}:${action.job.id}`;
     case "cancel":
-      return `cancel:${action.job.id}`;
+    case "play":
+      return `${action.kind}:${action.job.id}`;
     case "handoff":
       return handoffId(action.prompt);
     case "approve":
@@ -6702,13 +6703,15 @@ function actionLabel(action, asking) {
       return action.deleteBranch ? `${into} and delete ${action.pr.head.branch}?` : `${into}?`;
     }
     case "approve":
-      return asking ? `Approve #${action.pr.number}?` : "Approve";
+      return asking ? `Approve ${action.pr.numberLabel}?` : "Approve";
     case "retry":
       if (action.scope === "failed")
         return asking ? "Re-run failed jobs?" : "Re-run failed";
       return asking ? `Re-run ${action.job.name}?` : "Re-run";
     case "cancel":
       return asking ? "Cancel the run?" : "Cancel run";
+    case "play":
+      return asking ? `Start ${action.job.name}?` : "Start";
     case "comment":
       return "Comment";
     case "read":
@@ -6728,6 +6731,7 @@ var RUNNING = {
   read: "Marking read…",
   retry: "Re-running…",
   cancel: "Canceling…",
+  play: "Starting…",
   handoff: "Preparing…"
 };
 var DONE = {
@@ -6737,6 +6741,7 @@ var DONE = {
   read: "Marked read ✓",
   retry: "Re-run started ✓",
   cancel: "Cancel sent ✓",
+  play: "Started ✓",
   handoff: "Agent started ✓"
 };
 var doneText = (action) => action.kind === "handoff" && action.prompt === null ? "Checked out ✓" : DONE[action.kind];
@@ -6823,21 +6828,32 @@ function offers(target, input) {
     handoff: handoffOffer({ kind: "pr", pr }, input)
   };
 }
+var NO_JOB_ACTIONS = { retry: null, cancel: null, play: null };
+var JOB_KEYS = [
+  ["play", "P"],
+  ["retry", "R"],
+  ["cancel", "C"]
+];
 function jobActions(job) {
   if (!controlled(job))
-    return { retry: null, cancel: null };
+    return NO_JOB_ACTIONS;
   switch (job.state) {
     case "queued":
     case "running":
+      return { ...NO_JOB_ACTIONS, cancel: { kind: "cancel", job } };
     case "manual":
-      return { retry: null, cancel: { kind: "cancel", job } };
+      return {
+        ...NO_JOB_ACTIONS,
+        cancel: { kind: "cancel", job },
+        play: job.control.playable ? { kind: "play", job } : null
+      };
     case "failure":
     case "canceled":
-      return { retry: { kind: "retry", job, scope: "failed" }, cancel: null };
+      return { ...NO_JOB_ACTIONS, retry: { kind: "retry", job, scope: "failed" } };
     case "success":
     case "skipped":
     case "neutral":
-      return { retry: { kind: "retry", job, scope: "job" }, cancel: null };
+      return { ...NO_JOB_ACTIONS, retry: { kind: "retry", job, scope: "job" } };
     default:
       job.state;
       throw new Error("unknown CI state");
@@ -7086,10 +7102,487 @@ async function send(http, headers, method, url, body) {
 }
 var chunked = (items, size) => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
 
+// src/core/forges/forgejo.ts
+var PAGE = 50;
+var MAX_PAGES = 4;
+var BATCH = 10;
+var MAX_AGE = 600000;
+var STATUS_GRACE = 600000;
+var BRANCH_PULLS = 50;
+var ROLE_FLAGS = {
+  author: "created",
+  reviewer: "review_requested",
+  assignee: "assigned",
+  mentioned: "mentioned"
+};
+var UserSchema = object({ login: string2() });
+var IssueSchema = object({
+  number: number2().int().positive(),
+  updated_at: string2(),
+  repository: object({ full_name: string2() })
+});
+var MergeOptionsSchema = object({
+  full_name: string2(),
+  allow_merge_commits: boolean2().catch(true),
+  allow_squash_merge: boolean2().catch(true),
+  allow_rebase: boolean2().catch(true),
+  default_merge_style: string2().catch("merge")
+});
+var PullSchema = object({
+  id: number2(),
+  number: number2().int().positive(),
+  title: string2(),
+  body: string2().nullable().catch(null),
+  html_url: string2(),
+  draft: boolean2().catch(false),
+  updated_at: string2(),
+  mergeable: boolean2(),
+  user: UserSchema.nullable(),
+  head: object({
+    ref: string2(),
+    sha: string2(),
+    repo: object({ full_name: string2() }).nullable()
+  }),
+  base: object({ ref: string2(), repo: MergeOptionsSchema }),
+  requested_reviewers: array(UserSchema).nullable().catch(null)
+});
+var ReviewSchema = object({
+  id: number2(),
+  state: string2(),
+  body: string2(),
+  user: UserSchema.nullable(),
+  dismissed: boolean2().catch(false),
+  submitted_at: string2(),
+  html_url: string2(),
+  comments_count: number2().catch(0)
+});
+var StatusSchema = object({
+  status: string2(),
+  context: string2(),
+  target_url: string2().nullable().catch(null)
+});
+var CombinedSchema = object({
+  state: string2(),
+  sha: string2(),
+  statuses: array(StatusSchema).nullable()
+});
+var CommentSchema = object({
+  id: number2(),
+  body: string2(),
+  user: UserSchema.nullable(),
+  created_at: string2(),
+  html_url: string2()
+});
+var ReviewCommentSchema = CommentSchema.extend({
+  path: string2(),
+  position: number2().catch(0),
+  original_position: number2().catch(0),
+  resolver: UserSchema.nullable().catch(null)
+});
+var NotificationSchema = object({
+  id: number2(),
+  updated_at: string2(),
+  subject: object({ title: string2(), type: string2(), html_url: string2() }),
+  repository: object({ full_name: string2(), html_url: string2() })
+});
+var STATUS = {
+  pending: "running",
+  success: "success",
+  failure: "failure",
+  error: "failure",
+  warning: "neutral"
+};
+var STYLE = {
+  merge: "merge",
+  squash: "squash",
+  rebase: "rebase"
+};
+var VERDICT = {
+  APPROVED: "approved",
+  REQUEST_CHANGES: "changes_requested",
+  COMMENT: "commented"
+};
+var HEADERS = { Accept: "application/json" };
+var webOrigin = (account) => account.api.replace(/\/api\/v1$/, "");
+var repoApi = (account, path) => `${account.api}/repos/${path}`;
+var repoOf = (account, fullName) => ({
+  host: account.host,
+  path: fullName.toLowerCase()
+});
+async function everyPage(http, url, item) {
+  const schema = array(item);
+  const items = [];
+  for (let page = 1;page <= MAX_PAGES; page += 1) {
+    const answer = await call(http, { method: "GET", url: `${url}&limit=${PAGE}&page=${page}`, headers: HEADERS }, schema);
+    if (!answer.ok)
+      return answer;
+    items.push(...answer.value);
+    if (answer.value.length < PAGE)
+      break;
+  }
+  return ok(items);
+}
+var get = async (http, url, schema) => call(http, { method: "GET", url, headers: HEADERS }, schema);
+var toCi = (combined, url) => (combined.statuses ?? []).length === 0 ? { kind: "none" } : { kind: "known", state: STATUS[combined.state] ?? "neutral", url };
+function toReview(pull, reviews) {
+  const last = new Map;
+  for (const review of reviews) {
+    const login = review.user?.login ?? "ghost";
+    if (review.dismissed)
+      last.delete(login);
+    else if (review.state === "APPROVED" || review.state === "REQUEST_CHANGES")
+      last.set(login, review.state);
+  }
+  const says = [...last.values()];
+  if (says.includes("REQUEST_CHANGES"))
+    return "changes_requested";
+  if (says.includes("APPROVED"))
+    return "approved";
+  const asked = (pull.requested_reviewers ?? []).length > 0 || reviews.some((review) => review.state === "REQUEST_REVIEW");
+  return asked ? "required" : "none";
+}
+function mergeMethods(pull) {
+  const options = pull.base.repo;
+  const allowed = [
+    ["merge", options.allow_merge_commits],
+    ["squash", options.allow_squash_merge],
+    ["rebase", options.allow_rebase]
+  ].flatMap(([method, allow]) => allow ? [method] : []);
+  const preferred = allowed.find((method) => STYLE[method] === options.default_merge_style);
+  return preferred === undefined ? allowed : [preferred, ...allowed.filter((method) => method !== preferred)];
+}
+function toPullRequest(account, pull, extra) {
+  const repo = repoOf(account, pull.base.repo.full_name);
+  return {
+    key: prKey(account.id, repo, pull.number),
+    account: account.id,
+    id: String(pull.id),
+    number: pull.number,
+    numberLabel: `#${pull.number}`,
+    title: pull.title,
+    url: pull.html_url,
+    author: pull.user?.login ?? "ghost",
+    draft: pull.draft,
+    repo,
+    head: {
+      repo: pull.head.repo === null ? repo : repoOf(account, pull.head.repo.full_name),
+      branch: pull.head.ref,
+      sha: pull.head.sha
+    },
+    base: pull.base.ref,
+    review: toReview(pull, extra.reviews),
+    mergeable: pull.mergeable ? "clean" : "conflicts",
+    ci: extra.ci,
+    roles: ROLES.filter((role) => extra.roles.has(role)),
+    mergeMethods: mergeMethods(pull),
+    updatedAt: pull.updated_at,
+    unread: 0
+  };
+}
+var PULL_URL = /\/pulls\/([1-9][0-9]*)(?:[/?#]|$)/;
+function toItem(account, item) {
+  const repo = repoOf(account, item.repository.full_name);
+  const url = item.subject.html_url === "" ? item.repository.html_url : item.subject.html_url;
+  const number = PULL_URL.exec(url)?.[1];
+  const subject = number === undefined ? { kind: "other", url } : { kind: "pr", key: prKey(account.id, repo, Number(number)), url };
+  return {
+    id: String(item.id),
+    account: account.id,
+    title: item.subject.title,
+    reason: item.subject.type.toLowerCase(),
+    repo,
+    subject,
+    updatedAt: item.updated_at
+  };
+}
+async function inBatches(items, work) {
+  const done = [];
+  for (const batch of chunked(items, BATCH)) {
+    const answers = await Promise.all(batch.map(work));
+    for (const answer of answers) {
+      if (!answer.ok)
+        return answer;
+      done.push(answer.value);
+    }
+  }
+  return ok(done);
+}
+function prune(cache, at) {
+  for (const [key, entry] of cache)
+    if (at - entry.at >= MAX_AGE)
+      cache.delete(key);
+}
+function createForgejo(now) {
+  const pulls = new Map;
+  const statuses = new Map;
+  function pollAt() {
+    const at = now();
+    prune(pulls, at);
+    prune(statuses, at);
+    return at;
+  }
+  async function pullOf(account, http, key, found, at) {
+    const updatedAt = found.kind === "issue" ? found.updatedAt : found.pull.updated_at;
+    const cached = pulls.get(key);
+    if (cached !== undefined && cached.updatedAt === updatedAt)
+      return ok(found.kind === "pull" ? { ...cached, pull: found.pull } : cached);
+    const api = found.kind === "issue" ? `${repoApi(account, found.repo)}/pulls/${found.number}` : `${repoApi(account, found.pull.base.repo.full_name)}/pulls/${found.pull.number}`;
+    const [pull, reviews] = await Promise.all([
+      found.kind === "issue" ? get(http, api, PullSchema) : Promise.resolve(ok(found.pull)),
+      get(http, `${api}/reviews?limit=${PAGE}`, array(ReviewSchema))
+    ]);
+    if (!pull.ok)
+      return pull;
+    if (!reviews.ok)
+      return reviews;
+    const entry = { updatedAt, at, pull: pull.value, reviews: reviews.value };
+    pulls.set(key, entry);
+    return ok(entry);
+  }
+  async function statusOf(account, http, pull, at) {
+    const repo = pull.base.repo.full_name;
+    const key = `${account.id}:${repo}@${pull.head.sha}`;
+    const cached = statuses.get(key);
+    if (cached !== undefined) {
+      const { combined } = cached;
+      const settled = (combined.statuses ?? []).length === 0 ? at - Date.parse(pull.updated_at) >= STATUS_GRACE : combined.state !== "pending";
+      if (settled)
+        return ok(combined);
+    }
+    const combined = await get(http, `${repoApi(account, repo)}/commits/${pull.head.sha}/status`, CombinedSchema);
+    if (combined.ok)
+      statuses.set(key, { at, combined: combined.value });
+    return combined;
+  }
+  async function complete(account, http, key, found, roles, at) {
+    const entry = await pullOf(account, http, key, found, at);
+    if (!entry.ok)
+      return entry;
+    const { pull, reviews } = entry.value;
+    const combined = await statusOf(account, http, pull, at);
+    if (!combined.ok)
+      return combined;
+    return ok(toPullRequest(account, pull, { reviews, ci: toCi(combined.value, pull.html_url), roles }));
+  }
+  async function list(account, http, query) {
+    const search = `${account.api}/repos/issues/search?type=pulls&state=open`;
+    const [found, notifications] = await Promise.all([
+      Promise.all(query.roles.map(async (role) => ({
+        role,
+        answer: await everyPage(http, `${search}&${ROLE_FLAGS[role]}=true`, IssueSchema)
+      }))),
+      query.inbox ? everyPage(http, `${account.api}/notifications?status-types=unread`, NotificationSchema) : Promise.resolve(ok([]))
+    ]);
+    if (!notifications.ok)
+      return notifications;
+    const issues = new Map;
+    for (const { role, answer } of found) {
+      if (!answer.ok)
+        return answer;
+      for (const issue of answer.value) {
+        const key = prKey(account.id, repoOf(account, issue.repository.full_name), issue.number);
+        const known = issues.get(key);
+        if (known === undefined)
+          issues.set(key, { issue, roles: new Set([role]) });
+        else
+          known.roles.add(role);
+      }
+    }
+    const at = pollAt();
+    const prs = await inBatches([...issues.entries()], async ([key, { issue, roles }]) => complete(account, http, key, {
+      kind: "issue",
+      repo: issue.repository.full_name,
+      number: issue.number,
+      updatedAt: issue.updated_at
+    }, roles, at));
+    if (!prs.ok)
+      return prs;
+    return ok({ prs: prs.value, inbox: notifications.value.map((item) => toItem(account, item)) });
+  }
+  return {
+    list,
+    async branchPrs(account, http, refs) {
+      const byRepo = groupBy(refs, (ref) => ref.repo.path);
+      const at = pollAt();
+      const answers = await inBatches([...byRepo.entries()], async ([path, wanted]) => {
+        const answer = await get(http, `${repoApi(account, path)}/pulls?state=open&limit=${BRANCH_PULLS}`, array(PullSchema));
+        if (!answer.ok && answer.error.kind === "http" && answer.error.status === 404)
+          return ok([]);
+        if (!answer.ok)
+          return answer;
+        const branches = new Set(wanted.map((ref) => ref.branch));
+        return inBatches(answer.value.filter((pull) => branches.has(pull.head.ref)), async (pull) => complete(account, http, prKey(account.id, repoOf(account, pull.base.repo.full_name), pull.number), { kind: "pull", pull }, new Set, at));
+      });
+      return answers.ok ? ok(answers.value.flat()) : answers;
+    },
+    async branchCi(account, http, refs) {
+      const answers = await inBatches(refs, async (ref) => {
+        const answer = await get(http, `${repoApi(account, ref.repo.path)}/commits/${encodeURIComponent(ref.branch)}/status`, CombinedSchema);
+        if (!answer.ok && answer.error.kind === "http" && answer.error.status === 404)
+          return ok([]);
+        if (!answer.ok)
+          return answer;
+        if (answer.value.sha === "")
+          return ok([]);
+        const url = `${webOrigin(account)}/${ref.repo.path}/commit/${answer.value.sha}`;
+        return ok([{ ref, url, ci: toCi(answer.value, url) }]);
+      });
+      return answers.ok ? ok(answers.value.flat()) : answers;
+    },
+    async detail(account, http, pr) {
+      const api = `${repoApi(account, pr.repo.path)}/pulls/${pr.number}`;
+      const [pull, comments, reviews, combined] = await Promise.all([
+        get(http, api, PullSchema),
+        get(http, `${repoApi(account, pr.repo.path)}/issues/${pr.number}/comments`, array(CommentSchema)),
+        get(http, `${api}/reviews?limit=${PAGE}`, array(ReviewSchema)),
+        get(http, `${repoApi(account, pr.repo.path)}/commits/${pr.head.sha}/status`, CombinedSchema)
+      ]);
+      if (!pull.ok)
+        return pull;
+      if (!comments.ok)
+        return comments;
+      if (!reviews.ok)
+        return reviews;
+      if (!combined.ok)
+        return combined;
+      const lines = await Promise.all(reviews.value.filter((review) => review.comments_count > 0).map(async (review) => get(http, `${api}/reviews/${review.id}/comments`, array(ReviewCommentSchema))));
+      const onLines = [];
+      for (const answer of lines) {
+        if (!answer.ok)
+          return answer;
+        onLines.push(...answer.value);
+      }
+      const discussions = [
+        ...comments.value.map((comment) => ({
+          kind: "comment",
+          id: `comment:${comment.id}`,
+          comment: toComment(comment)
+        })),
+        ...reviews.value.flatMap((review) => {
+          const verdict = review.dismissed ? "dismissed" : VERDICT[review.state];
+          if (verdict === undefined || review.body === "" && verdict === "commented")
+            return [];
+          return [
+            {
+              kind: "review",
+              id: `review:${review.id}`,
+              verdict,
+              comment: {
+                author: review.user?.login ?? "ghost",
+                body: review.body,
+                createdAt: review.submitted_at,
+                url: review.html_url
+              }
+            }
+          ];
+        }),
+        ...toThreads(onLines)
+      ];
+      return ok({
+        body: pull.value.body ?? "",
+        discussions: sorted(discussions, (a, b) => createdAt(a).localeCompare(createdAt(b))),
+        jobs: toJobs(combined.value, pr.url)
+      });
+    },
+    async branchDetail(account, http, ref) {
+      const combined = await get(http, `${repoApi(account, ref.repo.path)}/commits/${encodeURIComponent(ref.branch)}/status`, CombinedSchema);
+      if (!combined.ok)
+        return combined;
+      if (combined.value.sha === "")
+        return err({ kind: "http", status: 404, message: "the branch is gone" });
+      const url = `${webOrigin(account)}/${ref.repo.path}/commit/${combined.value.sha}`;
+      return ok({ body: null, discussions: [], jobs: toJobs(combined.value, url) });
+    },
+    log: async (_account, _ports, job) => ({ kind: "browser", url: job.url, error: null }),
+    async merge(account, http, pr, method, deleteBranch) {
+      const merged = await send(http, HEADERS, "POST", `${repoApi(account, pr.repo.path)}/pulls/${pr.number}/merge`, {
+        Do: STYLE[method],
+        head_commit_id: pr.head.sha,
+        delete_branch_after_merge: deleteBranch
+      });
+      if (!merged.ok && merged.error.kind === "http" && merged.error.status === 409)
+        return err({ kind: "changed" });
+      return merged;
+    },
+    async approve(account, http, pr) {
+      return send(http, HEADERS, "POST", `${repoApi(account, pr.repo.path)}/pulls/${pr.number}/reviews`, {
+        event: "APPROVED",
+        body: "",
+        commit_id: pr.head.sha
+      });
+    },
+    async comment(account, http, pr, body) {
+      return send(http, HEADERS, "POST", `${repoApi(account, pr.repo.path)}/issues/${pr.number}/comments`, { body });
+    },
+    async markRead(account, http, threads) {
+      const answers = await Promise.all(threads.map(async (id) => send(http, HEADERS, "PATCH", `${account.api}/notifications/threads/${id}?to-status=read`)));
+      return answers.find((answer) => !answer.ok) ?? ok(undefined);
+    },
+    retry: async () => err(UNCONTROLLED),
+    cancel: async () => err(UNCONTROLLED),
+    play: async () => err(UNCONTROLLED),
+    pullRef: (number) => `refs/pull/${number}/head`
+  };
+}
+var UNCONTROLLED = {
+  kind: "http",
+  status: 501,
+  message: "Forgejo CI is run from its web page"
+};
+var toComment = (comment) => ({
+  author: comment.user?.login ?? "ghost",
+  body: comment.body,
+  createdAt: comment.created_at,
+  url: comment.html_url
+});
+function groupBy(items, key) {
+  const groups = new Map;
+  for (const item of items) {
+    const at = key(item);
+    const group = groups.get(at);
+    if (group === undefined)
+      groups.set(at, [item]);
+    else
+      group.push(item);
+  }
+  return groups;
+}
+var lineOf = (comment) => comment.position === 0 ? comment.original_position : comment.position;
+var createdAt = (discussion) => discussion.kind === "thread" ? discussion.comments[0].createdAt : discussion.comment.createdAt;
+function toThreads(comments) {
+  const lines = groupBy(sorted([...comments], (a, b) => a.created_at.localeCompare(b.created_at)), (comment) => `${comment.path}\x00${lineOf(comment)}`);
+  return [...lines.values()].map((thread) => {
+    const [first, ...rest] = thread;
+    const line = lineOf(first);
+    return {
+      kind: "thread",
+      id: `thread:${first.id}`,
+      path: first.path,
+      line: line === 0 ? null : line,
+      resolved: thread.some((comment) => comment.resolver !== null),
+      comments: [toComment(first), ...rest.map(toComment)]
+    };
+  });
+}
+function toJobs(combined, fallbackUrl) {
+  return (combined.statuses ?? []).map((status) => {
+    const cut = status.context.indexOf(" / ");
+    return {
+      id: `status:${status.context}`,
+      name: cut === -1 ? status.context : status.context.slice(cut + 3),
+      group: cut === -1 ? null : status.context.slice(0, cut),
+      state: STATUS[status.status] ?? "neutral",
+      url: status.target_url === null || status.target_url === "" ? fallbackUrl : status.target_url,
+      control: { kind: "external" }
+    };
+  });
+}
+var forgejo = createForgejo(Date.now);
+
 // src/core/forges/github.ts
 var SEARCH_PAGE = 50;
 var INBOX_PAGE = 50;
-var MAX_PAGES = 4;
+var MAX_PAGES2 = 4;
 var NODES_CHUNK = 10;
 var BRANCH_CHUNK = 5;
 var BRANCH_PRS = 3;
@@ -7230,7 +7723,7 @@ var ChecksSchema = object({
     contexts: array(object({ context: string2(), state: string2(), targetUrl: string2().nullable() }))
   }).nullable()
 });
-var CommentSchema = object({
+var CommentSchema2 = object({
   author: object({ login: string2() }).nullable(),
   body: string2(),
   createdAt: string2(),
@@ -7240,9 +7733,9 @@ var DetailSchema = object({
   data: object({
     node: object({
       body: string2(),
-      comments: object({ nodes: array(CommentSchema.extend({ id: string2() })) }),
+      comments: object({ nodes: array(CommentSchema2.extend({ id: string2() })) }),
       reviews: object({
-        nodes: array(CommentSchema.extend({ id: string2(), state: string2() }))
+        nodes: array(CommentSchema2.extend({ id: string2(), state: string2() }))
       }),
       reviewThreads: object({
         nodes: array(object({
@@ -7250,7 +7743,7 @@ var DetailSchema = object({
           isResolved: boolean2(),
           path: string2(),
           line: number2().int().nullable(),
-          comments: object({ nodes: array(CommentSchema) })
+          comments: object({ nodes: array(CommentSchema2) })
         }))
       }),
       commits: object({ nodes: array(object({ commit: ChecksSchema })) })
@@ -7271,7 +7764,7 @@ var BranchDetailSchema = object({
   }).nullish(),
   errors: GraphqlErrorsSchema
 });
-var NotificationSchema = object({
+var NotificationSchema2 = object({
   id: string2(),
   reason: string2(),
   updated_at: string2(),
@@ -7312,12 +7805,12 @@ var CONCLUSION = {
   SKIPPED: "skipped",
   ACTION_REQUIRED: "manual"
 };
-var VERDICT = {
+var VERDICT2 = {
   APPROVED: "approved",
   CHANGES_REQUESTED: "changes_requested",
   DISMISSED: "dismissed"
 };
-var HEADERS = {
+var HEADERS2 = {
   Accept: "application/vnd.github+json",
   "X-GitHub-Api-Version": "2022-11-28"
 };
@@ -7326,7 +7819,7 @@ async function graphql(account, http, query, variables, schema, missing = "error
   const answer = await call(http, {
     method: "POST",
     url: graphqlUrl(account.api),
-    headers: { ...HEADERS, "Content-Type": "application/json" },
+    headers: { ...HEADERS2, "Content-Type": "application/json" },
     body: JSON.stringify({ query, variables })
   }, schema);
   if (!answer.ok)
@@ -7345,7 +7838,7 @@ async function graphql(account, http, query, variables, schema, missing = "error
 async function search(account, http, role) {
   const ids = [];
   let after = null;
-  for (let page = 0;page < MAX_PAGES; page += 1) {
+  for (let page = 0;page < MAX_PAGES2; page += 1) {
     const answer = await graphql(account, http, SEARCH_QUERY, { q: `${OPEN_PRS} ${SEARCHES[role]}`, after }, SearchSchema);
     if (!answer.ok)
       return answer;
@@ -7358,7 +7851,7 @@ async function search(account, http, role) {
   }
   return ok(ids);
 }
-function toCi(rollup, url) {
+function toCi2(rollup, url) {
   if (rollup === null || rollup === undefined)
     return { kind: "none" };
   return { kind: "known", state: ROLLUP[rollup.state] ?? "neutral", url };
@@ -7368,7 +7861,7 @@ function toMergeable(node) {
     return "conflicts";
   return MERGE_STATE[node.mergeStateStatus] ?? "unknown";
 }
-function toPullRequest(account, node, roles) {
+function toPullRequest2(account, node, roles) {
   const repo = { host: account.host, path: node.repository.nameWithOwner.toLowerCase() };
   const { mergeCommitAllowed, squashMergeAllowed, rebaseMergeAllowed } = node.repository;
   const allowed = {
@@ -7381,6 +7874,7 @@ function toPullRequest(account, node, roles) {
     account: account.id,
     id: node.id,
     number: node.number,
+    numberLabel: `#${node.number}`,
     title: node.title,
     url: node.url,
     author: node.author?.login ?? "ghost",
@@ -7394,7 +7888,7 @@ function toPullRequest(account, node, roles) {
     base: node.baseRefName,
     review: REVIEW[node.reviewDecision ?? ""] ?? "none",
     mergeable: toMergeable(node),
-    ci: toCi(node.commits.nodes[0]?.commit.statusCheckRollup, `${node.url}/checks`),
+    ci: toCi2(node.commits.nodes[0]?.commit.statusCheckRollup, `${node.url}/checks`),
     roles: ROLES.filter((role) => roles.has(role)),
     mergeMethods: MERGE_METHODS.filter((method) => allowed[method]),
     updatedAt: node.updatedAt,
@@ -7421,7 +7915,7 @@ async function pullRequests(account, http, roles) {
       return answer;
     for (const node of answer.value.nodes) {
       if (node !== null)
-        prs.push(toPullRequest(account, node, rolesById.get(node.id) ?? new Set));
+        prs.push(toPullRequest2(account, node, rolesById.get(node.id) ?? new Set));
     }
   }
   return ok(prs);
@@ -7444,12 +7938,12 @@ function toSubject(account, repo, item) {
 }
 async function inbox(account, http) {
   const items = [];
-  for (let page = 1;page <= MAX_PAGES; page += 1) {
+  for (let page = 1;page <= MAX_PAGES2; page += 1) {
     const answer = await call(http, {
       method: "GET",
       url: `${account.api}/notifications?per_page=${INBOX_PAGE}&page=${page}`,
-      headers: HEADERS
-    }, array(NotificationSchema));
+      headers: HEADERS2
+    }, array(NotificationSchema2));
     if (!answer.ok)
       return answer;
     for (const item of answer.value) {
@@ -7510,7 +8004,7 @@ async function branchPrs(account, http, refs) {
       return answer;
     for (const repo of Object.values(answer.value)) {
       for (const node of repo?.pullRequests.nodes ?? [])
-        prs.push(toPullRequest(account, node, new Set));
+        prs.push(toPullRequest2(account, node, new Set));
     }
   }
   return ok(prs);
@@ -7526,7 +8020,7 @@ async function branchCi(account, http, refs) {
       const target = answer.value[`r${i}`]?.ref?.target;
       if (target?.url === undefined)
         continue;
-      found.push({ ref, url: target.url, ci: toCi(target.statusCheckRollup, target.url) });
+      found.push({ ref, url: target.url, ci: toCi2(target.statusCheckRollup, target.url) });
     }
   }
   return ok(found);
@@ -7536,7 +8030,7 @@ function runState(run) {
     return RUN_STATUS[run.status] ?? "queued";
   return CONCLUSION[run.conclusion ?? ""] ?? "neutral";
 }
-function toJobs(account, checks, statusUrl) {
+function toJobs2(account, checks, statusUrl) {
   const latest = new Map;
   for (const suite of checks.checkSuites.nodes) {
     const repo = {
@@ -7558,7 +8052,13 @@ function toJobs(account, checks, statusUrl) {
           group,
           state: runState(run),
           url: run.detailsUrl ?? run.url,
-          control: workflow === null ? { kind: "external" } : { kind: "run", repo, runId: workflow.databaseId, jobId: run.databaseId }
+          control: workflow === null ? { kind: "external" } : {
+            kind: "run",
+            repo,
+            runId: workflow.databaseId,
+            jobId: run.databaseId,
+            playable: false
+          }
         }
       });
     }
@@ -7573,7 +8073,7 @@ function toJobs(account, checks, statusUrl) {
   }));
   return [...[...latest.values()].map(({ job }) => job), ...statuses];
 }
-var toComment = (comment) => ({
+var toComment2 = (comment) => ({
   author: comment.author?.login ?? "ghost",
   body: comment.body,
   createdAt: comment.createdAt,
@@ -7584,7 +8084,7 @@ function toDiscussions(node) {
   const items = node.comments.nodes.map((comment) => ({
     kind: "comment",
     id: comment.id,
-    comment: toComment(comment)
+    comment: toComment2(comment)
   }));
   for (const review of node.reviews.nodes) {
     if (review.state === "PENDING" || review.body.trim() === "")
@@ -7592,12 +8092,12 @@ function toDiscussions(node) {
     items.push({
       kind: "review",
       id: review.id,
-      verdict: VERDICT[review.state] ?? "commented",
-      comment: toComment(review)
+      verdict: VERDICT2[review.state] ?? "commented",
+      comment: toComment2(review)
     });
   }
   for (const thread of node.reviewThreads.nodes) {
-    const [first, ...rest] = thread.comments.nodes.map(toComment);
+    const [first, ...rest] = thread.comments.nodes.map(toComment2);
     if (first === undefined)
       continue;
     items.push({
@@ -7622,7 +8122,7 @@ async function detail(account, http, pr) {
   return ok({
     body: node.body,
     discussions: toDiscussions(node),
-    jobs: commit === undefined ? [] : toJobs(account, commit, `${pr.url}/checks`)
+    jobs: commit === undefined ? [] : toJobs2(account, commit, `${pr.url}/checks`)
   });
 }
 async function branchDetail(account, http, ref) {
@@ -7633,7 +8133,7 @@ async function branchDetail(account, http, ref) {
   const target = answer.value.repository?.ref?.target ?? null;
   if (target === null)
     return err({ kind: "http", status: 404, message: "the branch is gone" });
-  return ok({ body: null, discussions: [], jobs: toJobs(account, target, target.url) });
+  return ok({ body: null, discussions: [], jobs: toJobs2(account, target, target.url) });
 }
 var REDIRECT_REFUSED = /^cross-origin redirect from \S+ to (\S+) refused because/;
 async function log(account, ports, job) {
@@ -7644,7 +8144,7 @@ async function log(account, ports, job) {
   const direct = await ports.http({
     method: "GET",
     url: `${account.api}/${path}`,
-    headers: HEADERS
+    headers: HEADERS2
   });
   let error;
   if (direct.ok) {
@@ -7673,11 +8173,11 @@ async function log(account, ports, job) {
   }
   return { kind: "browser", url: job.url, error };
 }
-var repoApi = (account, repo) => `${account.api}/repos/${repo.path}`;
+var repoApi2 = (account, repo) => `${account.api}/repos/${repo.path}`;
 var HEAD_MOVED = 409;
 var NO_SUCH_REF = 422;
 async function merge2(account, http, pr, method, deleteBranch) {
-  const merged = await send(http, HEADERS, "PUT", `${repoApi(account, pr.repo)}/pulls/${pr.number}/merge`, {
+  const merged = await send(http, HEADERS2, "PUT", `${repoApi2(account, pr.repo)}/pulls/${pr.number}/merge`, {
     merge_method: method,
     sha: pr.head.sha
   });
@@ -7686,16 +8186,16 @@ async function merge2(account, http, pr, method, deleteBranch) {
   if (!deleteBranch)
     return merged;
   const ref = pr.head.branch.split("/").map(encodeURIComponent).join("/");
-  const deleted = await send(http, HEADERS, "DELETE", `${repoApi(account, pr.head.repo)}/git/refs/heads/${ref}`);
+  const deleted = await send(http, HEADERS2, "DELETE", `${repoApi2(account, pr.head.repo)}/git/refs/heads/${ref}`);
   if (deleted.ok || deleted.error.kind === "http" && deleted.error.status === NO_SUCH_REF)
     return ok(undefined);
   return err({ kind: "branch_kept", error: deleted.error });
 }
 async function markRead(account, http, threads) {
-  const answers = await Promise.all(threads.map(async (thread) => send(http, HEADERS, "PATCH", `${account.api}/notifications/threads/${thread}`)));
+  const answers = await Promise.all(threads.map(async (thread) => send(http, HEADERS2, "PATCH", `${account.api}/notifications/threads/${thread}`)));
   return answers.find((answer) => !answer.ok) ?? ok(undefined);
 }
-var runApi = (account, job) => `${repoApi(account, job.control.repo)}/actions`;
+var runApi = (account, job) => `${repoApi2(account, job.control.repo)}/actions`;
 var github = {
   async list(account, http, query) {
     const [prs, items] = await Promise.all([
@@ -7715,30 +8215,31 @@ var github = {
   log,
   merge: merge2,
   async approve(account, http, pr) {
-    return send(http, HEADERS, "POST", `${repoApi(account, pr.repo)}/pulls/${pr.number}/reviews`, {
+    return send(http, HEADERS2, "POST", `${repoApi2(account, pr.repo)}/pulls/${pr.number}/reviews`, {
       event: "APPROVE",
       commit_id: pr.head.sha
     });
   },
   async comment(account, http, pr, body) {
-    return send(http, HEADERS, "POST", `${repoApi(account, pr.repo)}/issues/${pr.number}/comments`, {
+    return send(http, HEADERS2, "POST", `${repoApi2(account, pr.repo)}/issues/${pr.number}/comments`, {
       body
     });
   },
   markRead,
   async retry(account, http, job, scope) {
     const path = scope === "failed" ? `runs/${job.control.runId}/rerun-failed-jobs` : `jobs/${job.control.jobId}/rerun`;
-    return send(http, HEADERS, "POST", `${runApi(account, job)}/${path}`);
+    return send(http, HEADERS2, "POST", `${runApi(account, job)}/${path}`);
   },
   async cancel(account, http, job) {
-    return send(http, HEADERS, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
+    return send(http, HEADERS2, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
   },
+  play: async () => err({ kind: "http", status: 501, message: "GitHub has no manual jobs to start" }),
   pullRef: (number) => `refs/pull/${number}/head`
 };
 
 // src/core/forges/gitlab.ts
-var PAGE = 50;
-var MAX_PAGES2 = 4;
+var PAGE2 = 50;
+var MAX_PAGES3 = 4;
 var CHUNK = 5;
 var BRANCH_MRS = 3;
 var DISCUSSION_ITEMS2 = 50;
@@ -7757,7 +8258,7 @@ var ROLE_LISTS = {
 };
 var roleQuery = (field) => `query($after: String) {
   currentUser {
-    list: ${field}(state: opened, first: ${PAGE}, after: $after) {
+    list: ${field}(state: opened, first: ${PAGE2}, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes { ${MR_FIELDS} }
     }
@@ -7765,7 +8266,7 @@ var roleQuery = (field) => `query($after: String) {
 }`;
 var TODOS_QUERY = `query($after: String) {
   currentUser {
-    list: todos(state: pending, first: ${PAGE}, after: $after) {
+    list: todos(state: pending, first: ${PAGE2}, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes { id action createdAt targetType targetUrl body project { fullPath } }
     }
@@ -7773,7 +8274,7 @@ var TODOS_QUERY = `query($after: String) {
 }`;
 var PIPELINE_FIELDS = `id status path
           jobs(first: ${PIPELINE_JOBS}, retried: false) {
-            nodes { id kind name status allowFailure webPath stage { name } }
+            nodes { id kind name status allowFailure playable webPath stage { name } }
           }`;
 var DETAIL_QUERY2 = `query($p: ID!, $i: String!) {
   project(fullPath: $p) {
@@ -7857,6 +8358,7 @@ var JobSchema = object({
   name: string2().nullable(),
   status: string2().nullable(),
   allowFailure: boolean2(),
+  playable: boolean2(),
   webPath: string2().nullable(),
   stage: object({ name: string2().nullable() }).nullable()
 });
@@ -7901,7 +8403,7 @@ var BranchDetailSchema2 = answerOf(object({
     }).nullable()
   }).nullable()
 }));
-var STATUS = {
+var STATUS2 = {
   CREATED: "queued",
   WAITING_FOR_RESOURCE: "queued",
   PREPARING: "queued",
@@ -7925,16 +8427,16 @@ var MERGE_STATUS = {
   PREPARING: "unknown",
   APPROVALS_SYNCING: "unknown"
 };
-var HEADERS2 = { Accept: "application/json" };
+var HEADERS3 = { Accept: "application/json" };
 var graphqlUrl2 = (api) => `${api.replace(/\/v4$/, "")}/graphql`;
-var webOrigin = (account) => account.api.replace(/\/api\/v4$/, "");
+var webOrigin2 = (account) => account.api.replace(/\/api\/v4$/, "");
 var projectApi = (account, repo) => `${account.api}/projects/${encodeURIComponent(repo.path)}`;
 var idOf = (gid) => Number(gid.slice(gid.lastIndexOf("/") + 1));
 async function graphql2(account, http, query, variables, schema) {
   const answer = await call(http, {
     method: "POST",
     url: graphqlUrl2(account.api),
-    headers: { ...HEADERS2, "Content-Type": "application/json" },
+    headers: { ...HEADERS3, "Content-Type": "application/json" },
     body: JSON.stringify({ query, variables })
   }, schema);
   if (!answer.ok)
@@ -7946,11 +8448,11 @@ async function graphql2(account, http, query, variables, schema) {
     return err({ kind: "schema", message: "the answer has no data" });
   return ok(data);
 }
-async function everyPage(account, http, query, node) {
+async function everyPage2(account, http, query, node) {
   const schema = listOf(node);
   const items = [];
   let after = null;
-  for (let page = 0;page < MAX_PAGES2; page += 1) {
+  for (let page = 0;page < MAX_PAGES3; page += 1) {
     const answer = await graphql2(account, http, query, { after }, schema);
     if (!answer.ok)
       return answer;
@@ -7965,12 +8467,12 @@ async function everyPage(account, http, query, node) {
   }
   return ok(items);
 }
-var toCi2 = (account, pipeline, url) => pipeline === null ? { kind: "none" } : {
+var toCi3 = (account, pipeline, url) => pipeline === null ? { kind: "none" } : {
   kind: "known",
-  state: STATUS[pipeline.status] ?? "neutral",
-  url: pipeline.path === null ? url : `${webOrigin(account)}${pipeline.path}`
+  state: STATUS2[pipeline.status] ?? "neutral",
+  url: pipeline.path === null ? url : `${webOrigin2(account)}${pipeline.path}`
 };
-function toReview(mr) {
+function toReview2(mr) {
   const reviewers = mr.reviewers?.nodes ?? [];
   if (reviewers.some((r) => r.mergeRequestInteraction?.reviewState === "REQUESTED_CHANGES"))
     return "changes_requested";
@@ -7978,13 +8480,13 @@ function toReview(mr) {
     return "approved";
   return reviewers.length > 0 ? "required" : "none";
 }
-function mergeMethods(mr) {
+function mergeMethods2(mr) {
   const plain = mr.project.mergeRequestsFfOnlyEnabled ? "rebase" : "merge";
   if (mr.squashReadOnly)
     return [mr.squashOnMerge ? "squash" : plain];
   return mr.squashOnMerge ? ["squash", plain] : [plain, "squash"];
 }
-function toPullRequest2(account, mr, roles) {
+function toPullRequest3(account, mr, roles) {
   const repo = { host: account.host, path: mr.project.fullPath.toLowerCase() };
   const number = Number(mr.iid);
   return {
@@ -7992,6 +8494,7 @@ function toPullRequest2(account, mr, roles) {
     account: account.id,
     id: mr.id,
     number,
+    numberLabel: `!${number}`,
     title: mr.title,
     url: mr.webUrl,
     author: mr.author?.username ?? "ghost",
@@ -8003,21 +8506,21 @@ function toPullRequest2(account, mr, roles) {
       sha: mr.diffHeadSha ?? ""
     },
     base: mr.targetBranch,
-    review: toReview(mr),
+    review: toReview2(mr),
     mergeable: mr.conflicts ? "conflicts" : MERGE_STATUS[mr.detailedMergeStatus ?? ""] ?? "blocked",
-    ci: toCi2(account, mr.headPipeline, `${mr.webUrl}/pipelines`),
+    ci: toCi3(account, mr.headPipeline, `${mr.webUrl}/pipelines`),
     roles: ROLES.filter((role) => roles.has(role)),
-    mergeMethods: mergeMethods(mr),
+    mergeMethods: mergeMethods2(mr),
     updatedAt: mr.updatedAt,
     unread: 0
   };
 }
 var MR_URL = /\/-\/merge_requests\/([1-9][0-9]*)(?:[/?#]|$)/;
-function toItem(account, todo) {
+function toItem2(account, todo) {
   if (todo.project === null)
     return null;
   const repo = { host: account.host, path: todo.project.fullPath.toLowerCase() };
-  const url = todo.targetUrl ?? `${webOrigin(account)}/${todo.project.fullPath}`;
+  const url = todo.targetUrl ?? `${webOrigin2(account)}/${todo.project.fullPath}`;
   const number = todo.targetType === "MERGEREQUEST" ? MR_URL.exec(url)?.[1] : undefined;
   const subject = number === undefined ? { kind: "other", url } : { kind: "pr", key: prKey(account.id, repo, Number(number)), url };
   return {
@@ -8070,13 +8573,13 @@ async function list(account, http, query) {
   });
   const wantsMentions = query.roles.includes("mentioned");
   const [found, todos] = await Promise.all([
-    Promise.all(searched.map(({ listName }) => everyPage(account, http, roleQuery(listName), MrSchema))),
-    query.inbox || wantsMentions ? everyPage(account, http, TODOS_QUERY, TodoSchema) : Promise.resolve(ok([]))
+    Promise.all(searched.map(({ listName }) => everyPage2(account, http, roleQuery(listName), MrSchema))),
+    query.inbox || wantsMentions ? everyPage2(account, http, TODOS_QUERY, TodoSchema) : Promise.resolve(ok([]))
   ]);
   if (!todos.ok)
     return todos;
   const items = todos.value.flatMap((todo) => {
-    const item = toItem(account, todo);
+    const item = toItem2(account, todo);
     return item === null ? [] : [item];
   });
   const byId = new Map;
@@ -8103,7 +8606,7 @@ async function list(account, http, query) {
       add(mr, "mentioned");
   }
   return ok({
-    prs: [...byId.values()].map(({ mr, roles }) => toPullRequest2(account, mr, roles)),
+    prs: [...byId.values()].map(({ mr, roles }) => toPullRequest3(account, mr, roles)),
     inbox: query.inbox ? items : []
   });
 }
@@ -8119,7 +8622,7 @@ async function branchPrs2(account, http, refs) {
       return answer;
     for (const project of Object.values(answer.value)) {
       for (const mr of project?.mergeRequests.nodes ?? [])
-        prs.push(toPullRequest2(account, mr, new Set));
+        prs.push(toPullRequest3(account, mr, new Set));
     }
   }
   return ok(prs);
@@ -8137,16 +8640,16 @@ async function branchCi2(account, http, refs) {
         branches.push({
           ref,
           url: commit.webUrl,
-          ci: toCi2(account, commit.latestPipeline, commit.webUrl)
+          ci: toCi3(account, commit.latestPipeline, commit.webUrl)
         });
     }
   }
   return ok(branches);
 }
-function toJobs2(account, repo, pipeline) {
+function toJobs3(account, repo, pipeline) {
   if (pipeline === null)
     return [];
-  const origin = webOrigin(account);
+  const origin = webOrigin2(account);
   const pipelineUrl = pipeline.path === null ? origin : `${origin}${pipeline.path}`;
   return (pipeline.jobs?.nodes ?? []).flatMap((job) => {
     if (job.id === null)
@@ -8157,14 +8660,20 @@ function toJobs2(account, repo, pipeline) {
         id: `job:${idOf(job.id)}`,
         name: job.name ?? "job",
         group: job.stage?.name ?? null,
-        state: failedFreely ? "neutral" : STATUS[job.status ?? ""] ?? "neutral",
+        state: failedFreely ? "neutral" : STATUS2[job.status ?? ""] ?? "neutral",
         url: job.webPath === null ? pipelineUrl : `${origin}${job.webPath}`,
-        control: job.kind === "BRIDGE" ? { kind: "external" } : { kind: "run", repo, runId: idOf(pipeline.id), jobId: idOf(job.id) }
+        control: job.kind === "BRIDGE" ? { kind: "external" } : {
+          kind: "run",
+          repo,
+          runId: idOf(pipeline.id),
+          jobId: idOf(job.id),
+          playable: job.playable
+        }
       }
     ];
   });
 }
-var toComment2 = (note, fallbackUrl) => ({
+var toComment3 = (note, fallbackUrl) => ({
   author: note.author?.username ?? "ghost",
   body: note.body,
   createdAt: note.createdAt,
@@ -8185,10 +8694,10 @@ function toDiscussions2(discussions, url) {
           path: position?.filePath ?? "",
           line: position?.newLine ?? position?.oldLine ?? null,
           resolved: discussion.resolved,
-          comments: [toComment2(first, url), ...rest.map((note) => toComment2(note, url))]
+          comments: [toComment3(first, url), ...rest.map((note) => toComment3(note, url))]
         }
       ];
-    return notes.map((note) => ({ kind: "comment", id: note.id, comment: toComment2(note, url) }));
+    return notes.map((note) => ({ kind: "comment", id: note.id, comment: toComment3(note, url) }));
   });
 }
 async function detail2(account, http, pr) {
@@ -8201,7 +8710,7 @@ async function detail2(account, http, pr) {
   return ok({
     body: mr.description ?? "",
     discussions: toDiscussions2(mr.discussions.nodes, pr.url),
-    jobs: toJobs2(account, pr.repo, mr.headPipeline)
+    jobs: toJobs3(account, pr.repo, mr.headPipeline)
   });
 }
 async function branchDetail2(account, http, ref) {
@@ -8214,7 +8723,7 @@ async function branchDetail2(account, http, ref) {
   return ok({
     body: null,
     discussions: [],
-    jobs: toJobs2(account, ref.repo, commit.latestPipeline)
+    jobs: toJobs3(account, ref.repo, commit.latestPipeline)
   });
 }
 async function log2(account, ports, job) {
@@ -8239,7 +8748,7 @@ var gitlab = {
   branchDetail: branchDetail2,
   log: log2,
   async merge(account, http, pr, method, deleteBranch) {
-    const merged = await send(http, HEADERS2, "PUT", `${mrApi(account, pr)}/merge`, {
+    const merged = await send(http, HEADERS3, "PUT", `${mrApi(account, pr)}/merge`, {
       sha: pr.head.sha,
       squash: method === "squash",
       should_remove_source_branch: deleteBranch
@@ -8249,39 +8758,34 @@ var gitlab = {
     return merged;
   },
   async approve(account, http, pr) {
-    return send(http, HEADERS2, "POST", `${mrApi(account, pr)}/approve`, { sha: pr.head.sha });
+    return send(http, HEADERS3, "POST", `${mrApi(account, pr)}/approve`, { sha: pr.head.sha });
   },
   async comment(account, http, pr, body) {
-    return send(http, HEADERS2, "POST", `${mrApi(account, pr)}/notes`, { body });
+    return send(http, HEADERS3, "POST", `${mrApi(account, pr)}/notes`, { body });
   },
   async markRead(account, http, threads) {
-    const answers = await Promise.all(threads.map(async (id) => send(http, HEADERS2, "POST", `${account.api}/todos/${id}/mark_as_done`)));
+    const answers = await Promise.all(threads.map(async (id) => send(http, HEADERS3, "POST", `${account.api}/todos/${id}/mark_as_done`)));
     return answers.find((answer) => !answer.ok) ?? ok(undefined);
   },
   async retry(account, http, job, scope) {
     const { repo, runId, jobId } = job.control;
     const path = scope === "failed" ? `pipelines/${runId}/retry` : `jobs/${jobId}/retry`;
-    return send(http, HEADERS2, "POST", `${projectApi(account, repo)}/${path}`);
+    return send(http, HEADERS3, "POST", `${projectApi(account, repo)}/${path}`);
   },
   async cancel(account, http, job) {
     const { repo, runId } = job.control;
-    return send(http, HEADERS2, "POST", `${projectApi(account, repo)}/pipelines/${runId}/cancel`);
+    return send(http, HEADERS3, "POST", `${projectApi(account, repo)}/pipelines/${runId}/cancel`);
+  },
+  async play(account, http, job) {
+    const { repo, jobId } = job.control;
+    return send(http, HEADERS3, "POST", `${projectApi(account, repo)}/jobs/${jobId}/play`);
   },
   pullRef: (number) => `refs/merge-requests/${number}/head`
 };
 
 // src/core/forges/adapter.ts
-var ADAPTERS = {
-  github,
-  gitlab,
-  forgejo: null
-};
-function adapterFor(forge) {
-  const adapter = ADAPTERS[forge];
-  if (adapter === null)
-    throw new Error(`no ${forge} adapter before M2`);
-  return adapter;
-}
+var ADAPTERS = { github, gitlab, forgejo };
+var adapterFor = (forge) => ADAPTERS[forge];
 
 // src/core/state.ts
 var STATE_KEY = "forge.state";
@@ -8383,7 +8887,7 @@ function defaultApi(forge, host) {
 }
 var AccountSchema = strictObject({
   id: AccountIdSchema,
-  forge: _enum(FORGE_KINDS).refine((forge) => forge !== "forgejo", "forgejo is coming in M2"),
+  forge: _enum(FORGE_KINDS),
   host: HostSchema,
   api: url({ protocol: /^https?$/ }).transform((api) => api.replace(/\/+$/, "")).optional(),
   token_command: ArgvSchema,
@@ -9081,6 +9585,8 @@ async function runAction(account, action) {
       return adapter.retry(account, http, action.job, action.scope);
     case "cancel":
       return adapter.cancel(account, http, action.job);
+    case "play":
+      return adapter.play(account, http, action.job);
     case "handoff":
       return runHandoff(account, action);
     default:
@@ -9208,10 +9714,11 @@ function actionBar(target, offers, { deleteBranch, armed, menu }, handlers, t) {
   return v_flex().gap(6).child(bar).child(agentMenu(handoff, menu, armed, handlers, t));
 }
 function jobButtons(actions, armed, handlers, t) {
-  const shown = actions.flatMap((action) => action === null ? [] : [action]);
-  if (shown.length === 0)
-    return null;
-  return h_flex().gap(6).children(shown.map((action) => actionButton(action, action.kind === "retry" ? "R" : "C", armed, handlers, t)));
+  const shown = JOB_KEYS.flatMap(([kind, key]) => {
+    const action = actions[kind];
+    return action === null ? [] : [actionButton(action, key, armed, handlers, t)];
+  });
+  return shown.length === 0 ? null : h_flex().gap(6).children(shown);
 }
 function statusLine(status, t) {
   if (status === null)
@@ -9319,7 +9826,7 @@ var spaceChips = (spaces, show, t) => spaces.map((space) => div4().id(`space:${s
   show(space.id);
 }).child(space.name));
 function prRow(row, show, t) {
-  return h_flex3().gap(8).child(ciCell(row.ci, t)).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}#${row.number}`)).child(div4().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div4().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+  return h_flex3().gap(8).child(ciCell(row.ci, t)).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}${row.numberLabel}`)).child(div4().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div4().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 function branchRow(row, show, t) {
   return h_flex3().gap(8).child(ciCell(row.ci, t)).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div4().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch)).children(spaceChips(row.spaces, show, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
@@ -9484,7 +9991,7 @@ class Forge extends View {
         this.tick(task, true);
   }
   filterInput() {
-    const input = InputState.new({ placeholder: "Filter: repo, title, author, #N" });
+    const input = InputState.new({ placeholder: "Filter: repo, title, author, #N or !N" });
     input.on("change", (_event, cx) => {
       this.filter = input.value();
       cx.notify();
@@ -9594,10 +10101,10 @@ class Forge extends View {
   }
   jobKey(key, job, cx) {
     const { target } = this;
-    if (target === null || key !== "R" && key !== "C")
+    const kind = JOB_KEYS.find(([, jobKey]) => jobKey === key)?.[0];
+    if (target === null || kind === undefined)
       return false;
-    const { retry, cancel } = jobActions(job);
-    const action = key === "R" ? retry : cancel;
+    const action = jobActions(job)[kind];
     if (action !== null)
       this.pressAction(target, action, cx);
     return true;
@@ -9947,8 +10454,7 @@ class Forge extends View {
     return target === null ? null : statusLine(actionStatus(this.actions, target.key, now), t);
   }
   jobButtons(job, t) {
-    const { retry, cancel } = jobActions(job);
-    return jobButtons([retry, cancel], this.armed(), this.actionHandlers(null, null), t);
+    return jobButtons(jobActions(job), this.armed(), this.actionHandlers(null, null), t);
   }
   layout(view, selected, pane, fetched, handles, t) {
     const { openLog } = this;

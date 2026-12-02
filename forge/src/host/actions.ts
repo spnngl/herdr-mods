@@ -41,6 +41,8 @@ export async function runAction(
       return adapter.retry(account, http, action.job, action.scope);
     case "cancel":
       return adapter.cancel(account, http, action.job);
+    case "play":
+      return adapter.play(account, http, action.job);
     case "handoff":
       return runHandoff(account, action);
     default:

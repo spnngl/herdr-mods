@@ -17,6 +17,7 @@ import type {
 } from "../model";
 import type { Http, LogPorts } from "../ports";
 import type { Result } from "../result";
+import { forgejo } from "./forgejo";
 import { github } from "./github";
 import { gitlab } from "./gitlab";
 
@@ -93,19 +94,12 @@ export interface Adapter {
   ): Promise<Result<void, ForgeError>>;
   /** Cancels the job's whole run. */
   cancel(account: Account, http: Http, job: ControlledJob): Promise<Result<void, ForgeError>>;
+  /** Starts a manual job; only asked of a job marked `playable`. */
+  play(account: Account, http: Http, job: ControlledJob): Promise<Result<void, ForgeError>>;
   /** The ref a clone of the PR's repo fetches its head from, for a PR from a fork. */
   pullRef(number: number): string;
 }
 
-/** `null` until it is built. parseConfig refuses those forges, so nothing asks for them. */
-const ADAPTERS: Readonly<Record<ForgeKind, Adapter | null>> = {
-  github,
-  gitlab,
-  forgejo: null,
-};
+const ADAPTERS: Readonly<Record<ForgeKind, Adapter>> = { github, gitlab, forgejo };
 
-export function adapterFor(forge: ForgeKind): Adapter {
-  const adapter = ADAPTERS[forge];
-  if (adapter === null) throw new Error(`no ${forge} adapter before M2`);
-  return adapter;
-}
+export const adapterFor = (forge: ForgeKind): Adapter => ADAPTERS[forge];

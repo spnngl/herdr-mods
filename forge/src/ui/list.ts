@@ -103,7 +103,7 @@ function prRow(row: PrRow, show: ListHandlers["space"], t: Theme): Element {
         .flex_none()
         .text_size(12)
         .text_color(t.muted_foreground)
-        .child(`${row.repo}#${row.number}`),
+        .child(`${row.repo}${row.numberLabel}`),
     )
     .child(
       div()

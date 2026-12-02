@@ -254,6 +254,7 @@ describe("list", () => {
       account: "gh",
       id: "x7",
       number: 7,
+      numberLabel: "#7",
       title: "PR x7",
       url: "https://github.com/Org/Repo/pull/x7",
       author: "me",
