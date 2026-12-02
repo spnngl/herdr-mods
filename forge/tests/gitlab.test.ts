@@ -158,6 +158,7 @@ describe("gitlab.list", () => {
       account: gl.id,
       id: "gid://gitlab/MergeRequest/1007",
       number: 7,
+      numberLabel: "!7",
       title: "MR 7",
       url: MR_URL,
       author: "me",
@@ -551,6 +552,7 @@ const PR: PullRequest = {
   account: gl.id,
   id: "gid://gitlab/MergeRequest/1007",
   number: 7,
+  numberLabel: "!7",
   title: "Seven",
   url: MR_URL,
   author: "me",
@@ -591,6 +593,7 @@ const job = (id: number, fields: Record<string, unknown> = {}) => ({
   name: `job ${id}`,
   status: "SUCCESS",
   allowFailure: false,
+  playable: false,
   webPath: `/group/sub/repo/-/jobs/${id}`,
   stage: { name: "test" },
   ...fields,
@@ -623,7 +626,13 @@ async function detailOf(fields: Record<string, unknown>) {
   return { ...result.value, seen };
 }
 
-const control = (jobId: number) => ({ kind: "run" as const, repo: REPO, runId: 42, jobId });
+const control = (jobId: number) => ({
+  kind: "run" as const,
+  repo: REPO,
+  runId: 42,
+  jobId,
+  playable: false,
+});
 const jobUrl = (id: number) => `https://gitlab.example.io/group/sub/repo/-/jobs/${id}`;
 
 describe("gitlab.detail", () => {
@@ -673,6 +682,15 @@ describe("gitlab.detail", () => {
       },
       { kind: "thread", id: "d4", path: "", line: null, resolved: false, comments: [said(6)] },
       { kind: "thread", id: "d5", path: "b.ts", line: 9, resolved: false, comments: [said(7)] },
+    ]);
+  });
+
+  test("marks a manual job you may start as playable", async () => {
+    const { jobs } = await detailOf({
+      headPipeline: pipeline([job(8, { status: "MANUAL", playable: true })]),
+    });
+    expect(jobs.map((j) => [j.state, j.control])).toEqual([
+      ["manual", { ...control(8), playable: true }],
     ]);
   });
 
@@ -831,7 +849,7 @@ const JOB: ControlledJob = {
   group: "test",
   state: "failure",
   url: "https://gitlab.example.io/group/sub/repo/-/jobs/9",
-  control: { kind: "run", repo: REPO, runId: 42, jobId: 9 },
+  control: { kind: "run", repo: REPO, runId: 42, jobId: 9, playable: false },
 };
 
 const noFetch: Fetch = async () => err("unused");
@@ -963,6 +981,12 @@ describe("gitlab writes", () => {
     const { http, seen } = done();
     expect(await gitlab.cancel(gl, http, JOB)).toEqual(ok(undefined));
     expect(seen.map((s) => [s.method, s.url])).toEqual([["POST", `${API}/pipelines/42/cancel`]]);
+  });
+
+  test("plays the job", async () => {
+    const { http, seen } = done();
+    expect(await gitlab.play(gl, http, JOB)).toEqual(ok(undefined));
+    expect(seen.map((s) => [s.method, s.url])).toEqual([["POST", `${API}/jobs/9/play`]]);
   });
 });
 

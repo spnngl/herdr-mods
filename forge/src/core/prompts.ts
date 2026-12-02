@@ -72,7 +72,7 @@ function about({ subject, branch, readOnly }: PromptInput): string {
   const lines =
     subject.kind === "pr"
       ? [
-          `PR #${subject.pr.number} in ${repoKey(subject.pr.repo)}: ${subject.pr.url}`,
+          `PR ${subject.pr.numberLabel} in ${repoKey(subject.pr.repo)}: ${subject.pr.url}`,
           `Title: ${subject.pr.title}`,
           `It merges into \`${subject.pr.base}\`. You are on its head, in the local branch \`${branch}\`.`,
         ]

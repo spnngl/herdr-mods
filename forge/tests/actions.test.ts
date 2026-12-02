@@ -3,6 +3,7 @@ import * as fc from "fast-check";
 import {
   CONFIRM_MS,
   IDLE,
+  JOB_KEYS,
   actionId,
   actionLabel,
   actionStatus,
@@ -34,7 +35,7 @@ const JOB: ControlledJob = {
   group: "CI",
   state: "failure",
   url: "https://ci/3",
-  control: { kind: "run", repo: REPO, runId: 2, jobId: 3 },
+  control: { kind: "run", repo: REPO, runId: 2, jobId: 3, playable: false },
 };
 
 type Armed = Extract<ActionState, { kind: "armed" }>;
@@ -50,6 +51,7 @@ const COMMENT: Action = { kind: "comment", pr: pr(1), body: "hi" };
 const READ: Action = { kind: "read", threads: ["9"] };
 const RETRY: Extract<Action, { kind: "retry" }> = { kind: "retry", job: JOB, scope: "failed" };
 const CANCEL: Action = { kind: "cancel", job: JOB };
+const PLAY: Action = { kind: "play", job: JOB };
 const CHECKOUT: Extract<Action, { kind: "handoff" }> = {
   kind: "handoff",
   subject: { kind: "pr", pr: pr(1) },
@@ -244,6 +246,7 @@ describe("labels and status", () => {
       RETRY,
       { ...RETRY, scope: "job" },
       CANCEL,
+      PLAY,
       CHECKOUT,
       REVIEW,
     ];
@@ -259,6 +262,7 @@ describe("labels and status", () => {
       "retry:failed:check:3",
       "retry:job:check:3",
       "cancel:check:3",
+      "play:check:3",
       "handoff:checkout",
       "handoff:review",
     ]);
@@ -271,6 +275,7 @@ describe("labels and status", () => {
     [READ, "Marking read…", "Marked read ✓"],
     [RETRY, "Re-running…", "Re-run started ✓"],
     [CANCEL, "Canceling…", "Cancel sent ✓"],
+    [PLAY, "Starting…", "Started ✓"],
     [CHECKOUT, "Preparing…", "Checked out ✓"],
     [REVIEW, "Preparing…", "Agent started ✓"],
   ] as const)("tells how write %# goes", (action, running, done) => {
@@ -290,6 +295,7 @@ describe("labels and status", () => {
     [RETRY, "Re-run failed", "Re-run failed jobs?"],
     [{ ...RETRY, scope: "job" }, "Re-run", "Re-run test?"],
     [CANCEL, "Cancel run", "Cancel the run?"],
+    [PLAY, "Start", "Start test?"],
     [COMMENT, "Comment", "Comment"],
     [READ, "Mark read", "Mark read"],
     [CHECKOUT, "Check out", "Check out"],
@@ -507,13 +513,35 @@ describe("jobActions", () => {
     ["skipped", "job", null],
     ["neutral", "job", null],
   ] as const)("%s", (state, scope, cancel) => {
-    const { retry, cancel: canceling } = jobActions(jobIn(state));
+    const { retry, cancel: canceling, play } = jobActions(jobIn(state));
     expect(retry).toEqual(scope === null ? null : { kind: "retry", job: jobIn(state), scope });
     expect(canceling?.kind ?? null).toBe(cancel);
+    expect(play).toBeNull();
+  });
+
+  test("a manual job you may start offers play beside cancel", () => {
+    const job: ControlledJob = {
+      ...JOB,
+      state: "manual",
+      control: { ...JOB.control, playable: true },
+    };
+    expect(jobActions(job)).toEqual({
+      retry: null,
+      cancel: { kind: "cancel", job },
+      play: { kind: "play", job },
+    });
+  });
+
+  test("each job action has its own key", () => {
+    expect(JOB_KEYS).toEqual([
+      ["play", "P"],
+      ["retry", "R"],
+      ["cancel", "C"],
+    ]);
   });
 
   test("an external job offers nothing", () => {
     const external: Job = { ...JOB, control: { kind: "external" } };
-    expect(jobActions(external)).toEqual({ retry: null, cancel: null });
+    expect(jobActions(external)).toEqual({ retry: null, cancel: null, play: null });
   });
 });
