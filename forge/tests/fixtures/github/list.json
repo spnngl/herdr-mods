@@ -1,0 +1,1430 @@
+[
+  {
+    "request": {
+      "method": "GET",
+      "url": "https://api.github.com/notifications?per_page=50&page=1",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "body": []
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://api.github.com/graphql",
+      "body": {
+        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id } }\n  }\n}",
+        "variables": {
+          "q": "is:pr is:open archived:false review-requested:@me",
+          "after": null
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "search": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOjk="
+            },
+            "nodes": [
+              {
+                "id": "PR_kwDOUxTCws8AAAABQmOOBw"
+              },
+              {
+                "id": "PR_kwDOUxTCws8AAAABQiH9HQ"
+              },
+              {
+                "id": "PR_kwDOUxTCws8AAAABQVcziA"
+              },
+              {
+                "id": "PR_kwDOUxTCws8AAAABQUS8vQ"
+              },
+              {
+                "id": "PR_kwDOUxTCws8AAAABOg6leg"
+              },
+              {
+                "id": "PR_kwDOUxTCws8AAAABODBC-w"
+              },
+              {
+                "id": "PR_kwDOUxTCws8AAAABN51zyw"
+              },
+              {
+                "id": "PR_kwDOUxTCws8AAAABNDfcMQ"
+              },
+              {
+                "id": "PR_kwDOUxTCws8AAAABNDfTRw"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://api.github.com/graphql",
+      "body": {
+        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id } }\n  }\n}",
+        "variables": {
+          "q": "is:pr is:open archived:false assignee:@me",
+          "after": null
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "search": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOjU="
+            },
+            "nodes": [
+              {
+                "id": "PR_kwDOPYIR5s8AAAABPxwYzQ"
+              },
+              {
+                "id": "PR_kwDOO6keYM8AAAABPxm9bw"
+              },
+              {
+                "id": "PR_kwDOO6keYM8AAAABLuX-2Q"
+              },
+              {
+                "id": "PR_kwDOO6keYM8AAAABKvjzUw"
+              },
+              {
+                "id": "PR_kwDOEswmYs64E7Eh"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://api.github.com/graphql",
+      "body": {
+        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id } }\n  }\n}",
+        "variables": {
+          "q": "is:pr is:open archived:false mentions:@me",
+          "after": null
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "search": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOjQ="
+            },
+            "nodes": [
+              {
+                "id": "PR_kwDOASYuYs8AAAABNSRNTQ"
+              },
+              {
+                "id": "PR_kwDOB2Z-Tc8AAAABNMIJiA"
+              },
+              {
+                "id": "PR_kwDOBAr5ps8AAAABKvyVIg"
+              },
+              {
+                "id": "PR_kwDOD76tIs7PjZb8"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://api.github.com/graphql",
+      "body": {
+        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id } }\n  }\n}",
+        "variables": {
+          "q": "is:pr is:open archived:false author:@me",
+          "after": null
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "search": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOjIx"
+            },
+            "nodes": [
+              {
+                "id": "PR_kwDOVp93Vc8AAAABTlR2MQ"
+              },
+              {
+                "id": "PR_kwDOBNQW9s8AAAABTgvwJg"
+              },
+              {
+                "id": "PR_kwDOEQ2qrM8AAAABSb3guw"
+              },
+              {
+                "id": "PR_kwDOMCpR1M8AAAABSUXvsg"
+              },
+              {
+                "id": "PR_kwDOVbFLgM8AAAABRbiFqw"
+              },
+              {
+                "id": "PR_kwDOVbFLgM8AAAABRbHHXg"
+              },
+              {
+                "id": "PR_kwDOPYIR5s8AAAABPxwYzQ"
+              },
+              {
+                "id": "PR_kwDOO6keYM8AAAABPxm9bw"
+              },
+              {
+                "id": "PR_kwDOO6keYM8AAAABOpKpjQ"
+              },
+              {
+                "id": "PR_kwDOKMfU0s8AAAABNfazyg"
+              },
+              {
+                "id": "PR_kwDOKMfU0s8AAAABNemmbA"
+              },
+              {
+                "id": "PR_kwDOKMfU0s8AAAABNefuIw"
+              },
+              {
+                "id": "PR_kwDOASYuYs8AAAABNSRNTQ"
+              },
+              {
+                "id": "PR_kwDOB2Z-Tc8AAAABNMIJiA"
+              },
+              {
+                "id": "PR_kwDOO6keYM8AAAABLuX-2Q"
+              },
+              {
+                "id": "PR_kwDOBAr5ps8AAAABKvyVIg"
+              },
+              {
+                "id": "PR_kwDOO6keYM8AAAABKvjzUw"
+              },
+              {
+                "id": "PR_kwDOD76tIs7PjZb8"
+              },
+              {
+                "id": "PR_kwDOPBnp4M7JILKq"
+              },
+              {
+                "id": "PR_kwDOEswmYs64E7Eh"
+              },
+              {
+                "id": "PR_kwDOAffZDs5NVqQl"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://api.github.com/graphql",
+      "body": {
+        "query": "query($ids: [ID!]!) {\n  nodes(ids: $ids) {\n    ... on PullRequest {\n      id number title url isDraft updatedAt\n      author { login }\n      repository { nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }\n      headRepository { nameWithOwner }\n      headRefName headRefOid baseRefName\n      reviewDecision mergeable mergeStateStatus\n      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }\n    }\n  }\n}",
+        "variables": {
+          "ids": [
+            "PR_kwDOAffZDs5NVqQl",
+            "PR_kwDOUxTCws8AAAABQmOOBw",
+            "PR_kwDOUxTCws8AAAABQiH9HQ",
+            "PR_kwDOUxTCws8AAAABQVcziA",
+            "PR_kwDOUxTCws8AAAABQUS8vQ",
+            "PR_kwDOUxTCws8AAAABOg6leg",
+            "PR_kwDOUxTCws8AAAABODBC-w",
+            "PR_kwDOUxTCws8AAAABN51zyw",
+            "PR_kwDOUxTCws8AAAABNDfcMQ",
+            "PR_kwDOUxTCws8AAAABNDfTRw"
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "nodes": [
+            {
+              "id": "PR_kwDOAffZDs5NVqQl",
+              "number": 1595,
+              "title": "Title 1",
+              "url": "https://github.com/user2/repo1/pull/1595",
+              "isDraft": false,
+              "updatedAt": "2023-04-13T12:32:30Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user2/repo1",
+                "mergeCommitAllowed": true,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": false
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo2"
+              },
+              "headRefName": "branch2",
+              "headRefOid": "6c8ebdcf7d41c9dcd35ec6ed9bc2c37277946f20",
+              "baseRefName": "main",
+              "reviewDecision": "REVIEW_REQUIRED",
+              "mergeable": "CONFLICTING",
+              "mergeStateStatus": "DIRTY",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": null
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOUxTCws8AAAABQmOOBw",
+              "number": 363,
+              "title": "Title 3",
+              "url": "https://github.com/user1/repo3/pull/363",
+              "isDraft": false,
+              "updatedAt": "2026-11-20T09:54:47Z",
+              "author": {
+                "login": "user3"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo3",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo3"
+              },
+              "headRefName": "branch4",
+              "headRefOid": "047ae443cc4878e15372889b3a3c28304b997296",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "FAILURE"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOUxTCws8AAAABQiH9HQ",
+              "number": 362,
+              "title": "Title 5",
+              "url": "https://github.com/user1/repo3/pull/362",
+              "isDraft": false,
+              "updatedAt": "2026-11-20T00:17:17Z",
+              "author": {
+                "login": "user3"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo3",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo3"
+              },
+              "headRefName": "branch6",
+              "headRefOid": "ae873f9ae70733c6628c8884d0d53c94264f42b5",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": null
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOUxTCws8AAAABQVcziA",
+              "number": 358,
+              "title": "Title 7",
+              "url": "https://github.com/user1/repo3/pull/358",
+              "isDraft": false,
+              "updatedAt": "2026-11-19T08:17:36Z",
+              "author": {
+                "login": "user3"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo3",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo3"
+              },
+              "headRefName": "branch8",
+              "headRefOid": "88b496b99bcb9df0159d48415c2d1dbec1f677e5",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": null
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOUxTCws8AAAABQUS8vQ",
+              "number": 356,
+              "title": "Title 9",
+              "url": "https://github.com/user1/repo3/pull/356",
+              "isDraft": false,
+              "updatedAt": "2026-11-19T06:50:34Z",
+              "author": {
+                "login": "user3"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo3",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo3"
+              },
+              "headRefName": "branch10",
+              "headRefOid": "b4cd5cb1cebe923e8af8553d18ddde54977b2c0b",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": null
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOUxTCws8AAAABOg6leg",
+              "number": 316,
+              "title": "Title 11",
+              "url": "https://github.com/user1/repo3/pull/316",
+              "isDraft": false,
+              "updatedAt": "2026-11-12T06:29:35Z",
+              "author": {
+                "login": "user3"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo3",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo3"
+              },
+              "headRefName": "branch12",
+              "headRefOid": "21016809a9a0e4bd2453bed7f8568a77f9287c25",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": null
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOUxTCws8AAAABODBC-w",
+              "number": 279,
+              "title": "Title 13",
+              "url": "https://github.com/user1/repo3/pull/279",
+              "isDraft": false,
+              "updatedAt": "2026-11-10T07:58:09Z",
+              "author": {
+                "login": "user3"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo3",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo3"
+              },
+              "headRefName": "branch14",
+              "headRefOid": "9294272ee4f8040b3e45b33678d3665e1142c56b",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": null
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOUxTCws8AAAABN51zyw",
+              "number": 276,
+              "title": "Title 15",
+              "url": "https://github.com/user1/repo3/pull/276",
+              "isDraft": false,
+              "updatedAt": "2026-11-09T17:43:13Z",
+              "author": {
+                "login": "user3"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo3",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo3"
+              },
+              "headRefName": "branch16",
+              "headRefOid": "1e2310597bcc183439ea867a56de91c7fbe9d724",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": null
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOUxTCws8AAAABNDfcMQ",
+              "number": 232,
+              "title": "Title 17",
+              "url": "https://github.com/user1/repo3/pull/232",
+              "isDraft": false,
+              "updatedAt": "2026-11-05T11:57:25Z",
+              "author": {
+                "login": "user3"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo3",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo3"
+              },
+              "headRefName": "branch18",
+              "headRefOid": "ef798c145a498f4f849a85de26dfffdaa9fec124",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "FAILURE"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOUxTCws8AAAABNDfTRw",
+              "number": 231,
+              "title": "Title 19",
+              "url": "https://github.com/user1/repo3/pull/231",
+              "isDraft": false,
+              "updatedAt": "2026-11-05T11:56:21Z",
+              "author": {
+                "login": "user3"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo3",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo3"
+              },
+              "headRefName": "branch20",
+              "headRefOid": "80c1ff1e761433c7317f06516afe66dc0552fa20",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "FAILURE"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://api.github.com/graphql",
+      "body": {
+        "query": "query($ids: [ID!]!) {\n  nodes(ids: $ids) {\n    ... on PullRequest {\n      id number title url isDraft updatedAt\n      author { login }\n      repository { nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }\n      headRepository { nameWithOwner }\n      headRefName headRefOid baseRefName\n      reviewDecision mergeable mergeStateStatus\n      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }\n    }\n  }\n}",
+        "variables": {
+          "ids": [
+            "PR_kwDOVp93Vc8AAAABTlR2MQ",
+            "PR_kwDOBNQW9s8AAAABTgvwJg",
+            "PR_kwDOEQ2qrM8AAAABSb3guw",
+            "PR_kwDOMCpR1M8AAAABSUXvsg",
+            "PR_kwDOVbFLgM8AAAABRbiFqw",
+            "PR_kwDOVbFLgM8AAAABRbHHXg",
+            "PR_kwDOPYIR5s8AAAABPxwYzQ",
+            "PR_kwDOO6keYM8AAAABPxm9bw",
+            "PR_kwDOO6keYM8AAAABOpKpjQ",
+            "PR_kwDOKMfU0s8AAAABNfazyg"
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "nodes": [
+            {
+              "id": "PR_kwDOVp93Vc8AAAABTlR2MQ",
+              "number": 324,
+              "title": "Title 21",
+              "url": "https://github.com/user1/repo4/pull/324",
+              "isDraft": false,
+              "updatedAt": "2026-12-02T15:04:44Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo4",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo4"
+              },
+              "headRefName": "branch22",
+              "headRefOid": "7625c96be7c494e98353251569b5ed9b02072f1b",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "PENDING"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOBNQW9s8AAAABTgvwJg",
+              "number": 1601,
+              "title": "Title 23",
+              "url": "https://github.com/user4/repo5/pull/1601",
+              "isDraft": false,
+              "updatedAt": "2026-12-02T10:15:14Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user4/repo5",
+                "mergeCommitAllowed": true,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo6"
+              },
+              "headRefName": "branch24",
+              "headRefOid": "cae298775df48551fcd3198954331f84c07df08d",
+              "baseRefName": "master",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "CLEAN",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "SUCCESS"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOEQ2qrM8AAAABSb3guw",
+              "number": 7667,
+              "title": "Title 25",
+              "url": "https://github.com/user5/repo7/pull/7667",
+              "isDraft": false,
+              "updatedAt": "2026-11-27T19:37:12Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user5/repo7",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": false
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo8"
+              },
+              "headRefName": "branch26",
+              "headRefOid": "dee8b041adea6e34728d5829ab0855a2653e4b96",
+              "baseRefName": "main",
+              "reviewDecision": "REVIEW_REQUIRED",
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "SUCCESS"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOMCpR1M8AAAABSUXvsg",
+              "number": 250,
+              "title": "Title 27",
+              "url": "https://github.com/user6/repo9/pull/250",
+              "isDraft": false,
+              "updatedAt": "2026-12-02T11:33:34Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user6/repo9",
+                "mergeCommitAllowed": true,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo10"
+              },
+              "headRefName": "branch28",
+              "headRefOid": "14952b67d1321a7d11dec8876506866e909361fe",
+              "baseRefName": "main",
+              "reviewDecision": "REVIEW_REQUIRED",
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "SUCCESS"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOVbFLgM8AAAABRbiFqw",
+              "number": 174,
+              "title": "Title 29",
+              "url": "https://github.com/user1/repo11/pull/174",
+              "isDraft": false,
+              "updatedAt": "2026-12-02T14:29:31Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo11",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo11"
+              },
+              "headRefName": "branch30",
+              "headRefOid": "445944eb84a31623cffc416ad9ef019833b3d100",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "CONFLICTING",
+              "mergeStateStatus": "DIRTY",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "PENDING"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOVbFLgM8AAAABRbHHXg",
+              "number": 173,
+              "title": "Title 31",
+              "url": "https://github.com/user1/repo11/pull/173",
+              "isDraft": false,
+              "updatedAt": "2026-12-02T13:49:25Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user1/repo11",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo11"
+              },
+              "headRefName": "branch32",
+              "headRefOid": "853de6b10a6f383e6046bf5c463e4df90f1dda49",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "CONFLICTING",
+              "mergeStateStatus": "DIRTY",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "FAILURE"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOPYIR5s8AAAABPxwYzQ",
+              "number": 88,
+              "title": "Title 33",
+              "url": "https://github.com/user7/repo12/pull/88",
+              "isDraft": false,
+              "updatedAt": "2026-11-26T13:32:52Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user7/repo12",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user7/repo12"
+              },
+              "headRefName": "branch34",
+              "headRefOid": "50758cca22e3b0d56919baed0a5944d798ca5429",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "CONFLICTING",
+              "mergeStateStatus": "DIRTY",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": null
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOO6keYM8AAAABPxm9bw",
+              "number": 416,
+              "title": "Title 35",
+              "url": "https://github.com/user7/repo13/pull/416",
+              "isDraft": false,
+              "updatedAt": "2026-11-26T13:33:37Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user7/repo13",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user7/repo13"
+              },
+              "headRefName": "branch36",
+              "headRefOid": "37e348688e9990c273f89de32d0773c39f28f824",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "CLEAN",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "SUCCESS"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOO6keYM8AAAABOpKpjQ",
+              "number": 410,
+              "title": "Title 37",
+              "url": "https://github.com/user7/repo13/pull/410",
+              "isDraft": true,
+              "updatedAt": "2026-11-16T12:12:15Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user7/repo13",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user7/repo13"
+              },
+              "headRefName": "branch38",
+              "headRefOid": "2a666b1ab278de7fc5006b376ecb82b16d5a7a59",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "CLEAN",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "SUCCESS"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOKMfU0s8AAAABNfazyg",
+              "number": 1136,
+              "title": "Title 39",
+              "url": "https://github.com/user8/repo14/pull/1136",
+              "isDraft": false,
+              "updatedAt": "2026-11-07T16:59:23Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user8/repo14",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": false
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo15"
+              },
+              "headRefName": "branch40",
+              "headRefOid": "f39f990bc128a224b975841843810e6ecd11b6a3",
+              "baseRefName": "master",
+              "reviewDecision": "REVIEW_REQUIRED",
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "SUCCESS"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://api.github.com/graphql",
+      "body": {
+        "query": "query($ids: [ID!]!) {\n  nodes(ids: $ids) {\n    ... on PullRequest {\n      id number title url isDraft updatedAt\n      author { login }\n      repository { nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }\n      headRepository { nameWithOwner }\n      headRefName headRefOid baseRefName\n      reviewDecision mergeable mergeStateStatus\n      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }\n    }\n  }\n}",
+        "variables": {
+          "ids": [
+            "PR_kwDOKMfU0s8AAAABNemmbA",
+            "PR_kwDOKMfU0s8AAAABNefuIw",
+            "PR_kwDOASYuYs8AAAABNSRNTQ",
+            "PR_kwDOB2Z-Tc8AAAABNMIJiA",
+            "PR_kwDOO6keYM8AAAABLuX-2Q",
+            "PR_kwDOBAr5ps8AAAABKvyVIg",
+            "PR_kwDOO6keYM8AAAABKvjzUw",
+            "PR_kwDOD76tIs7PjZb8",
+            "PR_kwDOPBnp4M7JILKq",
+            "PR_kwDOEswmYs64E7Eh"
+          ]
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "nodes": [
+            {
+              "id": "PR_kwDOKMfU0s8AAAABNemmbA",
+              "number": 1135,
+              "title": "Title 41",
+              "url": "https://github.com/user8/repo14/pull/1135",
+              "isDraft": false,
+              "updatedAt": "2026-11-13T17:21:41Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user8/repo14",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": false
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo15"
+              },
+              "headRefName": "branch42",
+              "headRefOid": "7b0f670c3684d8298754a71812db373b203afaa7",
+              "baseRefName": "master",
+              "reviewDecision": "REVIEW_REQUIRED",
+              "mergeable": "CONFLICTING",
+              "mergeStateStatus": "DIRTY",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "SUCCESS"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOKMfU0s8AAAABNefuIw",
+              "number": 1134,
+              "title": "Title 43",
+              "url": "https://github.com/user8/repo14/pull/1134",
+              "isDraft": false,
+              "updatedAt": "2026-11-07T14:25:23Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user8/repo14",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": false
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo15"
+              },
+              "headRefName": "branch44",
+              "headRefOid": "2eb7d019e46ab93b4f5248f278d127a2f30b3a19",
+              "baseRefName": "master",
+              "reviewDecision": "CHANGES_REQUESTED",
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "SUCCESS"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOASYuYs8AAAABNSRNTQ",
+              "number": 15310,
+              "title": "Title 45",
+              "url": "https://github.com/user9/repo16/pull/15310",
+              "isDraft": false,
+              "updatedAt": "2026-11-06T16:36:32Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user9/repo16",
+                "mergeCommitAllowed": true,
+                "squashMergeAllowed": false,
+                "rebaseMergeAllowed": false
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo17"
+              },
+              "headRefName": "branch46",
+              "headRefOid": "b5a7155dd54e9fbccdde8e161c9ce331c2654ce1",
+              "baseRefName": "master",
+              "reviewDecision": "REVIEW_REQUIRED",
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "PENDING"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOB2Z-Tc8AAAABNMIJiA",
+              "number": 14460,
+              "title": "Title 47",
+              "url": "https://github.com/user10/repo18/pull/14460",
+              "isDraft": false,
+              "updatedAt": "2026-11-23T19:09:15Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user10/repo18",
+                "mergeCommitAllowed": true,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo19"
+              },
+              "headRefName": "branch48",
+              "headRefOid": "5e452c7da274b8c6adb80a50902261dd3167e3e1",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "FAILURE"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOO6keYM8AAAABLuX-2Q",
+              "number": 385,
+              "title": "Title 49",
+              "url": "https://github.com/user7/repo13/pull/385",
+              "isDraft": false,
+              "updatedAt": "2026-12-01T07:48:29Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user7/repo13",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user7/repo13"
+              },
+              "headRefName": "branch50",
+              "headRefOid": "273976707870dbe2005b04a7a0a49110b88bf667",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "CLEAN",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "SUCCESS"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOBAr5ps8AAAABKvyVIg",
+              "number": 10465,
+              "title": "Title 51",
+              "url": "https://github.com/user11/repo20/pull/10465",
+              "isDraft": false,
+              "updatedAt": "2026-11-26T00:03:06Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user11/repo20",
+                "mergeCommitAllowed": true,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo21"
+              },
+              "headRefName": "branch52",
+              "headRefOid": "4e31cdba3ba731d51dc3e062a022e887b33f6667",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "BLOCKED",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "FAILURE"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOO6keYM8AAAABKvjzUw",
+              "number": 361,
+              "title": "Title 53",
+              "url": "https://github.com/user7/repo13/pull/361",
+              "isDraft": false,
+              "updatedAt": "2026-10-26T10:30:19Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user7/repo13",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user7/repo13"
+              },
+              "headRefName": "branch54",
+              "headRefOid": "0b8b715de494335e6bb850711a0cb4cd0cb4fba8",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "CONFLICTING",
+              "mergeStateStatus": "DIRTY",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "FAILURE"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOD76tIs7PjZb8",
+              "number": 4398,
+              "title": "Title 55",
+              "url": "https://github.com/user12/repo22/pull/4398",
+              "isDraft": false,
+              "updatedAt": "2026-04-02T12:59:14Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user12/repo22",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo23"
+              },
+              "headRefName": "branch56",
+              "headRefOid": "5e754f3886fc28bf3a2fde9f5a6f0244d30c019f",
+              "baseRefName": "master",
+              "reviewDecision": "REVIEW_REQUIRED",
+              "mergeable": "CONFLICTING",
+              "mergeStateStatus": "DIRTY",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "SUCCESS"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOPBnp4M7JILKq",
+              "number": 40,
+              "title": "Title 57",
+              "url": "https://github.com/user13/repo24/pull/40",
+              "isDraft": false,
+              "updatedAt": "2026-03-11T16:42:33Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user13/repo24",
+                "mergeCommitAllowed": true,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user1/repo25"
+              },
+              "headRefName": "branch58",
+              "headRefOid": "5ee2bee9b25dd6c5d902263070598fe3133ee479",
+              "baseRefName": "main",
+              "reviewDecision": "REVIEW_REQUIRED",
+              "mergeable": "CONFLICTING",
+              "mergeStateStatus": "DIRTY",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "state": "SUCCESS"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PR_kwDOEswmYs64E7Eh",
+              "number": 812,
+              "title": "Title 59",
+              "url": "https://github.com/user7/repo26/pull/812",
+              "isDraft": false,
+              "updatedAt": "2026-01-13T14:55:59Z",
+              "author": {
+                "login": "user1"
+              },
+              "repository": {
+                "nameWithOwner": "user7/repo26",
+                "mergeCommitAllowed": false,
+                "squashMergeAllowed": true,
+                "rebaseMergeAllowed": true
+              },
+              "headRepository": {
+                "nameWithOwner": "user7/repo26"
+              },
+              "headRefName": "branch60",
+              "headRefOid": "0d743ee67ea47e3c6f7432d867fd29b28d03422b",
+              "baseRefName": "main",
+              "reviewDecision": null,
+              "mergeable": "MERGEABLE",
+              "mergeStateStatus": "CLEAN",
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": null
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+]

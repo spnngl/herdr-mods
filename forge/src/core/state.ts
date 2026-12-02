@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PrKeySchema } from "./model";
+import { MERGE_METHODS, PrKeySchema } from "./model";
 import type { MergeMethod, PrKey } from "./model";
 
 /** What the mod remembers across restarts, in `shared("forge.state")`. */
@@ -17,7 +17,7 @@ export const EMPTY_STATE: State = { version: 1, mergeMethods: {}, folds: [] };
 // parses. Unknown keys are dropped.
 const StateSchema = z.object({
   version: z.literal(1),
-  mergeMethods: z.record(z.string(), z.enum(["merge", "squash", "rebase"])).default({}),
+  mergeMethods: z.record(z.string(), z.enum(MERGE_METHODS)).default({}),
   folds: z.array(PrKeySchema).default([]),
 });
 

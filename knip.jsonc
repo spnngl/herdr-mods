@@ -1,12 +1,13 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": ["forge/src/main.ts", "forge/tests/**/*.test.ts"],
-  "project": ["forge/src/**/*.ts", "forge/tests/**/*.ts"],
+  "entry": ["forge/src/main.ts", "forge/tests/**/*.test.ts", "forge/scripts/*.ts"],
+  "project": ["forge/src/**/*.ts", "forge/tests/**/*.ts", "forge/scripts/*.ts"],
   // A type named in another exported type is part of that type's API.
   "ignoreExportsUsedInFile": { "interface": true, "type": true },
   "ignoreDependencies": [
-    // Herdr provides it at runtime; the bundle keeps it external.
+    // Herdr provides them at runtime; the bundle keeps them external.
     "gpui-kit",
+    "gpui-base",
     // knip reads stryker.config.json but takes its built-in runner for a package.
     "@stryker-mutator/command-runner",
     // Run from the justfiles, which knip does not read.
