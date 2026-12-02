@@ -1,0 +1,22 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: extractions/setup-just@v3
+      - run: bun install --frozen-lockfile
+      # GitHub sets CI, so forge/justfile skips `herdr-app check` (no app here).
+      - run: just check

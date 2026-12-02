@@ -1,0 +1,22 @@
+// Strict flags every mod extends. A mod's tsconfig.json adds `paths` for
+// "herdr" and includes ../types/gpui-kit.d.ts; its tsconfig.test.json adds bun.
+{
+  "compilerOptions": {
+    "module": "preserve",
+    "target": "es2022",
+    "lib": ["es2022"],
+    "types": [],
+    "noEmit": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "erasableSyntaxOnly": true,
+    "noUncheckedSideEffectImports": true,
+    "moduleDetection": "force",
+    "skipLibCheck": true
+  }
+}
