@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "mutate": ["forge/src/core/**/*.ts"],
+  "testRunner": "command",
+  "commandRunner": { "command": "cd forge && bun test" },
+  "coverageAnalysis": "off",
+  "disableTypeChecks": false,
+  "ignorePatterns": [
+    "forge/.dev",
+    "forge/mods/forge/gpui-kit.d.ts",
+    "forge/mods/forge/jsconfig.json"
+  ],
+  "reporters": ["clear-text", "progress", "html"],
+  "htmlReporter": { "fileName": ".stryker/report.html" },
+  "tempDirName": ".stryker/tmp",
+  "thresholds": { "high": 95, "low": 90, "break": 90 }
+}

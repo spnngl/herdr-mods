@@ -35,6 +35,8 @@ the app in `docs/platform.md`.
 - Every parser of outside data gets table tests and a `fast-check` property:
   it never throws, and what it keeps is valid. `src/core` coverage stays at
   90% or more.
+- `just mutate` (nightly in CI) stays at 90% or more: a surviving mutant is
+  a missing test, unless it is equivalent.
 - `types/` is Herdr's, copied by `just types` after a Herdr update.
 - Dependencies are pinned exactly. `typescript` and `oxlint-tsgolint` move
   together: the linter embeds the compiler.
