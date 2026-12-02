@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { NOTIFY_EVENTS, SECTIONS, defaultApi, parseConfig } from "../src/core/config";
+import { NOTIFY_EVENTS, SECTIONS, configState, defaultApi, parseConfig } from "../src/core/config";
 import type { Config } from "../src/core/config";
 import { AccountIdSchema } from "../src/core/model";
 
@@ -210,5 +210,25 @@ describe("parseConfig", () => {
         expect(parsed.accounts.map((a): string => a.id)).toEqual(ids);
       }),
     );
+  });
+});
+
+describe("configState", () => {
+  test("is missing without a file", () => {
+    expect(configState(null)).toEqual({ kind: "missing" });
+  });
+
+  test("is invalid with the reason", () => {
+    expect(configState("{")).toEqual({
+      kind: "invalid",
+      message: expect.stringContaining("forge.json is not valid JSON"),
+    });
+  });
+
+  test("is ok with the config", () => {
+    const state = configState(JSON.stringify({ accounts: [gh] }));
+    expect(state.kind === "ok" && state.config.accounts.map((account) => account.id)).toEqual([
+      AccountIdSchema.parse("gh"),
+    ]);
   });
 });

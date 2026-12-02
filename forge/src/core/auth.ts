@@ -1,15 +1,7 @@
-import type { Account, AccountId } from "./model";
+import type { Account, AccountId, AuthCommandError } from "./model";
 import type { Exec } from "./ports";
 import { err, ok } from "./result";
 import type { Result } from "./result";
-
-/** `token_command` gave no token. `exit` is `null` when it did not run or timed out. */
-export interface AuthCommandError {
-  readonly kind: "auth_command";
-  readonly exit: number | null;
-  /** Redacted. */
-  readonly stderr: string;
-}
 
 export interface Tokens {
   /** The account's token, from its `token_command` once, then from memory. */

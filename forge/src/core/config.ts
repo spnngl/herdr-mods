@@ -163,3 +163,19 @@ export function parseConfig(text: string): Result<Config, string> {
   const parsed = ConfigSchema.safeParse(json);
   return parsed.success ? ok(parsed.data) : err(z.prettifyError(parsed.error));
 }
+
+/** forge.json as the mod sees it. */
+export type ConfigState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "missing" }
+  | { readonly kind: "invalid"; readonly message: string }
+  | { readonly kind: "ok"; readonly config: Config };
+
+/** Reads forge.json's text, `null` when the file is absent. */
+export function configState(text: string | null): ConfigState {
+  if (text === null) return { kind: "missing" };
+  const parsed = parseConfig(text);
+  return parsed.ok
+    ? { kind: "ok", config: parsed.value }
+    : { kind: "invalid", message: parsed.error };
+}

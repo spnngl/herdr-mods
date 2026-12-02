@@ -38,6 +38,11 @@ watch: _dev_home (_bundle dev_home / "mods/forge" "--watch")
 app *args:
     @{{ dev_env }} {{ herdr }} "$@"
 
+# Record the GitHub adapter's exchanges with github.com, scrubbed, into
+# tests/fixtures/github/list.json. Signs in with `gh auth token`.
+fixture:
+    bun scripts/fixture.ts
+
 # Install the mod into your real setup. Use it once M1 works. Herdr loads a
 # symlinked mod at start only: restart Herdr after `just forge build`.
 link:
