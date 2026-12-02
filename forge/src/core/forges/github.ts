@@ -2,13 +2,14 @@ import { z } from "zod";
 import { MERGE_METHODS, ROLES, prKey } from "../model";
 import type {
   Account,
+  BranchCi,
+  BranchRef,
   Ci,
   CiState,
   ForgeError,
   InboxItem,
   Mergeable,
   MergeMethod,
-  PrKey,
   PullRequest,
   RepoRef,
   Review,
@@ -30,6 +31,10 @@ const MAX_PAGES = 4;
  */
 const NODES_CHUNK = 10;
 
+/** Refs per branch query, and open PRs asked per branch: at most 15 PRs a query. */
+const BRANCH_CHUNK = 5;
+const BRANCH_PRS = 3;
+
 const OPEN_PRS = "is:pr is:open archived:false";
 const SEARCHES: Readonly<Record<Role, string>> = {
   author: "author:@me",
@@ -47,16 +52,18 @@ const SEARCH_QUERY = `query($q: String!, $after: String) {
   }
 }`;
 
-const NODES_QUERY = `query($ids: [ID!]!) {
-  nodes(ids: $ids) {
-    ... on PullRequest {
-      id number title url isDraft updatedAt
+const PR_FIELDS = `      id number title url isDraft updatedAt
       author { login }
       repository { nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }
       headRepository { nameWithOwner }
       headRefName headRefOid baseRefName
       reviewDecision mergeable mergeStateStatus
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
+
+const NODES_QUERY = `query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequest {
+${PR_FIELDS}
     }
   }
 }`;
@@ -115,6 +122,39 @@ type PrNode = z.infer<typeof PrNodeSchema>;
 const NodesSchema = z.object({
   // A PR deleted or hidden since the search is `null`.
   data: z.object({ nodes: z.array(PrNodeSchema.nullable()) }).nullish(),
+  errors: GraphqlErrorsSchema,
+});
+
+const BranchPrsSchema = z.object({
+  // A repo that does not exist is `null`.
+  data: z
+    .record(
+      z.string(),
+      z.object({ pullRequests: z.object({ nodes: z.array(PrNodeSchema) }) }).nullable(),
+    )
+    .nullish(),
+  errors: GraphqlErrorsSchema,
+});
+
+const BranchCiSchema = z.object({
+  // A repo or branch that does not exist is `null`; a ref to a tag has no `url`.
+  data: z
+    .record(
+      z.string(),
+      z
+        .object({
+          ref: z
+            .object({
+              target: z.object({
+                url: z.string().optional(),
+                statusCheckRollup: z.object({ state: z.string() }).nullish(),
+              }),
+            })
+            .nullable(),
+        })
+        .nullable(),
+    )
+    .nullish(),
   errors: GraphqlErrorsSchema,
 });
 
@@ -197,13 +237,18 @@ async function call<T>(
     : err({ kind: "schema", message: z.prettifyError(parsed.error) });
 }
 
-/** A GraphQL query's `data`, or its `errors` as a `ForgeError`. */
+/**
+ * A GraphQL query's `data`, or its `errors` as a `ForgeError`. With
+ * `missing: "null"`, a repo or ref that does not exist is a `null` in `data`,
+ * not an error.
+ */
 async function graphql<T>(
   account: Account,
   http: Http,
   query: string,
   variables: Readonly<Record<string, unknown>>,
   schema: z.ZodType<{ data?: T | null | undefined; errors?: z.infer<typeof GraphqlErrorsSchema> }>,
+  missing: "error" | "null" = "error",
 ): Promise<Result<T, ForgeError>> {
   const answer = await call(
     http,
@@ -216,8 +261,11 @@ async function graphql<T>(
     schema,
   );
   if (!answer.ok) return answer;
-  const { data, errors } = answer.value;
-  if (errors !== undefined && errors.length > 0) {
+  const { data } = answer.value;
+  const errors = (answer.value.errors ?? []).filter(
+    (e) => missing === "error" || e.type !== "NOT_FOUND",
+  );
+  if (errors.length > 0) {
     if (errors.some((e) => e.type === "RATE_LIMITED")) return err({ kind: "rate_limited" });
     return err({ kind: "http", status: 200, message: errors.map((e) => e.message).join("; ") });
   }
@@ -252,10 +300,9 @@ async function search(
   return ok(ids);
 }
 
-function toCi(node: PrNode): Ci {
-  const rollup = node.commits.nodes[0]?.commit.statusCheckRollup ?? null;
-  if (rollup === null) return { kind: "none" };
-  return { kind: "known", state: ROLLUP[rollup.state] ?? "neutral", url: `${node.url}/checks` };
+function toCi(rollup: { readonly state: string } | null | undefined, url: string): Ci {
+  if (rollup === null || rollup === undefined) return { kind: "none" };
+  return { kind: "known", state: ROLLUP[rollup.state] ?? "neutral", url };
 }
 
 function toMergeable(node: PrNode): Mergeable {
@@ -293,7 +340,7 @@ function toPullRequest(account: Account, node: PrNode, roles: ReadonlySet<Role>)
     base: node.baseRefName,
     review: REVIEW[node.reviewDecision ?? ""] ?? "none",
     mergeable: toMergeable(node),
-    ci: toCi(node),
+    ci: toCi(node.commits.nodes[0]?.commit.statusCheckRollup, `${node.url}/checks`),
     roles: ROLES.filter((role) => roles.has(role)),
     mergeMethods: MERGE_METHODS.filter((method) => allowed[method]),
     updatedAt: node.updatedAt,
@@ -316,11 +363,10 @@ async function pullRequests(
     for (const id of ids.value) rolesById.set(id, (rolesById.get(id) ?? new Set<Role>()).add(role));
   }
   const ids = [...rolesById.keys()];
-  const chunks = Array.from({ length: Math.ceil(ids.length / NODES_CHUNK) }, (_, i) =>
-    ids.slice(i * NODES_CHUNK, (i + 1) * NODES_CHUNK),
-  );
   const answers = await Promise.all(
-    chunks.map((chunk) => graphql(account, http, NODES_QUERY, { ids: chunk }, NodesSchema)),
+    chunked(ids, NODES_CHUNK).map((chunk) =>
+      graphql(account, http, NODES_QUERY, { ids: chunk }, NodesSchema),
+    ),
   );
   const prs: PullRequest[] = [];
   for (const answer of answers) {
@@ -381,6 +427,117 @@ async function inbox(account: Account, http: Http): Promise<Result<InboxItem[], 
   return ok(items);
 }
 
+const chunked = <T>(items: readonly T[], size: number): T[][] =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
+    items.slice(i * size, (i + 1) * size),
+  );
+
+/**
+ * One query that asks `field` of each ref's repo, aliased `r0`, `r1`, ...
+ * `field` reads the branch from `$b<i>`.
+ */
+function perRepoQuery(count: number, field: (i: number) => string): string {
+  const indexes = Array.from({ length: count }, (_, i) => i);
+  const params = indexes.map((i) => `$o${i}: String!, $n${i}: String!, $b${i}: String!`);
+  const repos = indexes.map(
+    (i) => `  r${i}: repository(owner: $o${i}, name: $n${i}) {\n${field(i)}\n  }`,
+  );
+  return `query(${params.join(", ")}) {\n${repos.join("\n")}\n}`;
+}
+
+/** `$o<i>`, `$n<i>`, `$b<i>` for each ref; `branch` turns a branch into `$b<i>`. */
+function perRepoVariables(
+  refs: readonly BranchRef[],
+  branch: (name: string) => string,
+): Record<string, string> {
+  const variables: Record<string, string> = {};
+  for (const [i, ref] of refs.entries()) {
+    const slash = ref.repo.path.indexOf("/");
+    variables[`o${i}`] = ref.repo.path.slice(0, slash);
+    variables[`n${i}`] = ref.repo.path.slice(slash + 1);
+    variables[`b${i}`] = branch(ref.branch);
+  }
+  return variables;
+}
+
+const branchPrsQuery = (count: number): string =>
+  perRepoQuery(
+    count,
+    (i) => `    pullRequests(headRefName: $b${i}, states: OPEN, first: ${BRANCH_PRS}) {
+      nodes {
+${PR_FIELDS}
+      }
+    }`,
+  );
+
+const branchCiQuery = (count: number): string =>
+  perRepoQuery(
+    count,
+    (i) => `    ref(qualifiedName: $b${i}) {
+      target { ... on Commit { url statusCheckRollup { state } } }
+    }`,
+  );
+
+/** Open PRs whose head branch is one of `refs`' branches, into one of their repos. */
+async function branchPrs(
+  account: Account,
+  http: Http,
+  refs: readonly BranchRef[],
+): Promise<Result<PullRequest[], ForgeError>> {
+  const answers = await Promise.all(
+    chunked(refs, BRANCH_CHUNK).map((chunk) =>
+      graphql(
+        account,
+        http,
+        branchPrsQuery(chunk.length),
+        perRepoVariables(chunk, (name) => name),
+        BranchPrsSchema,
+        "null",
+      ),
+    ),
+  );
+  const prs: PullRequest[] = [];
+  for (const answer of answers) {
+    if (!answer.ok) return answer;
+    for (const repo of Object.values(answer.value)) {
+      for (const node of repo?.pullRequests.nodes ?? [])
+        prs.push(toPullRequest(account, node, new Set()));
+    }
+  }
+  return ok(prs);
+}
+
+/** The head commit CI of each of `refs` the forge has. */
+async function branchCi(
+  account: Account,
+  http: Http,
+  refs: readonly BranchRef[],
+): Promise<Result<BranchCi[], ForgeError>> {
+  const chunks = chunked(refs, BRANCH_CHUNK);
+  const answers = await Promise.all(
+    chunks.map((chunk) =>
+      graphql(
+        account,
+        http,
+        branchCiQuery(chunk.length),
+        perRepoVariables(chunk, (name) => `refs/heads/${name}`),
+        BranchCiSchema,
+        "null",
+      ),
+    ),
+  );
+  const found: BranchCi[] = [];
+  for (const [c, answer] of answers.entries()) {
+    if (!answer.ok) return answer;
+    for (const [i, ref] of (chunks[c] ?? []).entries()) {
+      const target = answer.value[`r${i}`]?.ref?.target;
+      if (target?.url === undefined) continue;
+      found.push({ ref, url: target.url, ci: toCi(target.statusCheckRollup, target.url) });
+    }
+  }
+  return ok(found);
+}
+
 export const github: Adapter = {
   async list(account, http, query) {
     const [prs, items] = await Promise.all([
@@ -389,14 +546,8 @@ export const github: Adapter = {
     ]);
     if (!prs.ok) return prs;
     if (!items.ok) return items;
-    const unread = new Map<PrKey, number>();
-    for (const item of items.value) {
-      if (item.subject.kind === "pr")
-        unread.set(item.subject.key, (unread.get(item.subject.key) ?? 0) + 1);
-    }
-    return ok({
-      prs: prs.value.map((pr) => ({ ...pr, unread: unread.get(pr.key) ?? 0 })),
-      inbox: items.value,
-    });
+    return ok({ prs: prs.value, inbox: items.value });
   },
+  branchPrs,
+  branchCi,
 };

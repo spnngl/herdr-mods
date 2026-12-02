@@ -25,11 +25,13 @@ const sent = (request: HttpRequest): Sent => ({
 /** An `Http` that answers each request from `route` and records them. */
 function server(route: (request: Sent) => { status: number; text: string }) {
   const seen: Sent[] = [];
+  const headers: Readonly<Record<string, string>>[] = [];
   const http: Http = async (request) => {
     seen.push(sent(request));
+    headers.push(request.headers);
     return ok(route(sent(request)));
   };
-  return { http, seen };
+  return { http, seen, headers };
 }
 
 const json = (body: unknown, status = 200) => ({ status, text: JSON.stringify(body) });
@@ -76,6 +78,18 @@ interface Forge {
   readonly nodes?: Readonly<Record<string, unknown>>;
   /** Pages of notifications. */
   readonly inbox?: readonly (readonly unknown[])[];
+  /** Repos by `owner/name`: their open PR ids by head branch, and their branches' heads. */
+  readonly repos?: Readonly<
+    Record<
+      string,
+      {
+        readonly prs?: Readonly<Record<string, readonly string[]>>;
+        readonly heads?: Readonly<Record<string, unknown>>;
+      }
+    >
+  >;
+  /** GraphQL errors to add to branch answers. */
+  readonly errors?: readonly unknown[];
 }
 
 const GraphqlBody = (body: unknown) => {
@@ -110,6 +124,23 @@ function fakeGithub(forge: Forge) {
           },
         },
       });
+    }
+    if (query.includes("repository(")) {
+      const data: Record<string, unknown> = {};
+      for (let i = 0; variables.has(`o${i}`); i += 1) {
+        const repo =
+          forge.repos?.[`${String(variables.get(`o${i}`))}/${String(variables.get(`n${i}`))}`];
+        const branch = String(variables.get(`b${i}`));
+        if (repo === undefined) data[`r${i}`] = null;
+        else if (query.includes("pullRequests(")) {
+          const ids = repo.prs?.[branch] ?? [];
+          data[`r${i}`] = { pullRequests: { nodes: ids.map((id) => forge.nodes?.[id]) } };
+        } else {
+          const head = repo.heads?.[branch.replace(/^refs\/heads\//, "")];
+          data[`r${i}`] = { ref: head === undefined ? null : { target: head } };
+        }
+      }
+      return json(forge.errors === undefined ? { data } : { data, errors: forge.errors });
     }
     const ids = variables.get("ids");
     if (!Array.isArray(ids)) throw new Error("no ids");
@@ -176,6 +207,14 @@ describe("list", () => {
       seen.filter((request) => JSON.stringify(request.body).includes("nodes(ids")),
     ).toHaveLength(1);
     expect(seen.some((request) => request.url.includes("notifications"))).toBe(false);
+  });
+
+  test("asks for JSON of a pinned API version", async () => {
+    const { http, headers } = fakeGithub({ inbox: [[]] });
+    await github.list(gh, http, ALL);
+    const graphql = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+    expect(headers[0]).toEqual({ ...graphql, "Content-Type": "application/json" });
+    expect(headers.at(-1)).toEqual(graphql);
   });
 
   test("searches open, unarchived PRs", async () => {
@@ -310,7 +349,7 @@ describe("list", () => {
 });
 
 describe("list, inbox", () => {
-  test("maps unread notifications and counts them on their PRs", async () => {
+  test("maps unread notifications, and leaves counting them to the core", async () => {
     const { http } = fakeGithub({
       searches: { author: [["x3"]] },
       nodes: { x3: prNode("x3", { number: 3 }) },
@@ -325,7 +364,7 @@ describe("list, inbox", () => {
     });
     const listing = await github.list(gh, http, ALL);
     if (!listing.ok) throw new Error("failed");
-    expect(listing.value.prs.map((pr) => pr.unread)).toEqual([2]);
+    expect(listing.value.prs.map((pr) => pr.unread)).toEqual([0]);
     expect(listing.value.inbox).toEqual([
       {
         id: "1",
@@ -395,6 +434,16 @@ describe("list, errors", () => {
       { status: 500, text: "x".repeat(300) },
       { kind: "http", status: 500, message: "x".repeat(200) },
     ],
+    [
+      "500 rate limit",
+      { status: 500, text: "rate limit" },
+      { kind: "http", status: 500, message: "rate limit" },
+    ],
+    [
+      "403 JSON message that is no string",
+      { status: 403, text: '{"message":1}' },
+      { kind: "http", status: 403, message: '{"message":1}' },
+    ],
     ["199", { status: 199, text: "" }, { kind: "http", status: 199, message: "" }],
     ["300", { status: 300, text: "" }, { kind: "http", status: 300, message: "" }],
     [
@@ -419,6 +468,11 @@ describe("list, errors", () => {
       "200 RATE_LIMITED",
       { status: 200, text: '{"errors":[{"type":"RATE_LIMITED","message":"slow down"}]}' },
       { kind: "rate_limited" },
+    ],
+    [
+      "200 NOT_FOUND",
+      { status: 200, text: JSON.stringify({ errors: [{ type: "NOT_FOUND", message: "gone" }] }) },
+      { kind: "http", status: 200, message: "gone" },
     ],
     [
       "200 errors",
@@ -484,5 +538,106 @@ describe("graphqlUrl", () => {
     ["https://ghe.example.com/v3", "https://ghe.example.com/v3/graphql"],
   ])("%s → %s", (api, url) => {
     expect(graphqlUrl(api)).toBe(url);
+  });
+});
+
+const ref = (path: string, branch: string) => ({ repo: { host: "github.com", path }, branch });
+
+describe("branchPrs", () => {
+  test("finds the open PRs of each branch, with no roles", async () => {
+    const { http, seen } = fakeGithub({
+      nodes: {
+        p1: prNode("p1", { number: 1 }),
+        p2: prNode("p2", { number: 2, headRefName: "fix" }),
+      },
+      repos: { "org/repo": { prs: { feature: ["p1"], fix: ["p2"] } } },
+    });
+    const prs = await github.branchPrs(gh, http, [
+      ref("org/repo", "feature"),
+      ref("org/repo", "fix"),
+      ref("org/none", "x"),
+    ]);
+    if (!prs.ok) throw new Error("failed");
+    expect(prs.value.map((pr) => [pr.key, pr.roles, pr.head.branch])).toEqual([
+      ["gh:org/repo!1", [], "feature"],
+      ["gh:org/repo!2", [], "fix"],
+    ]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.body).toMatchObject({
+      variables: { o0: "org", n0: "repo", b0: "feature", o2: "org", n2: "none", b2: "x" },
+    });
+    const { query } = GraphqlBody(seen[0]?.body);
+    expect(query).toContain("r2: repository(owner: $o2, name: $n2)");
+    expect(query).toContain("pullRequests(headRefName: $b0, states: OPEN, first: 3)");
+  });
+
+  test("asks 5 branches a query, at once", async () => {
+    const { http, seen } = fakeGithub({});
+    const refs = Array.from({ length: 11 }, (_, i) => ref("org/repo", `b${i}`));
+    expect(await github.branchPrs(gh, http, refs)).toEqual(ok([]));
+    expect(seen.map((request) => GraphqlBody(request.body).variables.size)).toEqual([15, 15, 3]);
+  });
+
+  test("takes a missing repo as no PRs, and fails on other errors", async () => {
+    const missing = fakeGithub({ errors: [{ type: "NOT_FOUND", message: "Could not resolve" }] });
+    expect(await github.branchPrs(gh, missing.http, [ref("org/none", "x")])).toEqual(ok([]));
+    const broken = fakeGithub({ errors: [{ type: "FORBIDDEN", message: "no" }] });
+    expect(await github.branchPrs(gh, broken.http, [ref("org/none", "x")])).toEqual(
+      err({ kind: "http", status: 200, message: "no" }),
+    );
+  });
+});
+
+const commit = (state: string | null) => ({
+  url: "https://github.com/org/repo/commit/abc",
+  statusCheckRollup: state === null ? null : { state },
+});
+
+describe("branchCi", () => {
+  test("maps each existing branch's head CI, and leaves the rest out", async () => {
+    const { http, seen } = fakeGithub({
+      repos: { "org/repo": { heads: { main: commit("FAILURE"), quiet: commit(null), tag: {} } } },
+    });
+    const found = await github.branchCi(gh, http, [
+      ref("org/repo", "main"),
+      ref("org/repo", "quiet"),
+      ref("org/repo", "tag"),
+      ref("org/repo", "gone"),
+      ref("org/none", "main"),
+    ]);
+    expect(found).toEqual(
+      ok([
+        {
+          ref: ref("org/repo", "main"),
+          url: "https://github.com/org/repo/commit/abc",
+          ci: { kind: "known", state: "failure", url: "https://github.com/org/repo/commit/abc" },
+        },
+        {
+          ref: ref("org/repo", "quiet"),
+          url: "https://github.com/org/repo/commit/abc",
+          ci: { kind: "none" },
+        },
+      ]),
+    );
+    expect(seen[0]?.body).toMatchObject({ variables: { b0: "refs/heads/main" } });
+    expect(GraphqlBody(seen[0]?.body).query).toContain("ref(qualifiedName: $b0)");
+  });
+
+  test("keeps refs matched to their chunk", async () => {
+    const heads = Object.fromEntries(
+      Array.from({ length: 7 }, (_, i) => [`b${i}`, commit("SUCCESS")]),
+    );
+    const { http } = fakeGithub({ repos: { "org/repo": { heads } } });
+    const refs = Array.from({ length: 7 }, (_, i) => ref("org/repo", `b${i}`));
+    const found = await github.branchCi(gh, http, refs);
+    if (!found.ok) throw new Error("failed");
+    expect(found.value.map((branch) => branch.ref.branch)).toEqual(refs.map((r) => r.branch));
+  });
+
+  test("fails on an error", async () => {
+    const { http } = fakeGithub({ errors: [{ message: "boom" }] });
+    expect(await github.branchCi(gh, http, [ref("org/repo", "main")])).toEqual(
+      err({ kind: "http", status: 200, message: "boom" }),
+    );
   });
 });

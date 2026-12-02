@@ -29,17 +29,25 @@ export function parseRemote(url: string, aliases: ReadonlyMap<string, string>): 
   return { host: aliases.get(host) ?? host, path };
 }
 
-function hostAndPath(url: string): { readonly host: string; readonly path: string } | null {
+/** The host of an ssh remote, lowercase, where `~/.ssh/config` may name an alias. */
+export function sshHost(url: string): string | null {
+  const found = hostAndPath(url.trim());
+  return found !== null && found.ssh ? found.host.toLowerCase() : null;
+}
+
+function hostAndPath(
+  url: string,
+): { readonly host: string; readonly path: string; readonly ssh: boolean } | null {
   const viaUrl = URL_FORM.exec(url);
   if (viaUrl !== null) {
     const [, scheme = "", host = "", port, path = ""] = viaUrl;
     const web = scheme.toLowerCase().startsWith("http");
-    return { host: web && port !== undefined ? `${host}:${port}` : host, path };
+    return { host: web && port !== undefined ? `${host}:${port}` : host, path, ssh: !web };
   }
   const viaScp = SCP_FORM.exec(url);
   if (viaScp !== null) {
     const [, host = "", path = ""] = viaScp;
-    return { host, path };
+    return { host, path, ssh: true };
   }
   return null;
 }

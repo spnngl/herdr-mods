@@ -30,6 +30,16 @@ export interface RepoRef {
 /** The key of a repo in maps and in shared state: `host/path`. */
 export const repoKey = (repo: RepoRef): string => `${repo.host}/${repo.path}`;
 
+/** A branch of a repo. */
+export interface BranchRef {
+  readonly repo: RepoRef;
+  /** Case-sensitive, like git's. */
+  readonly branch: string;
+}
+
+/** The key of a branch in maps: `host/path@branch`. */
+export const branchKey = (ref: BranchRef): string => `${repoKey(ref.repo)}@${ref.branch}`;
+
 /** The only way to make a `PrKey`. */
 export const prKey = (account: AccountId, repo: RepoRef, number: number): PrKey =>
   PrKeySchema.parse(`${account}:${repo.path}!${number}`);
@@ -140,11 +150,21 @@ export type ForgeError =
   /** The forge answered something we cannot parse. */
   | { readonly kind: "schema"; readonly message: string };
 
+/** A branch's head commit CI. */
+export interface BranchCi {
+  readonly ref: BranchRef;
+  /** The head commit's page. */
+  readonly url: string;
+  readonly ci: Ci;
+}
+
+/** One account's answer to a poll. */
 export interface Listing {
+  /** Yours, and others' PRs found on a space's branch (with no role). */
   readonly prs: readonly PullRequest[];
   readonly inbox: readonly InboxItem[];
-  /** When it was fetched, in ms since the epoch. */
-  readonly at: number;
+  /** The pipelines asked for; a branch the forge does not have is left out. */
+  readonly branches: readonly BranchCi[];
 }
 
 /** The state CI shows for a set of jobs; `null` when there are none. */

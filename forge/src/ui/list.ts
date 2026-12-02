@@ -2,7 +2,15 @@ import { div } from "gpui-kit";
 import type { Color, Context, Element } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import type { Theme } from "gpui-base";
-import type { AccountChip, InboxRow, ListView, PrRow, Row } from "../core/view";
+import type {
+  AccountChip,
+  BranchRow,
+  InboxRow,
+  ListView,
+  PrRow,
+  Row,
+  SpaceChip,
+} from "../core/view";
 import { GREEN, ciMark } from "./style";
 
 const ROW_HEIGHT = 30;
@@ -10,6 +18,8 @@ const ROW_HEIGHT = 30;
 export interface ListHandlers {
   readonly selected: Row | null;
   readonly click: (row: Row, cx: Context) => void;
+  /** Shows a space. */
+  readonly space: (id: string) => void;
 }
 
 function chip(account: AccountChip, t: Theme): Element {
@@ -50,17 +60,42 @@ export function chips(accounts: readonly AccountChip[], t: Theme): Element {
 const tag = (text: string, color: Color): Element =>
   div().flex_none().text_size(11).text_color(color).child(text);
 
-function prRow(row: PrRow, t: Theme): Element {
-  const ci = row.ci === null ? null : ciMark(row.ci, t);
+function ciCell(state: PrRow["ci"], t: Theme): Element {
+  const ci = state === null ? null : ciMark(state, t);
+  return div()
+    .w(12)
+    .flex_none()
+    .text_color(ci?.color ?? t.muted_foreground)
+    .child(ci?.glyph ?? " ");
+}
+
+/** A chip per space; a click shows the space, not the row. */
+const spaceChips = (
+  spaces: readonly SpaceChip[],
+  show: ListHandlers["space"],
+  t: Theme,
+): Element[] =>
+  spaces.map((space) =>
+    div()
+      .id(`space:${space.id}`)
+      .flex_none()
+      .px(5)
+      .rounded(4)
+      .text_size(11)
+      .bg(t.secondary)
+      .text_color(t.secondary_foreground)
+      .cursor_pointer()
+      .on_click((_event, cx) => {
+        cx.stop_propagation();
+        show(space.id);
+      })
+      .child(space.name),
+  );
+
+function prRow(row: PrRow, show: ListHandlers["space"], t: Theme): Element {
   return h_flex()
     .gap(8)
-    .child(
-      div()
-        .w(12)
-        .flex_none()
-        .text_color(ci?.color ?? t.muted_foreground)
-        .child(ci?.glyph ?? " "),
-    )
+    .child(ciCell(row.ci, t))
     .child(
       div()
         .flex_none()
@@ -81,8 +116,19 @@ function prRow(row: PrRow, t: Theme): Element {
     .when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive)))
     .when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive)))
     .when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary)))
+    .children(spaceChips(row.spaces, show, t))
     .child(tag(row.author, t.muted_foreground))
     .child(div().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+}
+
+function branchRow(row: BranchRow, show: ListHandlers["space"], t: Theme): Element {
+  return h_flex()
+    .gap(8)
+    .child(ciCell(row.ci, t))
+    .child(div().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo))
+    .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch))
+    .children(spaceChips(row.spaces, show, t))
+    .child(tag(row.ci ?? "no CI", t.muted_foreground));
 }
 
 function inboxRow(row: InboxRow, t: Theme): Element {
@@ -94,8 +140,21 @@ function inboxRow(row: InboxRow, t: Theme): Element {
     .child(div().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 
-function rowElement(item: Row, { selected, click }: ListHandlers, t: Theme): Element {
-  const content = item.kind === "pr" ? prRow(item, t) : inboxRow(item, t);
+function content(item: Row, show: ListHandlers["space"], t: Theme): Element {
+  switch (item.kind) {
+    case "pr":
+      return prRow(item, show, t);
+    case "branch":
+      return branchRow(item, show, t);
+    case "inbox":
+      return inboxRow(item, t);
+    default:
+      item satisfies never;
+      throw new Error("unknown row");
+  }
+}
+
+function rowElement(item: Row, { selected, click, space }: ListHandlers, t: Theme): Element {
   return div()
     .id(item.id)
     .h(ROW_HEIGHT)
@@ -109,7 +168,7 @@ function rowElement(item: Row, { selected, click }: ListHandlers, t: Theme): Ele
     .when(item.id === selected?.id, (el) => el.bg(t.selection))
     .hover((style) => style.bg(t.secondary))
     .on_click((_event, cx) => click(item, cx))
-    .child(content.w_full());
+    .child(content(item, space, t).w_full());
 }
 
 /**
@@ -136,6 +195,11 @@ export function sections(
         .child(section.title)
         .child(String(section.rows.length)),
     );
+    if (section.rows.length === 0 && section.note !== null) {
+      children.push(
+        div().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(section.note),
+      );
+    }
     for (const item of section.rows) {
       if (item.id === handlers.selected?.id) selectedChild = children.length;
       children.push(rowElement(item, handlers, t));

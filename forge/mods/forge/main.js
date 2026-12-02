@@ -3,7 +3,17 @@
 // src/main.ts
 import { View, div as div3 } from "gpui-kit";
 import { Input, InputState, ScrollHandle, h_flex as h_flex3, v_flex as v_flex3 } from "gpui-base";
-import { appHome as appHome2, checking, nextCommand, props, settings, watchFolder, window } from "herdr";
+import {
+  appHome as appHome2,
+  checking,
+  focused,
+  nextCommand,
+  props,
+  run,
+  settings,
+  watchFolder,
+  window
+} from "herdr";
 
 // ../node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
@@ -1021,6 +1031,7 @@ function datetime(args) {
   return new RegExp(`^${dateSource}T(?:${timeRegex})$`);
 }
 var anyString = /^[\s\S]{0,}$/;
+var integer = /^-?\d+$/;
 var number = /^-?\d+(?:\.\d+)?$/;
 var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
@@ -2614,6 +2625,161 @@ function handleTupleResults(itemResults, final, items, input, optoutStart) {
   }
   return final;
 }
+var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
+  $ZodType.init(inst, def);
+  const memo = globalConfig.memoizer;
+  memo?.attach(inst);
+  inst._zod.parse = (payload, ctx) => {
+    const input = payload.value;
+    if (!isPlainObject(input)) {
+      payload.issues.push({
+        expected: "record",
+        code: "invalid_type",
+        input,
+        inst
+      });
+      return payload;
+    }
+    const proms = [];
+    const values = def.keyType._zod.values;
+    if (values && !def.partial) {
+      payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
+      const recordKeys = new Set;
+      for (const key of values) {
+        if (typeof key === "string" || typeof key === "number" || typeof key === "symbol") {
+          recordKeys.add(typeof key === "number" ? key.toString() : key);
+          if (key === "__proto__")
+            continue;
+          const keyResult = def.keyType._zod.run({ value: key, issues: [] }, ctx);
+          if (keyResult instanceof Promise) {
+            throw new Error("Async schemas not supported in object keys currently");
+          }
+          if (keyResult.issues.length) {
+            payload.issues.push({
+              code: "invalid_key",
+              origin: "record",
+              issues: keyResult.issues.map((iss) => finalizeIssue(iss, ctx, config())),
+              input: key,
+              path: [key],
+              inst
+            });
+            continue;
+          }
+          const outKey = keyResult.value;
+          if (outKey === "__proto__")
+            continue;
+          const result = def.valueType._zod.run({ value: input[key], issues: [] }, ctx);
+          if (result instanceof Promise) {
+            proms.push(result.then((result) => {
+              if (result.issues.length) {
+                payload.issues.push(...prefixIssues(key, result.issues));
+              }
+              payload.value[outKey] = result.value;
+            }));
+          } else {
+            if (result.issues.length) {
+              payload.issues.push(...prefixIssues(key, result.issues));
+            }
+            payload.value[outKey] = result.value;
+          }
+        }
+      }
+      let unrecognized;
+      for (const key in input) {
+        if (!recordKeys.has(key)) {
+          if (def.mode === "loose") {
+            if (key === "__proto__")
+              continue;
+            payload.value[key] = input[key];
+          } else {
+            unrecognized = unrecognized ?? [];
+            unrecognized.push(key);
+          }
+        }
+      }
+      if (unrecognized && unrecognized.length > 0) {
+        payload.issues.push({
+          code: "unrecognized_keys",
+          input,
+          inst,
+          keys: unrecognized,
+          continue: true
+        });
+      }
+    } else {
+      payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
+      let unrecognized;
+      for (const key of Reflect.ownKeys(input)) {
+        if (key === "__proto__")
+          continue;
+        if (!Object.prototype.propertyIsEnumerable.call(input, key))
+          continue;
+        let keyResult = def.keyType._zod.run({ value: key, issues: [] }, ctx);
+        if (keyResult instanceof Promise) {
+          throw new Error("Async schemas not supported in object keys currently");
+        }
+        const checkNumericKey = typeof key === "string" && number.test(key) && keyResult.issues.length;
+        if (checkNumericKey) {
+          const retryResult = def.keyType._zod.run({ value: Number(key), issues: [] }, ctx);
+          if (retryResult instanceof Promise) {
+            throw new Error("Async schemas not supported in object keys currently");
+          }
+          if (retryResult.issues.length === 0) {
+            keyResult = retryResult;
+          }
+        }
+        if (keyResult.issues.length) {
+          if (def.mode === "loose") {
+            payload.value[key] = input[key];
+          } else if (values) {
+            unrecognized = unrecognized ?? [];
+            unrecognized.push(key);
+          } else {
+            payload.issues.push({
+              code: "invalid_key",
+              origin: "record",
+              issues: keyResult.issues.map((iss) => finalizeIssue(iss, ctx, config())),
+              input: key,
+              path: [key],
+              inst
+            });
+          }
+          continue;
+        }
+        const outKey = keyResult.value;
+        if (outKey === "__proto__")
+          continue;
+        const result = def.valueType._zod.run({ value: input[key], issues: [] }, ctx);
+        if (result instanceof Promise) {
+          proms.push(result.then((result) => {
+            if (result.issues.length) {
+              payload.issues.push(...prefixIssues(key, result.issues));
+            }
+            payload.value[outKey] = result.value;
+          }));
+        } else {
+          if (result.issues.length) {
+            payload.issues.push(...prefixIssues(key, result.issues));
+          }
+          payload.value[outKey] = result.value;
+        }
+      }
+      if (unrecognized && unrecognized.length > 0) {
+        payload.issues.push({
+          code: "unrecognized_keys",
+          input,
+          inst,
+          keys: unrecognized,
+          continue: true
+        });
+      }
+    }
+    if (proms.length) {
+      return Promise.all(proms).then(() => payload);
+    }
+    return payload;
+  };
+});
 var $ZodEnum = /* @__PURE__ */ $constructor("$ZodEnum", (inst, def) => {
   $ZodType.init(inst, def);
   const values = getEnumValues(def.entries);
@@ -4657,7 +4823,112 @@ var tupleProcessor = (schema, ctx, _json, params) => {
   if (typeof maximum === "number")
     json.maxItems = maximum;
 };
+function stringifyKeyNames(bySchema, json, visited) {
+  if (json.$ref) {
+    if (visited.has(json))
+      return json;
+    visited.add(json);
+    const def = bySchema.get(json)?.def;
+    if (!def)
+      return json;
+    const inlined = stringifyKeyNames(bySchema, def, visited);
+    return inlined === def ? json : inlined;
+  }
+  for (const keyword of ["anyOf", "oneOf"]) {
+    const branches = json[keyword];
+    if (!Array.isArray(branches))
+      continue;
+    const mapped = branches.map((branch) => stringifyKeyNames(bySchema, branch, visited));
+    if (mapped.some((branch, i) => branch !== branches[i]))
+      json = { ...json, [keyword]: mapped };
+  }
+  const types = Array.isArray(json.type) ? json.type : [json.type];
+  const numericType = !types.includes("string") && types.some((t) => t === "number" || t === "integer");
+  const values = json.enum ?? (json.const !== undefined ? [json.const] : undefined);
+  if (!numericType && !values?.some((v) => typeof v === "number"))
+    return json;
+  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf, format, id, ...rest } = json;
+  if (rest.enum)
+    rest.enum = rest.enum.map((v) => typeof v === "number" ? String(v) : v);
+  else if (typeof rest.const === "number")
+    rest.const = String(rest.const);
+  if (!numericType)
+    return rest;
+  rest.type = "string";
+  if (!values)
+    rest.pattern = (types.includes("number") ? number : integer).source;
+  return rest;
+}
 var pendingRecords = new WeakMap;
+function rewriteKeyNames(ctx) {
+  const bySchema = new Map;
+  for (const entry of ctx.seen.values()) {
+    if (entry.def && !bySchema.has(entry.schema))
+      bySchema.set(entry.schema, entry);
+  }
+  const rewrites = new Map;
+  for (const record of pendingRecords.get(ctx) ?? []) {
+    const seen = ctx.seen.get(record);
+    const names = (seen?.def ?? seen?.schema)?.propertyNames;
+    if (!names || names === true || rewrites.has(names))
+      continue;
+    const rewritten = stringifyKeyNames(bySchema, names, new Set);
+    if (rewritten !== names)
+      rewrites.set(names, rewritten);
+  }
+  if (!rewrites.size)
+    return;
+  for (const entry of ctx.seen.values()) {
+    for (const carrier of [entry.schema, entry.def]) {
+      const rewritten = carrier && rewrites.get(carrier.propertyNames);
+      if (rewritten)
+        carrier.propertyNames = rewritten;
+    }
+  }
+}
+var recordProcessor = (schema, ctx, _json, params) => {
+  const json = _json;
+  const def = schema._zod.def;
+  json.type = "object";
+  const keyType = def.keyType;
+  const patterns = aggregateChecks(keyType).patterns;
+  if (def.mode === "loose" && patterns && patterns.size > 0) {
+    const valueSchema = processSchema(def.valueType, ctx, {
+      ...params,
+      path: [...params.path, "patternProperties", "*"]
+    });
+    json.patternProperties = {};
+    for (const pattern of patterns) {
+      assignProp(json.patternProperties, exactPattern(pattern).source, valueSchema);
+    }
+  } else {
+    if (ctx.target === "draft-07" || ctx.target === "draft-2020-12") {
+      json.propertyNames = processSchema(def.keyType, ctx, {
+        ...params,
+        path: [...params.path, "propertyNames"]
+      });
+      let pending = pendingRecords.get(ctx);
+      if (!pending) {
+        pending = [];
+        pendingRecords.set(ctx, pending);
+        ctx.deferred.push(() => rewriteKeyNames(ctx));
+      }
+      pending.push(schema);
+    }
+    json.additionalProperties = processSchema(def.valueType, ctx, {
+      ...params,
+      path: [...params.path, "additionalProperties"]
+    });
+  }
+  const keyValues = keyType._zod.values;
+  const omittableOnInput = ctx.io === "input" && inputOptin(def.valueType) !== undefined;
+  if (keyValues && !def.partial && !omittableOnInput) {
+    const validKeyValues = [...keyValues].filter((v) => typeof v === "string" || typeof v === "number");
+    if (validKeyValues.length > 0) {
+      json.required = validKeyValues.map(String);
+    }
+  }
+};
 var nullableProcessor = (schema, ctx, json, params) => {
   const def = schema._zod.def;
   const inner = processSchema(def.innerType, ctx, params);
@@ -5473,6 +5744,30 @@ function tuple(items, _paramsOrRest, _params) {
     ...normalizeParams(params)
   });
 }
+var ZodRecord = /* @__PURE__ */ $constructor("ZodRecord", (inst, def) => {
+  _ensureDefaultMemoizer();
+  $ZodRecord.init(inst, def);
+  ZodType.init(inst, def);
+  inst._zod.processJSONSchema = (ctx, json, params) => recordProcessor(inst, ctx, json, params);
+  inst.keyType = def.keyType;
+  inst.valueType = def.valueType;
+});
+function record(keyType, valueType, params) {
+  if (!valueType || !valueType._zod) {
+    return new ZodRecord({
+      type: "record",
+      keyType: string2(),
+      valueType: keyType,
+      ...normalizeParams(valueType)
+    });
+  }
+  return new ZodRecord({
+    type: "record",
+    keyType,
+    valueType,
+    ...normalizeParams(params)
+  });
+}
 var ZodEnum = /* @__PURE__ */ $constructor("ZodEnum", (inst, def) => {
   $ZodEnum.init(inst, def);
   ZodType.init(inst, def);
@@ -5690,6 +5985,103 @@ function refine(fn, _params = {}) {
 function superRefine(fn, params) {
   return _superRefine(fn, params);
 }
+// src/core/model.ts
+var FORGE_KINDS = ["github", "gitlab", "forgejo"];
+var AccountIdSchema = string2().regex(/^[a-z0-9-]+$/, "use lowercase letters, digits and -").brand();
+var PrKeySchema = string2().regex(/^[a-z0-9-]+:[^!]+![1-9][0-9]*$/).brand();
+var MERGE_METHODS = ["merge", "squash", "rebase"];
+var repoKey = (repo) => `${repo.host}/${repo.path}`;
+var branchKey = (ref) => `${repoKey(ref.repo)}@${ref.branch}`;
+var prKey = (account, repo, number) => PrKeySchema.parse(`${account}:${repo.path}!${number}`);
+var ROLES = ["author", "reviewer", "assignee", "mentioned"];
+
+// src/core/links.ts
+function globToRegExp(glob) {
+  const source = glob.toLowerCase().split("**").map((part) => part.split("*").map((literal) => literal.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*");
+  return new RegExp(`^${source}$`);
+}
+function accountFor(repo, accounts) {
+  const onHost = accounts.filter((a) => a.host === repo.host);
+  const byGlob = onHost.find((a) => a.repos.some((glob) => globToRegExp(glob).test(repo.path)));
+  return byGlob ?? onHost[0] ?? null;
+}
+var sameRepo = (a, b) => repoKey(a) === repoKey(b);
+var onSpaceBranch = (pr, space) => space.branch !== null && pr.head.branch === space.branch.name && space.remotes.some((remote) => sameRepo(remote, pr.head.repo));
+var spaceTracks = (space, ref) => space.branch !== null && space.branch.upstream !== null && space.branch.name === ref.branch && sameRepo(space.branch.upstream, ref.repo);
+
+// src/core/result.ts
+var ok = (value) => ({ ok: true, value });
+var err = (error) => ({ ok: false, error });
+
+// src/core/listing.ts
+var SECTION_ROLES = {
+  review_requested: "reviewer",
+  mine: "author",
+  assigned: "assignee",
+  mentioned: "mentioned"
+};
+var pipelineRefs = (config, spaces) => uniqueRefs([...spaces.flatMap((space) => space.defaults), ...config.watch]);
+function uniqueRefs(refs) {
+  return [...new Map(refs.map((ref) => [branchKey(ref), ref])).values()];
+}
+var sortedRefs = (refs) => uniqueRefs(refs).sort((a, b) => branchKey(a) < branchKey(b) ? -1 : 1);
+function spaceBranchRefs(space) {
+  const { branch } = space;
+  if (branch === null)
+    return [];
+  const defaults = new Set(space.defaults.map(branchKey));
+  return space.remotes.map((repo) => ({ repo, branch: branch.name })).filter((ref) => !defaults.has(branchKey(ref)));
+}
+function accountQueries(config, spaces) {
+  const { accounts, sections } = config;
+  const roles = new Set(sections.flatMap((id) => SECTION_ROLES[id] ?? []));
+  const thisSpace = sections.includes("this_space");
+  const prRefs = thisSpace ? spaces.flatMap(spaceBranchRefs) : [];
+  const ciRefs = [
+    ...thisSpace ? spaces.flatMap(({ branch }) => branch === null || branch.upstream === null ? [] : [{ repo: branch.upstream, branch: branch.name }]) : [],
+    ...sections.includes("pipelines") ? pipelineRefs(config, spaces) : []
+  ];
+  const owned = (account) => (ref) => accountFor(ref.repo, accounts)?.id === account.id;
+  return new Map(accounts.map((account) => [
+    account.id,
+    {
+      roles: ROLES.filter((role) => roles.has(role)),
+      inbox: sections.includes("inbox"),
+      branchPrs: sortedRefs(prRefs.filter(owned(account))),
+      branchCi: sortedRefs(ciRefs.filter(owned(account)))
+    }
+  ]));
+}
+var none = () => Promise.resolve(ok([]));
+async function fetchListing(adapter, account, http, query) {
+  const [listed, onBranches, branches] = await Promise.all([
+    adapter.list(account, http, query),
+    query.branchPrs.length > 0 ? adapter.branchPrs(account, http, query.branchPrs) : none(),
+    query.branchCi.length > 0 ? adapter.branchCi(account, http, query.branchCi) : none()
+  ]);
+  if (!listed.ok)
+    return listed;
+  if (!onBranches.ok)
+    return onBranches;
+  if (!branches.ok)
+    return branches;
+  const { prs, inbox } = listed.value;
+  const unread = new Map;
+  for (const item of inbox) {
+    if (item.subject.kind === "pr")
+      unread.set(item.subject.key, (unread.get(item.subject.key) ?? 0) + 1);
+  }
+  const byKey = new Map(prs.map((pr) => [pr.key, pr]));
+  for (const pr of onBranches.value)
+    if (!byKey.has(pr.key))
+      byKey.set(pr.key, pr);
+  return ok({
+    prs: [...byKey.values()].map((pr) => ({ ...pr, unread: unread.get(pr.key) ?? 0 })),
+    inbox,
+    branches: branches.value
+  });
+}
+
 // src/core/props.ts
 var ForgePropsSchema = object({
   select: string2().min(1).optional().catch(undefined)
@@ -5718,25 +6110,16 @@ function move(rows, selection, delta) {
   return to === undefined ? NO_SELECTION : { id: to.id, index };
 }
 
-// src/core/model.ts
-var FORGE_KINDS = ["github", "gitlab", "forgejo"];
-var AccountIdSchema = string2().regex(/^[a-z0-9-]+$/, "use lowercase letters, digits and -").brand();
-var PrKeySchema = string2().regex(/^[a-z0-9-]+:[^!]+![1-9][0-9]*$/).brand();
-var MERGE_METHODS = ["merge", "squash", "rebase"];
-var prKey = (account, repo, number) => PrKeySchema.parse(`${account}:${repo.path}!${number}`);
-var ROLES = ["author", "reviewer", "assignee", "mentioned"];
-
 // src/core/view.ts
-var PR_SECTIONS = {
-  review_requested: { title: "Review requested", role: "reviewer" },
-  mine: { title: "Mine", role: "author" },
-  assigned: { title: "Assigned", role: "assignee" },
-  mentioned: { title: "Mentioned", role: "mentioned" }
+var TITLES = {
+  this_space: "This space",
+  review_requested: "Review requested",
+  mine: "Mine",
+  assigned: "Assigned",
+  mentioned: "Mentioned",
+  pipelines: "Pipelines",
+  inbox: "Inbox"
 };
-function listQuery(sections) {
-  const roles = new Set(sections.flatMap((id) => PR_SECTIONS[id]?.role ?? []));
-  return { roles: ROLES.filter((role) => roles.has(role)), inbox: sections.includes("inbox") };
-}
 function describeError(error) {
   switch (error.kind) {
     case "auth":
@@ -5776,8 +6159,9 @@ function sorted(fresh, compare) {
   return fresh.sort(compare);
 }
 var byPriority = (a, b) => Number(actionable(b)) - Number(actionable(a)) || b.updatedAt.localeCompare(a.updatedAt);
-function prRows(section, prs, role, filter, now) {
-  const shown = prs.filter((pr) => pr.roles.includes(role) && matches(filter, pr.repo.path, pr.title, pr.author, `#${pr.number}`));
+var chipsOf = (spaces, has) => spaces.filter((space) => has(space.repos)).map(({ id, name }) => ({ id, name }));
+function prRows(section, prs, cx) {
+  const shown = prs.filter((pr) => matches(cx.filter, pr.repo.path, pr.title, pr.author, `#${pr.number}`));
   return sorted(shown, byPriority).map((pr) => ({
     kind: "pr",
     id: `${section}:${pr.key}`,
@@ -5791,20 +6175,33 @@ function prRows(section, prs, role, filter, now) {
     review: pr.review,
     conflicts: pr.mergeable === "conflicts",
     unread: pr.unread,
-    age: age(pr.updatedAt, now),
+    age: age(pr.updatedAt, cx.now),
     url: pr.url,
-    actionable: actionable(pr)
+    actionable: actionable(pr),
+    spaces: chipsOf(cx.spaces, (repos) => onSpaceBranch(pr, repos))
   }));
 }
-function inboxRows(items, filter, now) {
-  const shown = items.filter((item) => matches(filter, item.repo.path, item.title));
+function branchRows(section, branches, cx) {
+  return branches.filter(({ ref }) => matches(cx.filter, ref.repo.path, ref.branch)).map(({ ref, url, ci }) => ({
+    kind: "branch",
+    id: `${section}:${branchKey(ref)}`,
+    key: branchKey(ref),
+    repo: ref.repo.path,
+    branch: ref.branch,
+    ci: ci.kind === "known" ? ci.state : null,
+    url,
+    spaces: chipsOf(cx.spaces, (repos) => spaceTracks(repos, ref))
+  }));
+}
+function inboxRows(items, cx) {
+  const shown = items.filter((item) => matches(cx.filter, item.repo.path, item.title));
   return sorted(shown, (a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => ({
     kind: "inbox",
     id: `inbox:${item.account}:${item.id}`,
     repo: item.repo.path,
     title: item.title,
     reason: item.reason,
-    age: age(item.updatedAt, now),
+    age: age(item.updatedAt, cx.now),
     url: item.subject.url,
     key: item.subject.kind === "pr" ? item.subject.key : null
   }));
@@ -5828,23 +6225,58 @@ function chip({ account, state, busy }, now) {
 }
 var listings = (accounts) => accounts.flatMap(({ state }) => {
   if (state.status === "ok")
-    return [state.listing];
+    return [state.value];
   if (state.status === "error" && state.last !== null)
     return [state.last];
   return [];
 });
-function listView({ accounts, sections, filter, now }) {
-  const needle = filter.trim().toLowerCase();
-  const shown = listings(accounts);
-  const prs = shown.flatMap((listing) => listing.prs);
-  const inbox = shown.flatMap((listing) => listing.inbox);
-  const views = sections.flatMap((id) => {
-    if (id === "inbox")
-      return [{ id, title: "Inbox", rows: inboxRows(inbox, needle, now) }];
-    const pr = PR_SECTIONS[id];
-    if (pr === undefined)
-      return [];
-    return [{ id, title: pr.title, rows: prRows(id, prs, pr.role, needle, now) }];
+function thisSpace(focused, listed, cx) {
+  if (focused === undefined)
+    return { rows: [], note: "No space is focused." };
+  const { repos } = focused;
+  if (repos === null)
+    return { rows: [], note: "Reading git…" };
+  if (repos.remotes.length === 0)
+    return { rows: [], note: "No forge remote here." };
+  const { branch } = repos;
+  if (branch === null)
+    return { rows: [], note: "No branch checked out." };
+  const prs = listed.flatMap((l) => l.prs).filter((pr) => onSpaceBranch(pr, repos));
+  if (prs.length > 0)
+    return { rows: prRows("this_space", prs, cx), note: null };
+  const ci = listed.flatMap((l) => l.branches).filter(({ ref }) => spaceTracks(repos, ref));
+  return {
+    rows: branchRows("this_space", ci, cx),
+    note: `No open PR for ${branch.name}.`
+  };
+}
+function listView(input) {
+  const { accounts, sections, now } = input;
+  const listed = listings(accounts);
+  const cx = {
+    spaces: input.spaces.flatMap((space) => space.repos === null ? [] : [{ ...space, repos: space.repos }]),
+    filter: input.filter.trim().toLowerCase(),
+    now
+  };
+  const prs = listed.flatMap((l) => l.prs);
+  const views = sections.map((id) => {
+    const title = TITLES[id];
+    if (id === "this_space") {
+      const focused = input.spaces.find((space) => space.id === input.focusedSpace);
+      return { id, title, ...thisSpace(focused, listed, cx) };
+    }
+    if (id === "inbox") {
+      const items = listed.flatMap((l) => l.inbox);
+      return { id, title, rows: inboxRows(items, cx), note: null };
+    }
+    if (id === "pipelines") {
+      const byKey = new Map(listed.flatMap((l) => l.branches).map((b) => [branchKey(b.ref), b]));
+      const shown = input.pipelines.flatMap((ref) => byKey.get(branchKey(ref)) ?? []);
+      return { id, title, rows: branchRows(id, shown, cx), note: null };
+    }
+    const role = SECTION_ROLES[id];
+    const mine = role === undefined ? [] : prs.filter((pr) => pr.roles.includes(role));
+    return { id, title, rows: prRows(id, mine, cx), note: null };
   });
   return {
     accounts: accounts.map((entry) => chip(entry, now)),
@@ -5865,7 +6297,8 @@ var MERGEABLE_TEXT = {
   behind: "behind its base",
   unknown: "unknown"
 };
-function prDetail(pr, now) {
+var spaceNames = (spaces) => spaces.length === 0 ? "none" : spaces.map((space) => space.name).join(", ");
+function prDetail(pr, row, now) {
   const fork = pr.head.repo.path === pr.repo.path ? "" : `${pr.head.repo.path}:`;
   return {
     title: pr.draft ? `[draft] ${pr.title}` : pr.title,
@@ -5877,34 +6310,49 @@ function prDetail(pr, now) {
       { label: "Review", value: REVIEW_TEXT[pr.review] },
       { label: "Merge", value: MERGEABLE_TEXT[pr.mergeable] },
       { label: "CI", value: pr.ci.kind === "known" ? pr.ci.state : "none" },
-      { label: "You are", value: pr.roles.join(", ") },
+      {
+        label: "You are",
+        value: pr.roles.length === 0 ? "not involved; a space has its branch" : pr.roles.join(", ")
+      },
+      { label: "Spaces", value: spaceNames(row.spaces) },
       { label: "Updated", value: age(pr.updatedAt, now) },
       { label: "Unread", value: String(pr.unread) }
     ]
   };
 }
 function detailView(accounts, row, now) {
-  if (row.kind === "inbox") {
-    return {
-      title: row.title,
-      ref: row.repo,
-      url: row.url,
-      facts: [
-        { label: "Reason", value: row.reason.replaceAll("_", " ") },
-        { label: "Updated", value: row.age }
-      ]
-    };
+  switch (row.kind) {
+    case "inbox":
+      return {
+        title: row.title,
+        ref: row.repo,
+        url: row.url,
+        facts: [
+          { label: "Reason", value: row.reason.replaceAll("_", " ") },
+          { label: "Updated", value: row.age }
+        ]
+      };
+    case "branch":
+      return {
+        title: row.branch,
+        ref: row.repo,
+        url: row.url,
+        facts: [
+          { label: "CI", value: row.ci ?? "none" },
+          { label: "Spaces", value: spaceNames(row.spaces) }
+        ]
+      };
+    case "pr": {
+      const pr = listings(accounts).flatMap((listing) => listing.prs).find((candidate) => candidate.key === row.key);
+      return pr === undefined ? null : prDetail(pr, row, now);
+    }
+    default:
+      throw new Error("unknown row");
   }
-  const pr = listings(accounts).flatMap((listing) => listing.prs).find((candidate) => candidate.key === row.key);
-  return pr === undefined ? null : prDetail(pr, now);
 }
 
 // src/host/forge.ts
-import { appHome, readTextFile } from "herdr";
-
-// src/core/result.ts
-var ok = (value) => ({ ok: true, value });
-var err = (error) => ({ ok: false, error });
+import { appHome, readTextFile, spaces as herdrSpaces } from "herdr";
 
 // src/core/auth.ts
 var TIMEOUT_MS = 1e4;
@@ -6000,7 +6448,7 @@ var AccountSchema = strictObject({
   repos: a.repos.map((glob) => glob.toLowerCase())
 }));
 var WatchSchema = string2().regex(/^[a-z0-9.-]+(?::[0-9]+)?\/[^@\s/]+(?:\/[^@\s/]+)+@\S+$/i, "use host/owner/repo@branch").transform((entry) => {
-  const at = entry.lastIndexOf("@");
+  const at = entry.indexOf("@");
   const slash = entry.indexOf("/");
   const repo = entry.slice(0, at).toLowerCase();
   return {
@@ -6063,6 +6511,8 @@ var SEARCH_PAGE = 50;
 var INBOX_PAGE = 50;
 var MAX_PAGES = 4;
 var NODES_CHUNK = 10;
+var BRANCH_CHUNK = 5;
+var BRANCH_PRS = 3;
 var OPEN_PRS = "is:pr is:open archived:false";
 var SEARCHES = {
   author: "author:@me",
@@ -6076,16 +6526,17 @@ var SEARCH_QUERY = `query($q: String!, $after: String) {
     nodes { ... on PullRequest { id } }
   }
 }`;
-var NODES_QUERY = `query($ids: [ID!]!) {
-  nodes(ids: $ids) {
-    ... on PullRequest {
-      id number title url isDraft updatedAt
+var PR_FIELDS = `      id number title url isDraft updatedAt
       author { login }
       repository { nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }
       headRepository { nameWithOwner }
       headRefName headRefOid baseRefName
       reviewDecision mergeable mergeStateStatus
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
+var NODES_QUERY = `query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequest {
+${PR_FIELDS}
     }
   }
 }`;
@@ -6128,6 +6579,21 @@ var PrNodeSchema = object({
 });
 var NodesSchema = object({
   data: object({ nodes: array(PrNodeSchema.nullable()) }).nullish(),
+  errors: GraphqlErrorsSchema
+});
+var BranchPrsSchema = object({
+  data: record(string2(), object({ pullRequests: object({ nodes: array(PrNodeSchema) }) }).nullable()).nullish(),
+  errors: GraphqlErrorsSchema
+});
+var BranchCiSchema = object({
+  data: record(string2(), object({
+    ref: object({
+      target: object({
+        url: string2().optional(),
+        statusCheckRollup: object({ state: string2() }).nullish()
+      })
+    }).nullable()
+  }).nullable()).nullish(),
   errors: GraphqlErrorsSchema
 });
 var NotificationSchema = object({
@@ -6194,7 +6660,7 @@ async function call(http, request, schema) {
   const parsed = schema.safeParse(body);
   return parsed.success ? ok(parsed.data) : err({ kind: "schema", message: prettifyError(parsed.error) });
 }
-async function graphql(account, http, query, variables, schema) {
+async function graphql(account, http, query, variables, schema, missing = "error") {
   const answer = await call(http, {
     method: "POST",
     url: graphqlUrl(account.api),
@@ -6203,8 +6669,9 @@ async function graphql(account, http, query, variables, schema) {
   }, schema);
   if (!answer.ok)
     return answer;
-  const { data, errors } = answer.value;
-  if (errors !== undefined && errors.length > 0) {
+  const { data } = answer.value;
+  const errors = (answer.value.errors ?? []).filter((e) => missing === "error" || e.type !== "NOT_FOUND");
+  if (errors.length > 0) {
     if (errors.some((e) => e.type === "RATE_LIMITED"))
       return err({ kind: "rate_limited" });
     return err({ kind: "http", status: 200, message: errors.map((e) => e.message).join("; ") });
@@ -6229,11 +6696,10 @@ async function search(account, http, role) {
   }
   return ok(ids);
 }
-function toCi(node) {
-  const rollup = node.commits.nodes[0]?.commit.statusCheckRollup ?? null;
-  if (rollup === null)
+function toCi(rollup, url) {
+  if (rollup === null || rollup === undefined)
     return { kind: "none" };
-  return { kind: "known", state: ROLLUP[rollup.state] ?? "neutral", url: `${node.url}/checks` };
+  return { kind: "known", state: ROLLUP[rollup.state] ?? "neutral", url };
 }
 function toMergeable(node) {
   if (node.mergeable === "CONFLICTING")
@@ -6266,7 +6732,7 @@ function toPullRequest(account, node, roles) {
     base: node.baseRefName,
     review: REVIEW[node.reviewDecision ?? ""] ?? "none",
     mergeable: toMergeable(node),
-    ci: toCi(node),
+    ci: toCi(node.commits.nodes[0]?.commit.statusCheckRollup, `${node.url}/checks`),
     roles: ROLES.filter((role) => roles.has(role)),
     mergeMethods: MERGE_METHODS.filter((method) => allowed[method]),
     updatedAt: node.updatedAt,
@@ -6286,8 +6752,7 @@ async function pullRequests(account, http, roles) {
       rolesById.set(id, (rolesById.get(id) ?? new Set).add(role));
   }
   const ids = [...rolesById.keys()];
-  const chunks = Array.from({ length: Math.ceil(ids.length / NODES_CHUNK) }, (_, i) => ids.slice(i * NODES_CHUNK, (i + 1) * NODES_CHUNK));
-  const answers = await Promise.all(chunks.map((chunk) => graphql(account, http, NODES_QUERY, { ids: chunk }, NodesSchema)));
+  const answers = await Promise.all(chunked(ids, NODES_CHUNK).map((chunk) => graphql(account, http, NODES_QUERY, { ids: chunk }, NodesSchema)));
   const prs = [];
   for (const answer of answers) {
     if (!answer.ok)
@@ -6342,6 +6807,65 @@ async function inbox(account, http) {
   }
   return ok(items);
 }
+var chunked = (items, size) => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
+function perRepoQuery(count, field) {
+  const indexes = Array.from({ length: count }, (_, i) => i);
+  const params = indexes.map((i) => `$o${i}: String!, $n${i}: String!, $b${i}: String!`);
+  const repos = indexes.map((i) => `  r${i}: repository(owner: $o${i}, name: $n${i}) {
+${field(i)}
+  }`);
+  return `query(${params.join(", ")}) {
+${repos.join(`
+`)}
+}`;
+}
+function perRepoVariables(refs, branch) {
+  const variables = {};
+  for (const [i, ref] of refs.entries()) {
+    const slash = ref.repo.path.indexOf("/");
+    variables[`o${i}`] = ref.repo.path.slice(0, slash);
+    variables[`n${i}`] = ref.repo.path.slice(slash + 1);
+    variables[`b${i}`] = branch(ref.branch);
+  }
+  return variables;
+}
+var branchPrsQuery = (count) => perRepoQuery(count, (i) => `    pullRequests(headRefName: $b${i}, states: OPEN, first: ${BRANCH_PRS}) {
+      nodes {
+${PR_FIELDS}
+      }
+    }`);
+var branchCiQuery = (count) => perRepoQuery(count, (i) => `    ref(qualifiedName: $b${i}) {
+      target { ... on Commit { url statusCheckRollup { state } } }
+    }`);
+async function branchPrs(account, http, refs) {
+  const answers = await Promise.all(chunked(refs, BRANCH_CHUNK).map((chunk) => graphql(account, http, branchPrsQuery(chunk.length), perRepoVariables(chunk, (name) => name), BranchPrsSchema, "null")));
+  const prs = [];
+  for (const answer of answers) {
+    if (!answer.ok)
+      return answer;
+    for (const repo of Object.values(answer.value)) {
+      for (const node of repo?.pullRequests.nodes ?? [])
+        prs.push(toPullRequest(account, node, new Set));
+    }
+  }
+  return ok(prs);
+}
+async function branchCi(account, http, refs) {
+  const chunks = chunked(refs, BRANCH_CHUNK);
+  const answers = await Promise.all(chunks.map((chunk) => graphql(account, http, branchCiQuery(chunk.length), perRepoVariables(chunk, (name) => `refs/heads/${name}`), BranchCiSchema, "null")));
+  const found = [];
+  for (const [c, answer] of answers.entries()) {
+    if (!answer.ok)
+      return answer;
+    for (const [i, ref] of (chunks[c] ?? []).entries()) {
+      const target = answer.value[`r${i}`]?.ref?.target;
+      if (target?.url === undefined)
+        continue;
+      found.push({ ref, url: target.url, ci: toCi(target.statusCheckRollup, target.url) });
+    }
+  }
+  return ok(found);
+}
 var github = {
   async list(account, http, query) {
     const [prs, items] = await Promise.all([
@@ -6352,16 +6876,10 @@ var github = {
       return prs;
     if (!items.ok)
       return items;
-    const unread = new Map;
-    for (const item of items.value) {
-      if (item.subject.kind === "pr")
-        unread.set(item.subject.key, (unread.get(item.subject.key) ?? 0) + 1);
-    }
-    return ok({
-      prs: prs.value.map((pr) => ({ ...pr, unread: unread.get(pr.key) ?? 0 })),
-      inbox: items.value
-    });
-  }
+    return ok({ prs: prs.value, inbox: items.value });
+  },
+  branchPrs,
+  branchCi
 };
 
 // src/core/forges/adapter.ts
@@ -6375,6 +6893,162 @@ function adapterFor(forge) {
   if (adapter === null)
     throw new Error(`no ${forge} adapter before M2`);
   return adapter;
+}
+
+// src/core/remotes.ts
+function aliasHosts(accounts) {
+  return new Map(accounts.flatMap((a) => a.sshAliases.map((alias) => [alias, a.host])));
+}
+var URL_FORM = /^(ssh|git\+ssh|https?):\/\/(?:[^@/]+@)?([^@/:]+)(?::([0-9]+))?\/(.+)$/i;
+var SCP_FORM = /^(?:[^@/:]+@)?([^@/:]+):(?!\/)(.+)$/;
+function parseRemote(url, aliases) {
+  const found = hostAndPath(url.trim());
+  if (found === null)
+    return null;
+  const path = found.path.replace(/\/+$/, "").replace(/\.git$/i, "").toLowerCase();
+  const segments = path.split("/");
+  if (segments.length < 2 || segments.some((s) => s === "" || s === "." || s === ".."))
+    return null;
+  const host = found.host.toLowerCase();
+  return { host: aliases.get(host) ?? host, path };
+}
+function sshHost(url) {
+  const found = hostAndPath(url.trim());
+  return found !== null && found.ssh ? found.host.toLowerCase() : null;
+}
+function hostAndPath(url) {
+  const viaUrl = URL_FORM.exec(url);
+  if (viaUrl !== null) {
+    const [, scheme = "", host = "", port, path = ""] = viaUrl;
+    const web = scheme.toLowerCase().startsWith("http");
+    return { host: web && port !== undefined ? `${host}:${port}` : host, path, ssh: !web };
+  }
+  const viaScp = SCP_FORM.exec(url);
+  if (viaScp !== null) {
+    const [, host = "", path = ""] = viaScp;
+    return { host, path, ssh: true };
+  }
+  return null;
+}
+
+// src/core/git.ts
+var NO_GIT = { remotes: [], head: null, defaults: [], sshHosts: {} };
+var REFS_ARGS = [
+  "for-each-ref",
+  "--format=%(HEAD)%09%(refname)%09%(upstream)%09%(symref)",
+  "refs/heads",
+  "refs/remotes"
+];
+function parseRemotes(text) {
+  const remotes = new Map;
+  for (const line of text.split(`
+`)) {
+    const match = /^(\S+)\t(\S+) \(fetch\)$/.exec(line.trim());
+    if (match === null)
+      continue;
+    const [, name = "", url = ""] = match;
+    if (!remotes.has(name))
+      remotes.set(name, url);
+  }
+  return [...remotes].map(([name, url]) => ({ name, url }));
+}
+function remoteBranch(ref, remotes) {
+  const prefix = "refs/remotes/";
+  if (!ref.startsWith(prefix))
+    return null;
+  const rest = ref.slice(prefix.length);
+  let best = null;
+  for (const remote of remotes) {
+    const branch = rest.slice(remote.length + 1);
+    if (!rest.startsWith(`${remote}/`) || branch === "")
+      continue;
+    if (best === null || remote.length > best.remote.length)
+      best = { remote, branch };
+  }
+  return best;
+}
+function parseRefs(text, remotes) {
+  let head = null;
+  const defaults = [];
+  for (const line of text.split(`
+`)) {
+    const [current = "", ref = "", upstream = "", symref = ""] = line.split("\t");
+    if (current === "*" && ref.startsWith("refs/heads/")) {
+      head = {
+        branch: ref.slice("refs/heads/".length),
+        upstream: remoteBranch(upstream, remotes)
+      };
+    }
+    const target = remoteBranch(symref, remotes);
+    const self = remoteBranch(ref, remotes);
+    if (target !== null && self?.branch === "HEAD" && self.remote === target.remote) {
+      defaults.push(target);
+    }
+  }
+  return { head, defaults };
+}
+function parseSshHostname(text) {
+  const match = /^hostname (\S+)$/m.exec(text);
+  return match?.[1]?.toLowerCase() ?? null;
+}
+function unknownSshHosts(remotes, accounts) {
+  const known = new Set([...accounts.map((a) => a.host), ...aliasHosts(accounts).keys()]);
+  const hosts = remotes.flatMap((remote) => sshHost(remote.url) ?? []);
+  return [...new Set(hosts)].filter((host) => !known.has(host));
+}
+function spaceRepos(git, accounts) {
+  const aliases = new Map([...Object.entries(git.sshHosts), ...aliasHosts(accounts)]);
+  const repos = new Map;
+  for (const remote of git.remotes) {
+    const repo = parseRemote(remote.url, aliases);
+    if (repo !== null)
+      repos.set(remote.name, repo);
+  }
+  const { head } = git;
+  const tracked = head?.upstream ?? null;
+  const upstream = tracked === null ? undefined : repos.get(tracked.remote);
+  return {
+    remotes: [...new Map([...repos.values()].map((repo) => [repoKey(repo), repo])).values()],
+    branch: head === null ? null : upstream === undefined || tracked === null ? { name: head.branch, upstream: null } : { name: tracked.branch, upstream },
+    defaults: git.defaults.flatMap(({ remote, branch }) => {
+      const repo = repos.get(remote);
+      return repo === undefined ? [] : [{ repo, branch }];
+    })
+  };
+}
+var RUN_TIMEOUT = 5000;
+function createGitReader(exec) {
+  const hostnames = new Map;
+  const resolve = (on, host) => {
+    const key = `${on ?? ""}\x00${host}`;
+    let found = hostnames.get(key);
+    if (found === undefined) {
+      found = exec("ssh", ["-G", host], { on, timeout: RUN_TIMEOUT }).then((run) => run.ok && run.value.code === 0 ? parseSshHostname(run.value.stdout) : null);
+      hostnames.set(key, found);
+    }
+    return found;
+  };
+  return async ({ folder, machine: on }, accounts) => {
+    const git = (args) => exec("git", ["-C", folder, ...args], { on, timeout: RUN_TIMEOUT });
+    const [remotesRun, refsRun] = await Promise.all([git(["remote", "-v"]), git(REFS_ARGS)]);
+    if (!remotesRun.ok)
+      return remotesRun;
+    if (!refsRun.ok)
+      return refsRun;
+    if (remotesRun.value.code !== 0)
+      return ok(NO_GIT);
+    const remotes = parseRemotes(remotesRun.value.stdout);
+    const refs = refsRun.value.code === 0 ? parseRefs(refsRun.value.stdout, remotes.map((remote) => remote.name)) : { head: null, defaults: [] };
+    const hosts = unknownSshHosts(remotes, accounts);
+    const names = await Promise.all(hosts.map((host) => resolve(on, host)));
+    const sshHosts = {};
+    for (const [i, host] of hosts.entries()) {
+      const name = names[i];
+      if (name !== null && name !== undefined && name !== host)
+        sshHosts[host] = name;
+    }
+    return ok({ remotes, ...refs, sshHosts });
+  };
 }
 
 // src/core/http.ts
@@ -6407,51 +7081,53 @@ var MINUTE = 60000;
 var MAX_DELAY = 15 * MINUTE;
 var nextRetry = (failures, now) => now + Math.min(MINUTE * 2 ** Math.max(failures - 1, 0), MAX_DELAY);
 var COPY_TIMEOUT = 3000;
-function due(state, { now, pollMs, force }) {
+function due(state, signature, { now, maxAgeMs, force }) {
   if (force)
     return true;
   switch (state.status) {
     case "loading":
       return true;
     case "ok":
-      return now - state.listing.at >= pollMs;
+      return state.signature !== signature || now - state.at >= maxAgeMs;
     case "error":
-      return now >= state.retryAt;
+      return state.signature !== signature || now >= state.retryAt;
     default:
-      throw new Error("unknown account state");
+      throw new Error("unknown entry state");
   }
 }
-var lastListing = (state) => {
+function lastValue(state) {
   if (state.status === "ok")
-    return state.listing;
+    return state.value;
   if (state.status === "error")
     return state.last;
   return null;
-};
-function createStore(deps) {
+}
+function createStore(now) {
   const states = new Map;
   const flights = new Map;
   const seen = new WeakMap;
   let version = 0;
-  const alive = (copy, now) => now - (seen.get(copy) ?? -Infinity) < COPY_TIMEOUT;
-  const state = (id) => states.get(id) ?? { status: "loading" };
-  const start = async (account, flight, force) => {
-    const result = await deps.list(account);
-    if (flights.get(account.id) !== flight)
+  const alive = (copy, at) => at - (seen.get(copy) ?? -Infinity) < COPY_TIMEOUT;
+  const state = (key) => states.get(key) ?? { status: "loading" };
+  const start = async (job, flight, force) => {
+    const result = await job.load();
+    if (flights.get(job.key) !== flight)
       return;
-    flights.delete(account.id);
-    const now = deps.now();
-    const prev = state(account.id);
+    flights.delete(job.key);
+    const at = now();
+    const prev = state(job.key);
+    const { signature } = job;
     if (result.ok) {
-      states.set(account.id, { status: "ok", listing: { ...result.value, at: now } });
+      states.set(job.key, { status: "ok", value: result.value, at, signature });
     } else {
       const failures = !force && prev.status === "error" ? prev.failures + 1 : 1;
-      states.set(account.id, {
+      states.set(job.key, {
         status: "error",
         error: result.error,
-        last: lastListing(prev),
+        last: lastValue(prev),
         failures,
-        retryAt: nextRetry(failures, now)
+        retryAt: nextRetry(failures, at),
+        signature
       });
     }
     version += 1;
@@ -6461,29 +7137,29 @@ function createStore(deps) {
       return version;
     },
     state,
-    busy: (id) => flights.has(id),
-    tick(copy, now) {
-      seen.set(copy, now);
+    busy: (key) => flights.has(key),
+    tick(copy, at) {
+      seen.set(copy, at);
     },
-    poll(copy, accounts, options) {
+    poll(copy, jobs, options) {
       seen.set(copy, options.now);
-      const ids = new Set(accounts.map((account) => account.id));
-      for (const id of states.keys())
-        if (!ids.has(id))
-          states.delete(id);
-      for (const id of flights.keys())
-        if (!ids.has(id))
-          flights.delete(id);
-      for (const account of accounts) {
-        const flying = flights.get(account.id);
+      const keys = new Set(jobs.map((job) => job.key));
+      for (const key of states.keys())
+        if (!keys.has(key))
+          states.delete(key);
+      for (const key of flights.keys())
+        if (!keys.has(key))
+          flights.delete(key);
+      for (const job of jobs) {
+        const flying = flights.get(job.key);
         if (flying !== undefined && alive(flying.copy, options.now))
           continue;
-        if (flying === undefined && !due(state(account.id), options))
+        if (flying === undefined && !due(state(job.key), job.signature, options))
           continue;
         const flight = { copy };
-        flights.set(account.id, flight);
+        flights.set(job.key, flight);
         version += 1;
-        start(account, flight, options.force);
+        start(job, flight, options.force);
       }
     }
   };
@@ -6512,24 +7188,31 @@ var herdrExec = async (command, args, { on, timeout }) => {
 };
 
 // src/host/forge.ts
+var SPACE_MAX_AGE = 5 * 60000;
+var spaceKey = (folder, machine) => `${machine ?? ""}\x00${folder}`;
 function createForge() {
   const configPath = `${appHome()}/forge.json`;
   let config = { kind: "loading" };
   let configText;
   let configVersion = 0;
   let tokens = createTokens(herdrExec);
-  const store = createStore({
-    list: (account) => {
-      const sections = config.kind === "ok" ? config.config.sections : [];
-      return adapterFor(account.forge).list(account, authedHttp(herdrFetch, tokens, account), listQuery(sections));
-    },
-    now: Date.now
+  const readGit = createGitReader(herdrExec);
+  const accounts = createStore(Date.now);
+  const gits = createStore(Date.now);
+  const accountsOf = () => config.kind === "ok" ? config.config.accounts : [];
+  const spaces = () => herdrSpaces().map(({ id, name, folder, machine }) => {
+    if (folder === "")
+      return { id, name, repos: spaceRepos(NO_GIT, accountsOf()) };
+    const state = gits.state(spaceKey(folder, machine));
+    const git = state.status === "ok" ? state.value : state.status === "error" ? NO_GIT : null;
+    return { id, name, repos: git === null ? null : spaceRepos(git, accountsOf()) };
   });
   return {
     configPath,
-    store,
+    accounts,
     config: () => config,
     configVersion: () => configVersion,
+    version: () => accounts.version + gits.version + configVersion,
     async reloadConfig() {
       const text = await readTextFile(configPath);
       if (text === configText)
@@ -6538,6 +7221,35 @@ function createForge() {
       config = configState(text);
       tokens = createTokens(herdrExec);
       configVersion += 1;
+    },
+    spaces,
+    poll(copy, current, { now, visible, force }) {
+      const folders = new Map(herdrSpaces().filter(({ folder }) => folder !== "").map(({ folder, machine, branch }) => [
+        spaceKey(folder, machine),
+        { folder, machine, branch }
+      ]));
+      gits.poll(copy, [...folders].map(([key, { folder, machine, branch }]) => ({
+        key,
+        signature: `${branch ?? ""}\x00${configVersion}`,
+        load: () => readGit({ folder, machine }, current.accounts)
+      })), { now, maxAgeMs: SPACE_MAX_AGE, force });
+      if ([...folders.keys()].some((key) => gits.state(key).status === "loading"))
+        return;
+      const repos = spaces().flatMap((space) => space.repos === null ? [] : [space.repos]);
+      const queries = accountQueries(current, repos);
+      const seconds = visible ? current.pollSeconds : current.pollHiddenSeconds;
+      accounts.poll(copy, current.accounts.flatMap((account) => {
+        const query = queries.get(account.id);
+        if (query === undefined)
+          return [];
+        return [
+          {
+            key: account.id,
+            signature: JSON.stringify(query),
+            load: () => fetchListing(adapterFor(account.forge), account, authedHttp(herdrFetch, tokens, account), query)
+          }
+        ];
+      }), { now, maxAgeMs: seconds * 1000, force });
     }
   };
 }
@@ -6607,22 +7319,46 @@ function chips(accounts, t) {
   return h_flex2().gap(6).flex_wrap().children(accounts.map((account) => chip2(account, t)));
 }
 var tag = (text, color) => div2().flex_none().text_size(11).text_color(color).child(text);
-function prRow(row, t) {
-  const ci = row.ci === null ? null : ciMark(row.ci, t);
-  return h_flex2().gap(8).child(div2().w(12).flex_none().text_color(ci?.color ?? t.muted_foreground).child(ci?.glyph ?? " ")).child(div2().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}#${row.number}`)).child(div2().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).child(tag(row.author, t.muted_foreground)).child(div2().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+function ciCell(state, t) {
+  const ci = state === null ? null : ciMark(state, t);
+  return div2().w(12).flex_none().text_color(ci?.color ?? t.muted_foreground).child(ci?.glyph ?? " ");
+}
+var spaceChips = (spaces, show, t) => spaces.map((space) => div2().id(`space:${space.id}`).flex_none().px(5).rounded(4).text_size(11).bg(t.secondary).text_color(t.secondary_foreground).cursor_pointer().on_click((_event, cx) => {
+  cx.stop_propagation();
+  show(space.id);
+}).child(space.name));
+function prRow(row, show, t) {
+  return h_flex2().gap(8).child(ciCell(row.ci, t)).child(div2().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}#${row.number}`)).child(div2().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div2().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+}
+function branchRow(row, show, t) {
+  return h_flex2().gap(8).child(ciCell(row.ci, t)).child(div2().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div2().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch)).children(spaceChips(row.spaces, show, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
 }
 function inboxRow(row, t) {
   return h_flex2().gap(8).child(div2().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div2().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div2().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
-function rowElement(item, { selected, click }, t) {
-  const content = item.kind === "pr" ? prRow(item, t) : inboxRow(item, t);
-  return div2().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content.w_full());
+function content(item, show, t) {
+  switch (item.kind) {
+    case "pr":
+      return prRow(item, show, t);
+    case "branch":
+      return branchRow(item, show, t);
+    case "inbox":
+      return inboxRow(item, t);
+    default:
+      throw new Error("unknown row");
+  }
+}
+function rowElement(item, { selected, click, space }, t) {
+  return div2().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content(item, space, t).w_full());
 }
 function sections(view, handlers, t) {
   const children = [];
   let selectedChild = -1;
   for (const section of view.sections) {
     children.push(h_flex2().px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(section.title).child(String(section.rows.length)));
+    if (section.rows.length === 0 && section.note !== null) {
+      children.push(div2().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(section.note));
+    }
     for (const item of section.rows) {
       if (item.id === handlers.selected?.id)
         selectedChild = children.length;
@@ -6647,6 +7383,9 @@ var zoom = () => {
   const value = settings()["zoom"];
   return typeof value === "number" && value > 0 ? value : 1;
 };
+var selectSpace = (id) => {
+  run("space.select", { id });
+};
 var message2 = (text, t) => div3().p(16).text_color(t.muted_foreground).child(text);
 
 class Forge extends View {
@@ -6659,6 +7398,7 @@ class Forge extends View {
   width = Number.POSITIVE_INFINITY;
   seenVersion = -1;
   seenConfig = -1;
+  seenSpace = null;
   drawnAt = 0;
   dev = false;
   init(given, cx) {
@@ -6719,32 +7459,34 @@ class Forge extends View {
   tick(cx, force) {
     const forge = sharedForge();
     const now = Date.now();
-    forge.store.tick(this, now);
     const config = forge.config();
     const configChanged = forge.configVersion() !== this.seenConfig;
     this.seenConfig = forge.configVersion();
     if (config.kind === "ok") {
       const visible = window()?.visible ?? false;
-      const seconds = visible ? config.config.pollSeconds : config.config.pollHiddenSeconds;
-      forge.store.poll(this, config.config.accounts, {
-        now,
-        pollMs: seconds * 1000,
-        force: force || configChanged
-      });
+      forge.poll(this, config.config, { now, visible, force: force || configChanged });
     }
-    if (configChanged || forge.store.version !== this.seenVersion || now - this.drawnAt >= REDRAW_MS) {
+    const space = focused()?.space ?? null;
+    const spaceChanged = space !== this.seenSpace;
+    this.seenSpace = space;
+    if (configChanged || spaceChanged || forge.version() !== this.seenVersion || now - this.drawnAt >= REDRAW_MS) {
       cx.notify();
     }
   }
   listInput(config) {
-    const { store } = sharedForge();
+    const forge = sharedForge();
+    const spaces = forge.spaces();
+    const repos = spaces.flatMap((space) => space.repos === null ? [] : [space.repos]);
     return {
       accounts: config.accounts.map((account) => ({
         account,
-        state: store.state(account.id),
-        busy: store.busy(account.id)
+        state: forge.accounts.state(account.id),
+        busy: forge.accounts.busy(account.id)
       })),
       sections: config.sections,
+      spaces,
+      focusedSpace: focused()?.space ?? null,
+      pipelines: pipelineRefs(config, repos),
       filter: this.filter,
       now: Date.now()
     };
@@ -6785,7 +7527,12 @@ class Forge extends View {
       this.openDetail(cx);
     else if (key === "o" && selected !== null)
       cx.open_url(selected.url);
-    else if (key === "r")
+    else if (key === "s" && selected !== null && selected.kind !== "inbox") {
+      const [space] = selected.spaces;
+      if (space === undefined)
+        return;
+      selectSpace(space.id);
+    } else if (key === "r")
       this.tick(cx, true);
     else if (key === "/")
       handles.input.focus();
@@ -6799,7 +7546,7 @@ class Forge extends View {
     const now = Date.now();
     this.drawnAt = now;
     const forge = sharedForge();
-    this.seenVersion = forge.store.version;
+    this.seenVersion = forge.version();
     const config = forge.config();
     const root = v_flex3().id("forge").size_full().bg(t.background).text_color(t.foreground).text_size(13).on_size_change((size, sizeCx) => {
       const width = size.width / zoom();
@@ -6848,7 +7595,7 @@ class Forge extends View {
       this.selection = select(view.rows, row);
       this.openDetail(cx);
     };
-    const { children, selectedChild } = sections(view, { selected, click }, t);
+    const { children, selectedChild } = sections(view, { selected, click, space: selectSpace }, t);
     if (selectedChild >= 0)
       handles.scroll.scroll_to_item(selectedChild);
     return v_flex3().flex_1().min_w(0).h_full().child(h_flex3().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(this.typing ? t.ring : t.border).child(Input.new(handles.input).flex_1().h_full().text_size(12.5))).child(v_flex3().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(handles.scroll).pb(8).children(children));

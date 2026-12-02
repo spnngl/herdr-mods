@@ -1,26 +1,27 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import type { Account, ForgeError, Listing } from "../src/core/model";
 import { err, ok } from "../src/core/result";
 import type { Result } from "../src/core/result";
 import { COPY_TIMEOUT, createStore, nextRetry } from "../src/core/store";
-import { account } from "./accounts";
+import type { Job } from "../src/core/store";
 
-type Answer = Result<Omit<Listing, "at">, ForgeError>;
+type Answer = Result<string, string>;
 
-const EMPTY: Omit<Listing, "at"> = { prs: [], inbox: [] };
-const FAILED: Answer = err({ kind: "network", message: "down" });
+const FAILED: Answer = err("down");
 const MINUTE = 60_000;
 
-/** A store whose listings wait until the test answers them. */
+/** A store whose loads wait until the test answers them. */
 function harness() {
-  const calls: { account: Account; answer: (answer: Answer) => Promise<void> }[] = [];
+  const calls: { key: string; answer: (answer: Answer) => Promise<void> }[] = [];
   let clock = 0;
-  const store = createStore({
-    list: (target) =>
+  const store = createStore<string, string>(() => clock);
+  const job = (key: string, signature = ""): Job<string, string> => ({
+    key,
+    signature,
+    load: () =>
       new Promise((resolve) => {
         calls.push({
-          account: target,
+          key,
           answer: async (answer) => {
             resolve(answer);
             // Let the store's continuation run.
@@ -28,17 +29,13 @@ function harness() {
           },
         });
       }),
-    now: () => clock,
   });
   const at = (now: number) => {
     clock = now;
-    return { now, pollMs: MINUTE, force: false };
+    return { now, maxAgeMs: MINUTE, force: false };
   };
-  return { store, calls, at };
+  return { store, calls, at, a: job("a"), b: job("b"), job };
 }
-
-const a = account("a");
-const b = account("b");
 
 describe("nextRetry", () => {
   test.each([
@@ -64,79 +61,102 @@ describe("nextRetry", () => {
 });
 
 describe("createStore", () => {
-  test("starts in loading and lists every account once", () => {
-    const { store, calls, at } = harness();
+  test("starts in loading and loads every key once", () => {
+    const { store, calls, at, a, b } = harness();
     const copy = {};
-    expect(store.state(a.id)).toEqual({ status: "loading" });
+    expect(store.state("a")).toEqual({ status: "loading" });
     store.poll(copy, [a, b], at(0));
     store.poll(copy, [a, b], at(10));
-    expect(calls.map((call) => call.account.id)).toEqual([a.id, b.id]);
-    expect([store.busy(a.id), store.busy(b.id)]).toEqual([true, true]);
+    expect(calls.map((call) => call.key)).toEqual(["a", "b"]);
+    expect([store.busy("a"), store.busy("b")]).toEqual([true, true]);
   });
 
-  test("keeps the listing with its time, and bumps the version", async () => {
-    const { store, calls, at } = harness();
-    store.poll({}, [a], at(0));
+  test("keeps the value with its time and signature, and bumps the version", async () => {
+    const { store, calls, at, job } = harness();
+    store.poll({}, [job("a", "s1")], at(0));
     const version = store.version;
     at(500);
-    await calls[0]?.answer(ok(EMPTY));
-    expect(store.state(a.id)).toEqual({ status: "ok", listing: { ...EMPTY, at: 500 } });
-    expect(store.busy(a.id)).toBe(false);
+    await calls[0]?.answer(ok("v"));
+    expect(store.state("a")).toEqual({ status: "ok", value: "v", at: 500, signature: "s1" });
+    expect(store.busy("a")).toBe(false);
     expect(store.version).toBeGreaterThan(version);
   });
 
-  test("lists again once pollMs has passed since the last listing", async () => {
-    const { store, calls, at } = harness();
+  test("loads again once maxAgeMs has passed since the last load", async () => {
+    const { store, calls, at, a } = harness();
     const copy = {};
     store.poll(copy, [a], at(0));
-    await calls[0]?.answer(ok(EMPTY));
+    await calls[0]?.answer(ok("v"));
     store.poll(copy, [a], at(MINUTE - 1));
     expect(calls).toHaveLength(1);
     store.poll(copy, [a], at(MINUTE));
     expect(calls).toHaveLength(2);
   });
 
-  test("a forced poll lists right away, unless a listing is in flight", async () => {
-    const { store, calls, at } = harness();
+  test("loads again at once when the signature changes", async () => {
+    const { store, calls, at, job } = harness();
+    const copy = {};
+    store.poll(copy, [job("a", "s1")], at(0));
+    await calls[0]?.answer(ok("v"));
+    store.poll(copy, [job("a", "s1")], at(1));
+    expect(calls).toHaveLength(1);
+    store.poll(copy, [job("a", "s2")], at(2));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a changed signature skips the backoff", async () => {
+    const { store, calls, at, job } = harness();
+    const copy = {};
+    store.poll(copy, [job("a", "s1")], at(0));
+    await calls[0]?.answer(FAILED);
+    store.poll(copy, [job("a", "s1")], at(1));
+    expect(calls).toHaveLength(1);
+    store.poll(copy, [job("a", "s2")], at(2));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a forced poll loads right away, unless a load is in flight", async () => {
+    const { store, calls, at, a } = harness();
     const copy = {};
     store.poll(copy, [a], at(0));
     store.poll(copy, [a], { ...at(1), force: true });
     expect(calls).toHaveLength(1);
-    await calls[0]?.answer(ok(EMPTY));
+    await calls[0]?.answer(ok("v"));
     store.poll(copy, [a], { ...at(2), force: true });
     expect(calls).toHaveLength(2);
   });
 
-  test("backs off on failures in a row and keeps the last listing", async () => {
-    const { store, calls, at } = harness();
+  test("backs off on failures in a row and keeps the last value", async () => {
+    const { store, calls, at, a } = harness();
     const copy = {};
     store.poll(copy, [a], at(0));
-    await calls[0]?.answer(ok(EMPTY));
+    await calls[0]?.answer(ok("v"));
     store.poll(copy, [a], at(MINUTE));
     await calls[1]?.answer(FAILED);
-    expect(store.state(a.id)).toEqual({
+    expect(store.state("a")).toEqual({
       status: "error",
-      error: { kind: "network", message: "down" },
-      last: { ...EMPTY, at: 0 },
+      error: "down",
+      last: "v",
       failures: 1,
       retryAt: 2 * MINUTE,
+      signature: "",
     });
     store.poll(copy, [a], at(2 * MINUTE - 1));
     expect(calls).toHaveLength(2);
     store.poll(copy, [a], at(2 * MINUTE));
     await calls[2]?.answer(FAILED);
-    expect(store.state(a.id)).toMatchObject({ failures: 2, retryAt: 4 * MINUTE, last: { at: 0 } });
+    expect(store.state("a")).toMatchObject({ failures: 2, retryAt: 4 * MINUTE, last: "v" });
   });
 
-  test("has no last listing when it never listed", async () => {
-    const { store, calls, at } = harness();
+  test("has no last value when it never loaded", async () => {
+    const { store, calls, at, a } = harness();
     store.poll({}, [a], at(0));
     await calls[0]?.answer(FAILED);
-    expect(store.state(a.id)).toMatchObject({ last: null, failures: 1 });
+    expect(store.state("a")).toMatchObject({ last: null, failures: 1 });
   });
 
   test("a forced poll resets the backoff", async () => {
-    const { store, calls, at } = harness();
+    const { store, calls, at, a } = harness();
     const copy = {};
     store.poll(copy, [a], at(0));
     await calls[0]?.answer(FAILED);
@@ -144,33 +164,33 @@ describe("createStore", () => {
     await calls[1]?.answer(FAILED);
     store.poll(copy, [a], { ...at(MINUTE + 1), force: true });
     await calls[2]?.answer(FAILED);
-    expect(store.state(a.id)).toMatchObject({ failures: 1, retryAt: 2 * MINUTE + 1 });
+    expect(store.state("a")).toMatchObject({ failures: 1, retryAt: 2 * MINUTE + 1 });
   });
 
   test("a success clears the error", async () => {
-    const { store, calls, at } = harness();
+    const { store, calls, at, a } = harness();
     const copy = {};
     store.poll(copy, [a], at(0));
     await calls[0]?.answer(FAILED);
     store.poll(copy, [a], at(MINUTE));
-    await calls[1]?.answer(ok(EMPTY));
-    expect(store.state(a.id)).toEqual({ status: "ok", listing: { ...EMPTY, at: MINUTE } });
+    await calls[1]?.answer(ok("v"));
+    expect(store.state("a")).toEqual({ status: "ok", value: "v", at: MINUTE, signature: "" });
   });
 
-  test("forgets accounts that left the config, and drops their answers", async () => {
-    const { store, calls, at } = harness();
+  test("forgets keys no job names, and drops their answers", async () => {
+    const { store, calls, at, a, b } = harness();
     const copy = {};
     store.poll(copy, [a, b], at(0));
-    await calls[0]?.answer(ok(EMPTY));
+    await calls[0]?.answer(ok("v"));
     store.poll(copy, [], at(1));
-    expect([store.state(a.id), store.busy(b.id)]).toEqual([{ status: "loading" }, false]);
+    expect([store.state("a"), store.busy("b")]).toEqual([{ status: "loading" }, false]);
     const version = store.version;
-    await calls[1]?.answer(ok(EMPTY));
-    expect([store.state(b.id), store.version]).toEqual([{ status: "loading" }, version]);
+    await calls[1]?.answer(ok("v"));
+    expect([store.state("b"), store.version]).toEqual([{ status: "loading" }, version]);
   });
 
   test("leaves a live copy's flight alone", () => {
-    const { store, calls, at } = harness();
+    const { store, calls, at, a } = harness();
     const first = {};
     store.poll(first, [a], at(0));
     store.tick(first, COPY_TIMEOUT);
@@ -179,19 +199,21 @@ describe("createStore", () => {
   });
 
   test("restarts a gone copy's flight and ignores its late answer", async () => {
-    const { store, calls, at } = harness();
+    const { store, calls, at, a } = harness();
     store.poll({}, [a], at(0));
     const second = {};
     store.poll(second, [a], at(COPY_TIMEOUT));
     expect(calls).toHaveLength(2);
-    await calls[0]?.answer(ok({ prs: [], inbox: [] }));
-    expect(store.state(a.id)).toEqual({ status: "loading" });
-    expect(store.busy(a.id)).toBe(true);
+    await calls[0]?.answer(ok("late"));
+    expect(store.state("a")).toEqual({ status: "loading" });
+    expect(store.busy("a")).toBe(true);
     at(COPY_TIMEOUT + 5);
-    await calls[1]?.answer(ok(EMPTY));
-    expect(store.state(a.id)).toEqual({
+    await calls[1]?.answer(ok("v"));
+    expect(store.state("a")).toEqual({
       status: "ok",
-      listing: { ...EMPTY, at: COPY_TIMEOUT + 5 },
+      value: "v",
+      at: COPY_TIMEOUT + 5,
+      signature: "",
     });
   });
 });

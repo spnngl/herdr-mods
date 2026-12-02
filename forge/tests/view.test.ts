@@ -1,12 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { SECTIONS } from "../src/core/config";
+import { NO_GIT, spaceRepos } from "../src/core/git";
+import type { SpaceGit } from "../src/core/git";
 import { prKey } from "../src/core/model";
-import type { ForgeError, InboxItem, PullRequest } from "../src/core/model";
-import type { AccountState } from "../src/core/store";
-import { actionable, age, describeError, detailView, listQuery, listView } from "../src/core/view";
-import type { ListInput } from "../src/core/view";
+import type { BranchCi, ForgeError, InboxItem, Listing, PullRequest } from "../src/core/model";
+import type { EntryState } from "../src/core/store";
+import { actionable, age, describeError, detailView, listView } from "../src/core/view";
+import type { ListInput, SpaceInput } from "../src/core/view";
 import { account } from "./accounts";
+
+type AccountState = EntryState<Listing, ForgeError>;
 
 const NOW = Date.parse("2026-12-02T12:00:00Z");
 const gh = account("gh");
@@ -50,19 +54,52 @@ function item(id: string, fields: Partial<InboxItem> = {}): InboxItem {
   };
 }
 
-const listed = (prs: readonly PullRequest[], inbox: readonly InboxItem[] = []): AccountState => ({
+const listed = (
+  prs: readonly PullRequest[],
+  inbox: readonly InboxItem[] = [],
+  branches: readonly BranchCi[] = [],
+): AccountState => ({
   status: "ok",
-  listing: { prs, inbox, at: NOW },
+  value: { prs, inbox, branches },
+  at: NOW,
+  signature: "",
 });
 
+const INPUT = {
+  sections: SECTIONS,
+  spaces: [],
+  focusedSpace: null,
+  pipelines: [],
+  filter: "",
+  now: NOW,
+} as const satisfies Omit<ListInput, "accounts">;
+
 const view = (state: AccountState, fields: Partial<ListInput> = {}) =>
-  listView({
-    accounts: [{ account: gh, state, busy: false }],
-    sections: SECTIONS,
-    filter: "",
-    now: NOW,
-    ...fields,
-  });
+  listView({ ...INPUT, accounts: [{ account: gh, state, busy: false }], ...fields });
+
+const REPO = { host: "github.com", path: "org/repo" };
+const FORK = { host: "github.com", path: "me/repo" };
+
+/** A space with `origin` at `remote`, on `branch` tracking `origin/<branch>`. */
+function space(
+  id: string,
+  branch: string | null,
+  remote = "git@github.com:org/repo.git",
+): SpaceInput {
+  const git: SpaceGit = {
+    remotes: [{ name: "origin", url: remote }],
+    head: branch === null ? null : { branch, upstream: { remote: "origin", branch } },
+    defaults: [{ remote: "origin", branch: "main" }],
+    sshHosts: {},
+  };
+  return { id, name: `space ${id}`, repos: spaceRepos(git, [gh]) };
+}
+
+const ci = (path: string, branch: string, state: "success" | "failure"): BranchCi => ({
+  ref: { repo: { host: "github.com", path }, branch },
+  url: `https://github.com/${path}/commit/${branch}`,
+  ci: { kind: "known", state, url: `https://github.com/${path}/commit/${branch}` },
+});
 
 const ids = (rows: readonly { readonly id: string }[]) => rows.map((row) => row.id);
 
@@ -111,17 +148,6 @@ describe("actionable", () => {
   });
 });
 
-describe("listQuery", () => {
-  test.each([
-    [SECTIONS, { roles: ["author", "reviewer", "assignee", "mentioned"], inbox: true }],
-    [["mentioned", "mine"], { roles: ["author", "mentioned"], inbox: false }],
-    [["this_space", "pipelines"], { roles: [], inbox: false }],
-    [["inbox"], { roles: [], inbox: true }],
-  ] as const)("%j fetches %j", (sections, query) => {
-    expect(listQuery(sections)).toEqual(query);
-  });
-});
-
 describe("describeError", () => {
   test.each([
     [{ kind: "auth" }, "the forge rejected the token"],
@@ -150,10 +176,12 @@ describe("listView", () => {
     expect(
       result.sections.map((section) => [section.id, section.title, ids(section.rows)]),
     ).toEqual([
+      ["this_space", "This space", []],
       ["review_requested", "Review requested", ["review_requested:gh:org/repo!2"]],
       ["mine", "Mine", ["mine:gh:org/repo!2", "mine:gh:org/repo!1"]],
       ["assigned", "Assigned", ["assigned:gh:org/repo!2"]],
       ["mentioned", "Mentioned", ["mentioned:gh:org/repo!2"]],
+      ["pipelines", "Pipelines", []],
       ["inbox", "Inbox", ["inbox:gh:9"]],
     ]);
     expect(ids(result.rows)).toEqual(result.sections.flatMap((section) => ids(section.rows)));
@@ -163,7 +191,7 @@ describe("listView", () => {
     const result = view(listed([pr(1, { roles: ["author", "reviewer"] })]), {
       sections: ["inbox", "mine", "this_space"],
     });
-    expect(result.sections.map((section) => section.id)).toEqual(["inbox", "mine"]);
+    expect(result.sections.map((section) => section.id)).toEqual(["inbox", "mine", "this_space"]);
   });
 
   test("sorts actionable first, then newest", () => {
@@ -221,6 +249,7 @@ describe("listView", () => {
       age: "1d",
       url: "https://github.com/org/repo/pull/4",
       actionable: true,
+      spaces: [],
     });
   });
 
@@ -304,17 +333,16 @@ describe("listView", () => {
       last: null,
       failures: 1,
       retryAt: NOW + 90_000,
+      signature: "",
     };
     const result = listView({
+      ...INPUT,
       accounts: [
         { account: gh, state: { status: "loading" }, busy: true },
         { account: other, state: failed, busy: false },
         { account: account("ok"), state: listed([]), busy: true },
         { account: account("late"), state: { ...failed, retryAt: NOW - 1 }, busy: true },
       ],
-      sections: SECTIONS,
-      filter: "",
-      now: NOW,
     });
     expect(result.accounts).toEqual([
       { id: gh.id, status: "loading" },
@@ -325,13 +353,14 @@ describe("listView", () => {
   });
 
   test("keeps a failed account's last listing on screen", () => {
-    const last = { prs: [pr(1)], inbox: [item("1")], at: NOW };
+    const last = { prs: [pr(1)], inbox: [item("1")], branches: [] };
     const failed: AccountState = {
       status: "error",
       error: { kind: "auth" },
       last,
       failures: 1,
       retryAt: NOW,
+      signature: "",
     };
     expect(ids(view(failed).rows)).toEqual(["mine:gh:org/repo!1", "inbox:gh:1"]);
     expect(view({ ...failed, last: null }).rows).toEqual([]);
@@ -344,12 +373,7 @@ const accounts = (prs: readonly PullRequest[], inbox: readonly InboxItem[] = [])
 ];
 
 function firstRow(prs: readonly PullRequest[], inbox: readonly InboxItem[] = []) {
-  const row = listView({
-    accounts: accounts(prs, inbox),
-    sections: SECTIONS,
-    filter: "",
-    now: NOW,
-  }).rows[0];
+  const row = listView({ ...INPUT, accounts: accounts(prs, inbox) }).rows[0];
   if (row === undefined) throw new Error("no row");
   return row;
 }
@@ -368,6 +392,7 @@ describe("detailView", () => {
         { label: "Merge", value: "ready" },
         { label: "CI", value: "success" },
         { label: "You are", value: "author, reviewer" },
+        { label: "Spaces", value: "none" },
         { label: "Updated", value: "1d" },
         { label: "Unread", value: "1" },
       ],
@@ -417,5 +442,194 @@ describe("detailView", () => {
 
   test("is null once the PR left the listings", () => {
     expect(detailView(accounts([]), firstRow([pr(1)]), NOW)).toBeNull();
+  });
+});
+
+const thisSpace = (spaces: readonly SpaceInput[], state: AccountState, focused = "s1") =>
+  view(state, { sections: ["this_space"], spaces, focusedSpace: focused }).sections[0];
+
+describe("This space", () => {
+  test.each([
+    ["no space is focused", [], "No space is focused."],
+    ["git is not read yet", [{ id: "s1", name: "s", repos: null }], "Reading git…"],
+    [
+      "the folder has no forge remote",
+      [{ id: "s1", name: "s", repos: spaceRepos(NO_GIT, [gh]) }],
+      "No forge remote here.",
+    ],
+    ["HEAD is detached", [space("s1", null)], "No branch checked out."],
+    ["no PR has its branch", [space("s1", "other")], "No open PR for other."],
+  ] satisfies [string, SpaceInput[], string][])("notes when %s", (_label, spaces, note) => {
+    expect(thisSpace(spaces, listed([pr(1)]))).toEqual({
+      id: "this_space",
+      title: "This space",
+      rows: [],
+      note,
+    });
+  });
+
+  test("lists the PRs on the focused space's branch, yours or not", () => {
+    const theirs = pr(2, { roles: [], author: "bob" });
+    const elsewhere = pr(3, { head: { repo: REPO, branch: "other", sha: "c" } });
+    const section = thisSpace(
+      [space("s1", "feature"), space("s2", "other")],
+      listed([pr(1), theirs, elsewhere]),
+    );
+    expect(ids(section?.rows ?? [])).toEqual([
+      "this_space:gh:org/repo!1",
+      "this_space:gh:org/repo!2",
+    ]);
+    expect(section?.note).toBeNull();
+  });
+
+  test("matches a fork PR by its head repo among the space's remotes", () => {
+    const fromFork = pr(1, { head: { repo: FORK, branch: "feature", sha: "a" } });
+    const onFork = space("s1", "feature", "git@github.com:me/repo.git");
+    expect(ids(thisSpace([onFork], listed([fromFork]))?.rows ?? [])).toEqual([
+      "this_space:gh:org/repo!1",
+    ]);
+    expect(thisSpace([space("s1", "feature")], listed([fromFork]))?.rows).toEqual([]);
+  });
+
+  test("shows the branch's CI when it has no PR", () => {
+    const section = thisSpace(
+      [space("s1", "wip")],
+      listed([], [], [ci("org/repo", "wip", "failure"), ci("org/repo", "x", "success")]),
+    );
+    expect(section?.rows).toEqual([
+      {
+        kind: "branch",
+        id: "this_space:github.com/org/repo@wip",
+        key: "github.com/org/repo@wip",
+        repo: "org/repo",
+        branch: "wip",
+        ci: "failure",
+        url: "https://github.com/org/repo/commit/wip",
+        spaces: [{ id: "s1", name: "space s1" }],
+      },
+    ]);
+  });
+});
+
+describe("Pipelines", () => {
+  test("shows the asked pipelines the forge has, in their order", () => {
+    const result = view(
+      listed(
+        [],
+        [],
+        [
+          ci("org/repo", "main", "success"),
+          ci("org/b", "main", "failure"),
+          ci("org/repo", "wip", "success"),
+        ],
+      ),
+      {
+        sections: ["pipelines"],
+        spaces: [space("s1", "main"), space("s2", "wip")],
+        pipelines: [
+          { repo: { host: "github.com", path: "org/b" }, branch: "main" },
+          { repo: { host: "github.com", path: "org/gone" }, branch: "main" },
+          { repo: REPO, branch: "main" },
+        ],
+      },
+    );
+    expect(
+      result.rows.map(
+        (row) => row.kind === "branch" && [row.key, row.ci, row.spaces.map((s) => s.id)],
+      ),
+    ).toEqual([
+      ["github.com/org/b@main", "failure", []],
+      ["github.com/org/repo@main", "success", ["s1"]],
+    ]);
+  });
+
+  test("filters on repo and branch", () => {
+    const result = view(
+      listed([], [], [ci("org/repo", "main", "success"), ci("org/b", "release", "success")]),
+      {
+        sections: ["pipelines"],
+        pipelines: [
+          { repo: REPO, branch: "main" },
+          { repo: { host: "github.com", path: "org/b" }, branch: "release" },
+        ],
+        filter: "REL",
+      },
+    );
+    expect(ids(result.rows)).toEqual(["pipelines:github.com/org/b@release"]);
+  });
+
+  test("a branch without CI shows none", () => {
+    const quiet: BranchCi = { ...ci("org/repo", "main", "success"), ci: { kind: "none" } };
+    const result = view(listed([], [], [quiet]), {
+      sections: ["pipelines"],
+      pipelines: [quiet.ref],
+    });
+    expect(result.rows[0]).toMatchObject({ ci: null });
+  });
+});
+
+describe("space chips", () => {
+  test("a PR row names every space on its branch", () => {
+    const result = view(listed([pr(1)]), {
+      sections: ["mine"],
+      spaces: [
+        space("s1", "feature"),
+        space("s2", "other"),
+        space("s3", "feature"),
+        { id: "s4", name: "x", repos: null },
+      ],
+    });
+    expect(result.rows[0]).toMatchObject({
+      spaces: [
+        { id: "s1", name: "space s1" },
+        { id: "s3", name: "space s3" },
+      ],
+    });
+  });
+});
+
+describe("detailView of the new rows", () => {
+  test("describes a branch", () => {
+    const state = listed([], [], [ci("org/repo", "main", "success")]);
+    const input = {
+      ...INPUT,
+      accounts: [{ account: gh, state, busy: false }],
+      spaces: [space("s1", "main")],
+      pipelines: [{ repo: REPO, branch: "main" }],
+    };
+    const row = listView({ ...input, sections: ["pipelines"] }).rows[0];
+    if (row === undefined) throw new Error("no row");
+    expect(detailView(input.accounts, row, NOW)).toEqual({
+      title: "main",
+      ref: "org/repo",
+      url: "https://github.com/org/repo/commit/main",
+      facts: [
+        { label: "CI", value: "success" },
+        { label: "Spaces", value: "space s1" },
+      ],
+    });
+    const none = { ...row, ci: null, spaces: [] };
+    expect(detailView(input.accounts, none, NOW)?.facts).toEqual([
+      { label: "CI", value: "none" },
+      { label: "Spaces", value: "none" },
+    ]);
+  });
+
+  test("a PR found only by a space's branch says so, and names the space", () => {
+    const theirs = pr(1, { roles: [] });
+    const state = listed([theirs]);
+    const input = {
+      ...INPUT,
+      accounts: [{ account: gh, state, busy: false }],
+      spaces: [space("s1", "feature")],
+      focusedSpace: "s1",
+    };
+    const row = listView({ ...input, sections: ["this_space"] }).rows[0];
+    if (row === undefined) throw new Error("no row");
+    const facts = detailView(input.accounts, row, NOW)?.facts ?? [];
+    expect(facts.filter((fact) => fact.label === "You are" || fact.label === "Spaces")).toEqual([
+      { label: "You are", value: "not involved; a space has its branch" },
+      { label: "Spaces", value: "space s1" },
+    ]);
   });
 });

@@ -205,3 +205,5 @@ herdr-app 0.1.18, macOS, 2026-12-02.
   seen by the overlay and every tab.
 - `watchFolder(appHome())` reports `forge.json` written, rewritten and
   removed.
+- `spaces()` gives each space's `folder` and `machine`; `exec("git", ["-C",
+  folder, ...])` reads it, and `focused().space` follows `space.new`.

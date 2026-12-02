@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AccountIdSchema, FORGE_KINDS } from "./model";
-import type { Account, ForgeKind, RepoRef } from "./model";
+import type { Account, BranchRef, ForgeKind } from "./model";
 import { err, ok } from "./result";
 import type { Result } from "./result";
 
@@ -27,19 +27,14 @@ export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
 
 export type Badge = "actionable" | "unread" | "off";
 
-/** A branch whose pipelines the mod shows, from `host/path@branch`. */
-export interface Watch {
-  readonly repo: RepoRef;
-  readonly branch: string;
-}
-
 /** `~/.config/herdr-app/forge.json`, parsed. */
 export interface Config {
   readonly pollSeconds: number;
   readonly pollHiddenSeconds: number;
   readonly accounts: readonly Account[];
   readonly sections: readonly Section[];
-  readonly watch: readonly Watch[];
+  /** Branches whose pipelines the mod shows, from `host/path@branch`. */
+  readonly watch: readonly BranchRef[];
   /** Where your clones are: a path with `{host}` and `{path}`. */
   readonly clones: string;
   /** The agent a handoff starts; `null` turns handoffs off. */
@@ -98,8 +93,9 @@ const AccountSchema = z
 const WatchSchema = z
   .string()
   .regex(/^[a-z0-9.-]+(?::[0-9]+)?\/[^@\s/]+(?:\/[^@\s/]+)+@\S+$/i, "use host/owner/repo@branch")
-  .transform((entry): Watch => {
-    const at = entry.lastIndexOf("@");
+  .transform((entry): BranchRef => {
+    // The host and path hold no `@`; the branch may.
+    const at = entry.indexOf("@");
     const slash = entry.indexOf("/");
     const repo = entry.slice(0, at).toLowerCase();
     return {
