@@ -16,6 +16,7 @@ import {
 import {
   CONFIRM_MS,
   IDLE,
+  NO_OFFERS,
   actionStatus,
   actionTarget,
   armedFor,
@@ -34,7 +35,8 @@ import type { Selection } from "./core/selection";
 import { CHECKS_ID, detailSource, extraView, jobOrder } from "./core/detail";
 import type { DetailSource, ExtraView, JobView } from "./core/detail";
 import { logView } from "./core/log";
-import type { Job } from "./core/model";
+import type { Detail, Job } from "./core/model";
+import type { PromptKind } from "./core/prompts";
 import { detailView, listView } from "./core/view";
 import type { ListInput, ListView, Row } from "./core/view";
 import { readState, runAction } from "./host/actions";
@@ -136,7 +138,9 @@ export default class Forge extends View {
   private composing = false;
   /** The selected row's write target and offers, as last rendered. */
   private target: ActionTarget | null = null;
-  private offered: Offers = offers(null, readState());
+  private offered: Offers = NO_OFFERS;
+  /** The highlighted prompt while the agent menu is open. */
+  private menu: number | null = null;
 
   // A tab's copy gets no `given` props, only `props()`. Read them once, here:
   // a later `props()` can answer for another copy (docs/platform.md, Props).
@@ -228,30 +232,70 @@ export default class Forge extends View {
   /** Arms or runs a write; once it answers, refreshes the list and the detail. */
   private pressAction(target: ActionTarget, action: Action, cx: Context): void {
     const before = this.actions;
-    this.actions = press(before, target.key, action, Date.now());
-    // Redraw once an arming runs out, so its question goes away.
-    if (this.actions.kind === "armed") cx.timer.after(CONFIRM_MS + 50, (timer) => timer.notify());
-    if (this.actions.kind === "running" && before.kind !== "running")
-      cx.spawn(async (task) => this.runAction(task, target, action));
+    const after = press(before, target.key, action, Date.now());
+    this.actions = after;
+    this.redrawWhenAskingEnds(cx);
+    if (after.kind === "running" && before.kind !== "running")
+      cx.spawn(async (task) => this.runAction(task, target, after.action));
     cx.notify();
+  }
+
+  /** Redraw once an arming runs out, so its question goes away. */
+  private redrawWhenAskingEnds(cx: Context): void {
+    if (this.actions.kind === "armed") cx.timer.after(CONFIRM_MS + 50, (timer) => timer.notify());
   }
 
   private async runAction(task: AsyncContext, target: ActionTarget, action: Action): Promise<void> {
     const result = await runAction(target.account, action);
-    this.actions = settle(this.actions, result);
+    this.actions = settle(this.actions, result, Date.now());
+    this.redrawWhenAskingEnds(task);
     if (result.ok && action.kind === "comment") this.handles?.comment.set_value("");
+    if (result.ok && action.kind === "handoff") this.menu = null;
     this.tick(task, true);
     task.notify();
   }
 
-  /** The selected row's job `id`, as last fetched. */
-  private fetchedJob(id: string): Job | null {
+  /** Checks the selected row out, and starts the agent on `prompt` when one is given. */
+  private handoff(prompt: PromptKind | null, cx: Context): void {
+    const { target } = this;
+    const offer = this.offered.handoff;
+    if (target === null || offer === null) return;
+    const action: Action = {
+      kind: "handoff",
+      subject: offer.subject,
+      prompt,
+      detail: this.fetchedDetail(),
+      clone: null,
+    };
+    this.pressAction(target, action, cx);
+  }
+
+  /** The selected row's detail, as last fetched. */
+  private fetchedDetail(): Detail | null {
     const { source } = this;
     if (source === null) return null;
     const state = this.loader.details.state(source.key);
-    const fetched =
-      state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
-    return fetched?.jobs.find((job) => job.id === id) ?? null;
+    return state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
+  }
+
+  /** The selected row's job `id`, as last fetched. */
+  private fetchedJob(id: string): Job | null {
+    return this.fetchedDetail()?.jobs.find((job) => job.id === id) ?? null;
+  }
+
+  /** Keys while the agent menu is open: up, down, a digit, Enter. */
+  private menuKey(key: string, at: number, cx: Context): boolean {
+    const prompts = this.offered.handoff?.prompts ?? [];
+    const digit = /^[1-9]$/.test(key) ? Number(key) - 1 : null;
+    if (key === "up" || key === "k") this.menu = Math.max(at - 1, 0);
+    else if (key === "down" || key === "j") this.menu = Math.min(at + 1, prompts.length - 1);
+    else if (key === "enter" || (digit !== null && digit < prompts.length)) {
+      const index = digit ?? at;
+      this.menu = index;
+      const prompt = prompts[index];
+      if (prompt !== undefined) this.handoff(prompt, cx);
+    } else return false;
+    return true;
   }
 
   /** `R` and `C` on a job. */
@@ -283,8 +327,10 @@ export default class Forge extends View {
         armedMerge ?? { kind: "merge", pr, method: merge.method, deleteBranch: this.deleteBranch },
         cx,
       );
-    } else if (key === "d" && merge?.canDeleteBranch === true)
-      this.deleteBranch = !this.deleteBranch;
+    } else if (key === "w" && offered.handoff !== null) this.handoff(null, cx);
+    else if (key === "g" && (offered.handoff?.prompts.length ?? 0) > 0)
+      this.menu = this.menu === null ? 0 : null;
+    else if (key === "d" && merge?.canDeleteBranch === true) this.deleteBranch = !this.deleteBranch;
     else if (key === "x" && offered.read)
       this.pressAction(target, { kind: "read", threads: target.unread }, cx);
     else if (key === "c" && offered.comment) {
@@ -391,6 +437,7 @@ export default class Forge extends View {
    */
   private back(handles: Handles): void {
     if (this.actions.kind === "armed") this.actions = disarm(this.actions);
+    else if (this.menu !== null) this.menu = null;
     else if (this.composing) {
       handles.comment.blur();
       handles.focus.focus();
@@ -471,6 +518,7 @@ export default class Forge extends View {
     const typing = this.typing || this.composing;
     if (this.openLog !== null) return !typing && this.logKey(key, cx, this.openLog, fetched);
     if (typing) return this.listKey(key, cx, handles, view, selected);
+    if (this.menu !== null && this.menuKey(key, this.menu, cx)) return true;
     if (
       this.keyFocus === "detail" &&
       selected !== null &&
@@ -605,9 +653,17 @@ export default class Forge extends View {
     if (this.keyFocus === "detail" && findJob(fetched, this.cursor) === null)
       this.cursor = jobOrder(fetched)[0]?.id ?? null;
     const target = selected === null ? null : actionTarget(input.accounts, selected);
-    if (target?.key !== this.target?.key) this.deleteBranch = false;
+    if (target?.key !== this.target?.key) {
+      this.deleteBranch = false;
+      this.menu = null;
+    }
     this.target = target;
-    this.offered = offers(target, readState());
+    this.offered = offers(target, {
+      state: readState(),
+      detail: this.fetchedDetail(),
+      agent: config.agent !== null,
+    });
+    if (this.menu !== null && (this.offered.handoff?.prompts.length ?? 0) === 0) this.menu = null;
     const shown = selected === null ? null : detailView(input.accounts, selected, now);
     const cursorJob =
       this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
@@ -623,9 +679,13 @@ export default class Forge extends View {
         actions: actionBar(
           target,
           this.offered,
-          this.deleteBranch,
-          this.armed(),
-          this.actionHandlers(shown?.url ?? null),
+          { deleteBranch: this.deleteBranch, armed: this.armed(), menu: this.menu },
+          this.actionHandlers(
+            shown?.url ?? null,
+            selected === null || selected.kind === "inbox"
+              ? null
+              : (selected.spaces[0]?.id ?? null),
+          ),
           t,
         ),
         status: this.status(t, now),
@@ -667,7 +727,7 @@ export default class Forge extends View {
     return target === null ? null : armedFor(this.actions, target.key, Date.now());
   }
 
-  private actionHandlers(url: string | null): ActionHandlers {
+  private actionHandlers(url: string | null, space: string | null): ActionHandlers {
     return {
       press: (action, cx) => {
         if (this.target !== null) this.pressAction(this.target, action, cx);
@@ -679,6 +739,12 @@ export default class Forge extends View {
         this.deleteBranch = !this.deleteBranch;
         cx.notify();
       },
+      handoff: (prompt, cx) => this.handoff(prompt, cx),
+      toggleMenu: (cx) => {
+        this.menu = this.menu === null ? 0 : null;
+        cx.notify();
+      },
+      openSpace: space === null ? null : () => selectSpace(space),
     };
   }
 
@@ -689,7 +755,7 @@ export default class Forge extends View {
 
   private jobButtons(job: Job, t: Theme): Element | null {
     const { retry, cancel } = jobActions(job);
-    return jobButtons([retry, cancel], this.armed(), this.actionHandlers(null), t);
+    return jobButtons([retry, cancel], this.armed(), this.actionHandlers(null, null), t);
   }
 
   /** The log, or the list beside the detail pane, or a narrow copy's one screen. */

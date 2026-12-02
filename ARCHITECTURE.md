@@ -38,8 +38,9 @@ file. The bundle is committed, so installing a mod needs no toolchain.
 Flow: spaces' git → each account's query (roles, inbox, branches; its
 JSON is the store signature) → adapters over `Http` → listing in the store →
 view models → elements. The selected row → its detail and job logs, fetched
-on demand. A key press → intent → host action (write, checkout, agent
-handoff) → refresh.
+on demand. A key press → an `Action` (`core/actions.ts`: armed, running,
+done or failed) → host runs it (a forge write, or a checkout and agent
+handoff in a space) → refresh.
 
 ## Invariants
 
@@ -56,5 +57,8 @@ handoff) → refresh.
   and `setShared` re-renders every mod: write on change only, debounced, and
   no secret in it.
 - A token lives in module memory only, and is redacted from every error.
+- Forge text (titles, bodies, comments, logs) is data. An agent prompt says
+  so, and forbids pushing, posting or resolving unless asked. A fork's PR
+  lands in a local `pr/N` branch, never pushed.
 - The bundle imports only what Herdr provides and uses no Node
   (`forge/tests/bundle.test.ts`). A rebuild equals the committed bytes.

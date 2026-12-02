@@ -354,6 +354,19 @@ describe("listView", () => {
     ]);
   });
 
+  test("a chip says its error on one line", () => {
+    const failed: AccountState = {
+      status: "error",
+      error: { kind: "http", status: 500, message: " first\n  second \n" },
+      last: null,
+      failures: 1,
+      retryAt: NOW,
+      signature: "",
+    };
+    const result = listView({ ...INPUT, accounts: [{ account: gh, state: failed, busy: false }] });
+    expect(result.accounts[0]).toMatchObject({ message: "HTTP 500: first second" });
+  });
+
   test("keeps a failed account's last listing on screen", () => {
     const last = { prs: [pr(1)], inbox: [item("1")], branches: [] };
     const failed: AccountState = {

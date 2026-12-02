@@ -5,10 +5,11 @@ import { configState } from "../core/config";
 import type { Config, ConfigState } from "../core/config";
 import { adapterFor } from "../core/forges/adapter";
 import { NO_GIT, createGitReader, spaceRepos } from "../core/git";
-import type { SpaceGit } from "../core/git";
+import type { SpaceFolder, SpaceGit } from "../core/git";
 import { authedHttp } from "../core/http";
 import { accountQueries, fetchListing } from "../core/listing";
-import type { Account, ForgeError, Listing } from "../core/model";
+import { repoKey } from "../core/model";
+import type { Account, ForgeError, Listing, RepoRef } from "../core/model";
 import type { Http } from "../core/ports";
 import { createStore } from "../core/store";
 import type { Copy, Store } from "../core/store";
@@ -38,6 +39,8 @@ export interface Forge {
   reloadConfig(): Promise<void>;
   /** Herdr's spaces, with their git once read. */
   spaces(): SpaceInput[];
+  /** The folders of the spaces with a remote on `repo`. */
+  clonesOf(repo: RepoRef): SpaceFolder[];
   /** Requests signed in as `account`, sharing the token cache. */
   http(account: Account): Http;
   /** Starts what is due: spaces' git, then each account's listing. */
@@ -83,6 +86,15 @@ function createForge(): Forge {
       configVersion += 1;
     },
     spaces,
+    clonesOf(repo) {
+      const want = repoKey(repo);
+      return herdrSpaces().flatMap(({ folder, machine }) => {
+        const state = gits.state(spaceKey(folder, machine));
+        if (folder === "" || state.status !== "ok") return [];
+        const { remotes } = spaceRepos(state.value, accountsOf());
+        return remotes.some((remote) => repoKey(remote) === want) ? [{ folder, machine }] : [];
+      });
+    },
     http: (account) => authedHttp(herdrFetch, tokens, account),
     poll(copy, current, { now, visible, force }) {
       const folders = new Map(

@@ -386,9 +386,16 @@ function errorMessage(text: string): string {
       return details.length === 0 ? message : `${message}: ${details.join("; ")}`;
     }
   } catch {
-    // Not JSON: fall through to the raw text.
+    // Not JSON: fall through to the text.
   }
-  return text.slice(0, 200);
+  // A proxy's HTML page, such as nginx's 502: its title, else its text on one line.
+  const title = /<title>([^<]*)<\/title>/i.exec(text)?.[1]?.trim() ?? "";
+  if (title !== "") return title;
+  return text
+    .replaceAll(/<[^>]*>/g, " ")
+    .replaceAll(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
 }
 
 /** The body of a 2xx answer, or why there is none. */
@@ -1022,4 +1029,5 @@ export const github: Adapter = {
   async cancel(account, http, job) {
     return send(http, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
   },
+  pullRef: (number) => `refs/pull/${number}/head`,
 };

@@ -264,7 +264,8 @@ function chip({ account, state, busy }: AccountInput, now: number): AccountChip 
       return {
         id: account.id,
         status: "error",
-        message: describeError(state.error),
+        // A chip has one line; a token command's stderr may have many.
+        message: describeError(state.error).replaceAll(/\s+/g, " ").trim(),
         retryInMin: Math.max(Math.ceil((state.retryAt - now) / 60_000), 0),
       };
     default:

@@ -92,6 +92,8 @@ export interface Adapter {
   ): Promise<Result<void, ForgeError>>;
   /** Cancels the job's whole run. */
   cancel(account: Account, http: Http, job: ControlledJob): Promise<Result<void, ForgeError>>;
+  /** The ref a clone of the PR's repo fetches its head from, for a PR from a fork. */
+  pullRef(number: number): string;
 }
 
 /** `null` until M2. parseConfig refuses those forges, so nothing asks for them. */

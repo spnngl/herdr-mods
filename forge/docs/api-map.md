@@ -73,3 +73,6 @@ Measured on github.com, 2026-12-02, with about 30 open PRs.
   exist` means it is gone already.
 - Re-running the failed jobs of a cancelled run works: it reruns the
   cancelled jobs too.
+- A fork's PR head is fetchable from the base repo as `refs/pull/N/head`,
+  read-only. A proxy failure (`502 Bad Gateway` after the 10 s cut) answers
+  nginx HTML: forge shows its `<title>`.
