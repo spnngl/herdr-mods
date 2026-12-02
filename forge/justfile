@@ -20,7 +20,7 @@ build: (_bundle "mods/forge")
 check:
     bunx tsc --noEmit -p tsconfig.json
     bunx tsc --noEmit -p tsconfig.test.json
-    bun test
+    bun test --coverage
     just build
     git diff --exit-code mods/forge/main.js
     [ -n "${CI:-}" ] || {{ herdr }} check mods/forge

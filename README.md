@@ -16,7 +16,7 @@ mod needs neither.
 
 ```sh
 bun install
-just check        # format, lint, types, tests, bundle up to date
+just check        # format, lint, unused code, types, tests, bundle
 just forge dev    # a second Herdr window on a scratch home, with the mod
 just forge watch  # rebuild into that window on save; it reloads the mod
 just types        # refresh types/ after a Herdr update

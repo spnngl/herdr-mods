@@ -9,10 +9,11 @@ types:
     cp "{{ herdr_home }}/herdr.d.ts" "{{ herdr_home }}/gpui-kit.d.ts" types/
     herdr-app --version > types/VERSION
 
-# Format, lint, then every mod's own check. CI runs this with CI set.
+# Format, lint, unused code, then every mod's own check. CI runs this with CI set.
 check:
     bunx oxfmt --check
     bunx oxlint --type-aware --deny-warnings
+    bunx knip
     just forge check
 
 # Apply the formatter and the lint fixes.

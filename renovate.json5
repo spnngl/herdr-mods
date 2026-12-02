@@ -1,0 +1,17 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  // The shared preset at HEAD of main.
+  extends: ["github>spnngl/.github:renovate.default.json5"],
+  packageRules: [
+    {
+      description: "Automerge every non-major update once the required checks pass.",
+      matchUpdateTypes: ["minor", "patch", "digest", "pin", "pinDigest"],
+      automerge: true,
+    },
+    {
+      description: "oxlint-tsgolint embeds a TypeScript compiler: move it with typescript.",
+      matchPackageNames: ["typescript", "oxlint-tsgolint"],
+      groupName: "typescript",
+    },
+  ],
+}

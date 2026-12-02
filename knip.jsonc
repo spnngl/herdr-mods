@@ -1,0 +1,13 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["forge/src/main.ts", "forge/tests/**/*.test.ts"],
+  "project": ["forge/src/**/*.ts", "forge/tests/**/*.ts"],
+  "ignoreDependencies": [
+    // Herdr provides it at runtime; the bundle keeps it external.
+    "gpui-kit",
+    // Run from the justfiles, which knip does not read.
+    "oxfmt",
+    "oxlint",
+    "oxlint-tsgolint",
+  ],
+}
