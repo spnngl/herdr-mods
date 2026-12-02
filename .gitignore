@@ -3,6 +3,9 @@ node_modules/
 *.tsbuildinfo
 .cache/
 
+# `just mutate`: Stryker's sandboxes and report
+.stryker/
+
 # `just dev`: scratch herdr-app home and its test config (holds token commands)
 .dev/
 forge/forge.dev.json

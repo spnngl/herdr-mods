@@ -19,6 +19,7 @@ bun install
 just check        # format, lint, unused code, types, tests, bundle
 just forge dev    # a second Herdr window on a scratch home, with the mod
 just forge watch  # rebuild into that window on save; it reloads the mod
+just mutate       # mutation testing of src/core (nightly in CI)
 just types        # refresh types/ after a Herdr update
 ```
 

@@ -7,7 +7,10 @@
   "ignoreDependencies": [
     // Herdr provides it at runtime; the bundle keeps it external.
     "gpui-kit",
+    // knip reads stryker.config.json but takes its built-in runner for a package.
+    "@stryker-mutator/command-runner",
     // Run from the justfiles, which knip does not read.
+    "@stryker-mutator/core",
     "oxfmt",
     "oxlint",
     "oxlint-tsgolint",

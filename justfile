@@ -16,6 +16,11 @@ check:
     bunx knip
     just forge check
 
+# Mutation testing of every mod's src/core (Stryker): slow, so nightly in CI,
+# not in `check`. The report lands in .stryker/report.html.
+mutate:
+    bunx stryker run
+
 # Apply the formatter and the lint fixes.
 fix:
     bunx oxfmt
