@@ -1,0 +1,131 @@
+import { describe, expect, test } from "bun:test";
+import { createTokens } from "../src/core/auth";
+import type { Exec, ExecOutput } from "../src/core/ports";
+import { err, ok } from "../src/core/result";
+import type { Result } from "../src/core/result";
+import { account } from "./accounts";
+
+const gh = account("gh", { tokenCommand: ["pass", "show", "gh"] });
+
+/** An `Exec` that answers from `replies` in order and records its calls. */
+function fakeExec(...replies: Result<ExecOutput, string>[]) {
+  const calls: { command: string; args: readonly string[]; on: string | null; timeout: number }[] =
+    [];
+  const exec: Exec = async (command, args, { on, timeout }) => {
+    calls.push({ command, args, on, timeout });
+    const reply = replies.shift();
+    if (reply === undefined) throw new Error("no reply left");
+    return reply;
+  };
+  return { exec, calls };
+}
+
+const printed = (stdout: string, code = 0, stderr = ""): Result<ExecOutput, string> =>
+  ok({ code, stdout, stderr });
+
+describe("token", () => {
+  test("runs token_command locally with a 10 s timeout, and trims", async () => {
+    const { exec, calls } = fakeExec(printed("  secret-1\n"));
+    expect(await createTokens(exec).token(gh)).toEqual(ok("secret-1"));
+    expect(calls).toEqual([{ command: "pass", args: ["show", "gh"], on: null, timeout: 10_000 }]);
+  });
+
+  test("runs the command once for concurrent and later calls", async () => {
+    const { exec, calls } = fakeExec(printed("secret-1"));
+    const tokens = createTokens(exec);
+    const all = await Promise.all([tokens.token(gh), tokens.token(gh)]);
+    expect([...all, await tokens.token(gh)]).toEqual([
+      ok("secret-1"),
+      ok("secret-1"),
+      ok("secret-1"),
+    ]);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("reruns the command after invalidate", async () => {
+    const { exec } = fakeExec(printed("secret-1"), printed("secret-2"));
+    const tokens = createTokens(exec);
+    await tokens.token(gh);
+    tokens.invalidate(gh.id);
+    expect(await tokens.token(gh)).toEqual(ok("secret-2"));
+  });
+
+  test("keeps one token per account", async () => {
+    const { exec } = fakeExec(printed("secret-1"), printed("secret-2"));
+    const tokens = createTokens(exec);
+    expect(await tokens.token(gh)).toEqual(ok("secret-1"));
+    expect(await tokens.token(account("other"))).toEqual(ok("secret-2"));
+    expect(await tokens.token(gh)).toEqual(ok("secret-1"));
+  });
+
+  test.each([
+    [
+      "a non-zero exit",
+      printed("", 1, "gh: not logged in\n"),
+      { exit: 1, stderr: "gh: not logged in" },
+    ],
+    ["empty output", printed(" \n", 0, ""), { exit: 0, stderr: "" }],
+    [
+      "a timeout",
+      err("pass took longer than 10 s and was stopped"),
+      { exit: null, stderr: "pass took longer than 10 s and was stopped" },
+    ],
+    [
+      "a missing program",
+      err("cannot run pass: No such file"),
+      { exit: null, stderr: "cannot run pass: No such file" },
+    ],
+  ])("fails with auth_command on %s, and retries next time", async (_name, reply, expected) => {
+    const { exec, calls } = fakeExec(reply, printed("secret-1"));
+    const tokens = createTokens(exec);
+    expect(await tokens.token(gh)).toEqual(err({ kind: "auth_command", ...expected }));
+    expect(await tokens.token(gh)).toEqual(ok("secret-1"));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("keeps what a failing command printed out of stderr", async () => {
+    const { exec } = fakeExec(printed("leaked", 2, "bad leaked token"));
+    expect(await createTokens(exec).token(gh)).toEqual(
+      err({ kind: "auth_command", exit: 2, stderr: "bad *** token" }),
+    );
+  });
+
+  test("does not let a stale failure drop a newer call", async () => {
+    // Each call waits until the test answers it.
+    const answers: ((reply: Result<ExecOutput, string>) => void)[] = [];
+    const tokens = createTokens(() => new Promise((resolve) => answers.push(resolve)));
+    const stale = tokens.token(gh);
+    tokens.invalidate(gh.id);
+    const fresh = tokens.token(gh);
+    answers[1]?.(printed("secret-2"));
+    expect(await fresh).toEqual(ok("secret-2"));
+    answers[0]?.(printed("", 1));
+    await stale;
+    expect(await tokens.token(gh)).toEqual(ok("secret-2"));
+    expect(answers).toHaveLength(2);
+  });
+});
+
+describe("redact", () => {
+  test("replaces every token seen, even after invalidate", async () => {
+    const { exec } = fakeExec(printed("secret-1"), printed("secret-2"));
+    const tokens = createTokens(exec);
+    await tokens.token(gh);
+    tokens.invalidate(gh.id);
+    await tokens.token(gh);
+    expect(tokens.redact("a secret-1 b secret-2 c secret-1")).toBe("a *** b *** c ***");
+  });
+
+  test("leaves text alone before any token", () => {
+    expect(createTokens(fakeExec().exec).redact("secret-1")).toBe("secret-1");
+  });
+
+  test("redacts a later command's stderr", async () => {
+    const { exec } = fakeExec(printed("secret-1"), printed("", 1, "rejected secret-1"));
+    const tokens = createTokens(exec);
+    await tokens.token(gh);
+    expect(await tokens.token(account("other"))).toEqual(
+      err({ kind: "auth_command", exit: 1, stderr: "rejected ***" }),
+    );
+  });
+});

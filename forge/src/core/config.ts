@@ -1,0 +1,165 @@
+import { z } from "zod";
+import { AccountIdSchema, FORGE_KINDS } from "./model";
+import type { Account, ForgeKind, RepoRef } from "./model";
+import { err, ok } from "./result";
+import type { Result } from "./result";
+
+export const SECTIONS = [
+  "this_space",
+  "review_requested",
+  "mine",
+  "assigned",
+  "mentioned",
+  "pipelines",
+  "inbox",
+] as const;
+export type Section = (typeof SECTIONS)[number];
+
+export const NOTIFY_EVENTS = [
+  "review_requested",
+  "ci_failed",
+  "approved",
+  "changes_requested",
+  "merged",
+  "mentioned",
+] as const;
+export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
+
+export type Badge = "actionable" | "unread" | "off";
+
+/** A branch whose pipelines the mod shows, from `host/path@branch`. */
+export interface Watch {
+  readonly repo: RepoRef;
+  readonly branch: string;
+}
+
+/** `~/.config/herdr-app/forge.json`, parsed. */
+export interface Config {
+  readonly pollSeconds: number;
+  readonly pollHiddenSeconds: number;
+  readonly accounts: readonly Account[];
+  readonly sections: readonly Section[];
+  readonly watch: readonly Watch[];
+  /** Where your clones are: a path with `{host}` and `{path}`. */
+  readonly clones: string;
+  /** The agent a handoff starts; `null` turns handoffs off. */
+  readonly agent: { readonly argv: readonly [string, ...string[]] } | null;
+  readonly notify: readonly NotifyEvent[];
+  readonly badge: Badge;
+}
+
+const HostSchema = z
+  .string()
+  .regex(/^[a-z0-9.-]+(?::[0-9]+)?$/i, "a host name, with no scheme or path")
+  .transform((host) => host.toLowerCase());
+
+const ArgvSchema = z.tuple([z.string().min(1)], z.string());
+
+/** The API base URL of a forge on a host, when the account names none. */
+export function defaultApi(forge: ForgeKind, host: string): string {
+  switch (forge) {
+    case "github":
+      return host === "github.com" ? "https://api.github.com" : `https://${host}/api/v3`;
+    case "gitlab":
+      return `https://${host}/api/v4`;
+    case "forgejo":
+      return `https://${host}/api/v1`;
+    default:
+      forge satisfies never;
+      throw new Error("unknown forge");
+  }
+}
+
+const AccountSchema = z
+  .strictObject({
+    id: AccountIdSchema,
+    forge: z
+      .enum(FORGE_KINDS)
+      .refine((forge) => forge === "github", "gitlab and forgejo are coming in M2"),
+    host: HostSchema,
+    api: z
+      .url({ protocol: /^https?$/ })
+      .transform((api) => api.replace(/\/+$/, ""))
+      .optional(),
+    token_command: ArgvSchema,
+    ssh_aliases: z.array(HostSchema).default([]),
+    repos: z.array(z.string().min(1)).default([]),
+  })
+  .transform((a): Account => ({
+    id: a.id,
+    forge: a.forge,
+    host: a.host,
+    api: a.api ?? defaultApi(a.forge, a.host),
+    tokenCommand: a.token_command,
+    sshAliases: a.ssh_aliases,
+    repos: a.repos.map((glob) => glob.toLowerCase()),
+  }));
+
+const WatchSchema = z
+  .string()
+  .regex(/^[a-z0-9.-]+(?::[0-9]+)?\/[^@\s/]+(?:\/[^@\s/]+)+@\S+$/i, "use host/owner/repo@branch")
+  .transform((entry): Watch => {
+    const at = entry.lastIndexOf("@");
+    const slash = entry.indexOf("/");
+    const repo = entry.slice(0, at).toLowerCase();
+    return {
+      repo: { host: repo.slice(0, slash), path: repo.slice(slash + 1) },
+      branch: entry.slice(at + 1),
+    };
+  });
+
+const ConfigSchema = z
+  .strictObject({
+    poll_seconds: z.int().min(10).default(60),
+    poll_hidden_seconds: z.int().min(60).default(300),
+    accounts: z.array(AccountSchema).superRefine((accounts, ctx) => {
+      const seen = new Set<string>();
+      for (const [index, account] of accounts.entries()) {
+        if (seen.has(account.id)) {
+          ctx.addIssue({
+            code: "custom",
+            message: `duplicate id "${account.id}"`,
+            path: [index, "id"],
+          });
+        }
+        seen.add(account.id);
+      }
+    }),
+    sections: z.array(z.enum(SECTIONS)).default([...SECTIONS]),
+    watch: z.array(WatchSchema).default([]),
+    clones: z
+      .string()
+      .refine((clones) => clones.includes("{path}"), "must contain {path}")
+      .default("~/src/{host}/{path}"),
+    agent: z.strictObject({ argv: ArgvSchema }).optional(),
+    notify: z.array(z.enum(NOTIFY_EVENTS)).default([...NOTIFY_EVENTS]),
+    badge: z.enum(["actionable", "unread", "off"]).default("actionable"),
+  })
+  .transform((c): Config => ({
+    pollSeconds: c.poll_seconds,
+    pollHiddenSeconds: c.poll_hidden_seconds,
+    accounts: c.accounts,
+    sections: c.sections,
+    watch: c.watch,
+    clones: c.clones,
+    agent: c.agent ?? null,
+    notify: c.notify,
+    badge: c.badge,
+  }));
+
+/**
+ * Parses the text of `forge.json`. The error is readable text that names
+ * each bad key, shown in place of the mod.
+ */
+export function parseConfig(text: string): Result<Config, string> {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    return err(
+      `forge.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const parsed = ConfigSchema.safeParse(json);
+  return parsed.success ? ok(parsed.data) : err(z.prettifyError(parsed.error));
+}
