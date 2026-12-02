@@ -1,0 +1,55 @@
+# Architecture
+
+Herdr loads a mod from `mods/<name>/main.js` and runs it in QuickJS: a
+default-exported gpui-kit `View`, with `gpui-kit`, `gpui-base` and `herdr` as
+the only imports. We write TypeScript and bundle it with bun into that one
+file. The bundle is committed, so installing a mod needs no toolchain.
+
+## Repo map
+
+- Root: the toolchain every mod shares. bun, `tsconfig.base.json`, lint,
+  format and knip configs, CI, `types/` (Herdr's API declarations) and
+  `docs/platform.md`.
+- `<mod>/`: one share folder per mod, laid out as herdr-app's `AGENTS.md`
+  asks ("Layouts and mods other people made"):
+  - `mods/<mod>/`: what gets copied into `~/.config/herdr-app/mods/`.
+    `mod.json` and the generated `main.js`.
+  - `README.md`, `RECIPE.md`, `preview.png`: read by whoever installs the
+    mod, never copied.
+  - `src/`, `tests/`, `docs/`, `justfile`, tsconfigs: development only.
+
+## forge layers
+
+`forge/src/`, filled in step by step; the rules hold from the first file.
+
+- `core/`: pure. Domain types, Zod parsers, forge adapters, view models
+  (what each row and detail pane shows, sorted and filtered). Reaches the
+  outside only through injected ports (`Http`, `Exec`, `Clock`). Imports no
+  `herdr`, `gpui-*`, `host/` or `ui/` (oxlint enforces it), and touches no
+  runtime global. All bun tests target it.
+- `host/`: binds the ports to Herdr's `fetch` and `exec`. Holds the token
+  cache and the store: poller, snapshot, persisted state.
+- `ui/`: turns view models into elements and keys into intents. Holds no
+  logic worth a test.
+- `main.ts`: the `View` Herdr loads. Parses props, wires host to ui.
+
+Flow: poller → adapters over `Http` → snapshot in the store → view models →
+elements. A key press → intent → host action (write, checkout, agent
+handoff) → refresh.
+
+## Invariants
+
+- Outside data is `unknown` until a Zod schema parses it: props, the config
+  file, shared state, forge responses. Raw forge JSON stays inside
+  `core/forges/`.
+- Expected failures are `Result` values. A throw is a bug.
+- A view holds one `state` field typed as a union, switched exhaustively
+  with `satisfies never`.
+- One store and one poller per module, shared by every copy of the mod
+  (window, tab, panel).
+- Persisted state lives in `shared("forge.state")`. Every mod can read it,
+  and `setShared` re-renders every mod: write on change only, debounced, and
+  no secret in it.
+- A token lives in module memory only, and is redacted from every error.
+- The bundle imports only what Herdr provides and uses no Node
+  (`forge/tests/bundle.test.ts`). A rebuild equals the committed bytes.
