@@ -421,8 +421,21 @@ describe("list, errors", () => {
     ],
     [
       "502 HTML",
-      { status: 502, text: "<html>Bad Gateway</html>" },
-      { kind: "http", status: 502, message: "<html>Bad Gateway</html>" },
+      { status: 502, text: "<html>\n  <body>Bad\n Gateway</body></html>" },
+      { kind: "http", status: 502, message: "Bad Gateway" },
+    ],
+    [
+      "502 nginx",
+      {
+        status: 502,
+        text: "<html>\n<head><title> 502 Bad Gateway </title></head>\n<body><h1>502</h1></body></html>",
+      },
+      { kind: "http", status: 502, message: "502 Bad Gateway" },
+    ],
+    [
+      "502 empty title",
+      { status: 502, text: "<TITLE></TITLE>down" },
+      { kind: "http", status: 502, message: "down" },
     ],
     [
       "500 JSON without message",

@@ -1,11 +1,12 @@
 import { setShared, shared } from "herdr";
-import type { Action } from "../core/actions";
+import type { Action, ActionError } from "../core/actions";
 import { adapterFor } from "../core/forges/adapter";
-import type { Account, MergeMethod, RepoRef, WriteError } from "../core/model";
+import type { Account, MergeMethod, RepoRef } from "../core/model";
 import type { Result } from "../core/result";
 import { STATE_KEY, parseState, withMergeMethod } from "../core/state";
 import type { State } from "../core/state";
 import { sharedForge } from "./forge";
+import { runHandoff } from "./handoff";
 
 export const readState = (): State => parseState(shared(STATE_KEY));
 
@@ -16,11 +17,11 @@ function rememberMergeMethod(repo: RepoRef, method: MergeMethod): void {
   if (after !== before) setShared(STATE_KEY, after);
 }
 
-/** Sends `action` as `account`. A merge that went through is remembered by its method. */
+/** Runs `action` as `account`. A merge that went through is remembered by its method. */
 export async function runAction(
   account: Account,
   action: Action,
-): Promise<Result<void, WriteError>> {
+): Promise<Result<void, ActionError>> {
   const adapter = adapterFor(account.forge);
   const http = sharedForge().http(account);
   switch (action.kind) {
@@ -40,6 +41,8 @@ export async function runAction(
       return adapter.retry(account, http, action.job, action.scope);
     case "cancel":
       return adapter.cancel(account, http, action.job);
+    case "handoff":
+      return runHandoff(account, action);
     default:
       action satisfies never;
       throw new Error("unknown action");

@@ -1,7 +1,10 @@
+import type { CheckoutError, HandoffSubject } from "./checkout";
 import { branchKey, controlled, repoKey } from "./model";
 import type {
   Account,
+  BranchCi,
   ControlledJob,
+  Detail,
   Job,
   Listing,
   MergeMethod,
@@ -9,6 +12,8 @@ import type {
   RetryScope,
   WriteError,
 } from "./model";
+import { PROMPT_LABEL, promptKinds } from "./prompts";
+import type { PromptKind } from "./prompts";
 import type { Result } from "./result";
 import type { State } from "./state";
 import { describeError } from "./view";
@@ -27,7 +32,22 @@ export type Action =
   /** Notification threads, by the forge's id. */
   | { readonly kind: "read"; readonly threads: readonly string[] }
   | { readonly kind: "retry"; readonly job: ControlledJob; readonly scope: RetryScope }
-  | { readonly kind: "cancel"; readonly job: ControlledJob };
+  | { readonly kind: "cancel"; readonly job: ControlledJob }
+  /**
+   * Checks the subject out in a worktree, and starts the agent on `prompt`
+   * there. `detail` is what the prompt quotes; `clone` is set once asked to
+   * make a clone where none was found.
+   */
+  | {
+      readonly kind: "handoff";
+      readonly subject: HandoffSubject;
+      readonly prompt: PromptKind | null;
+      readonly detail: Detail | null;
+      readonly clone: { readonly url: string; readonly dir: string } | null;
+    };
+
+/** Why an action failed: the forge refused, or the local checkout did. */
+export type ActionError = WriteError | CheckoutError;
 
 /** How long an armed action waits for the second press. */
 export const CONFIRM_MS = 4000;
@@ -55,6 +75,9 @@ export type ActionState =
 
 export const IDLE: ActionState = { kind: "idle" };
 
+/** The `actionId` of a handoff: a checkout, or an agent on a prompt. */
+export const handoffId = (prompt: PromptKind | null): string => `handoff:${prompt ?? "checkout"}`;
+
 /** Equal for the same press: arming one action and pressing another arms that one. */
 export function actionId(action: Action): string {
   switch (action.kind) {
@@ -64,6 +87,8 @@ export function actionId(action: Action): string {
       return `retry:${action.scope}:${action.job.id}`;
     case "cancel":
       return `cancel:${action.job.id}`;
+    case "handoff":
+      return handoffId(action.prompt);
     case "approve":
     case "comment":
     case "read":
@@ -74,15 +99,19 @@ export function actionId(action: Action): string {
   }
 }
 
-/** Writes that are hard to take back ask for a second press. */
-const confirms = (action: Action): boolean => action.kind !== "comment" && action.kind !== "read";
+/** Writes that are hard to take back ask for a second press, and so does a clone. */
+function confirms(action: Action): boolean {
+  if (action.kind === "handoff") return action.clone !== null;
+  return action.kind !== "comment" && action.kind !== "read";
+}
 
 const armed = (state: ActionState, target: string, now: number): Action | null =>
   state.kind === "armed" && state.target === target && now < state.until ? state.action : null;
 
 /**
- * A press of `action`: arms it, or runs it when it was armed or asks for no
- * confirmation. A running write takes no other press.
+ * A press of `action`: runs the armed one when it is the same press, else
+ * runs it when it asks for no confirmation, else arms it. A running write
+ * takes no other press.
  */
 export function press(
   state: ActionState,
@@ -92,28 +121,57 @@ export function press(
 ): ActionState {
   if (state.kind === "running") return state;
   const before = armed(state, target, now);
-  if (!confirms(action) || (before !== null && actionId(before) === actionId(action)))
-    return { kind: "running", target, action };
+  // The armed action may carry more than the press, such as a clone to make.
+  if (before !== null && actionId(before) === actionId(action))
+    return { kind: "running", target, action: before };
+  if (!confirms(action)) return { kind: "running", target, action };
   return { kind: "armed", target, action, until: now + CONFIRM_MS };
 }
 
 /** Esc: forgets an armed action. */
 export const disarm = (state: ActionState): ActionState => (state.kind === "armed" ? IDLE : state);
 
-export function describeWriteError(error: WriteError): string {
-  if (error.kind === "changed") return "PR changed, refresh";
-  if (error.kind === "branch_kept")
-    return `Merged, but the branch stays: ${describeError(error.error)}`;
-  return describeError(error);
+export function describeActionError(error: ActionError): string {
+  switch (error.kind) {
+    case "changed":
+      return "PR changed, refresh";
+    case "branch_kept":
+      return `Merged, but the branch stays: ${describeError(error.error)}`;
+    case "no_clone":
+      return `No clone found in a space or at ${error.dir}`;
+    case "local":
+      return error.message;
+    case "auth":
+    case "auth_command":
+    case "rate_limited":
+    case "network":
+    case "http":
+    case "schema":
+      return describeError(error);
+    default:
+      error satisfies never;
+      throw new Error("unknown action error");
+  }
 }
 
-/** The answer to the running write. */
-export function settle(state: ActionState, result: Result<void, WriteError>): ActionState {
+/**
+ * The answer to the running action. A handoff that found no clone arms
+ * itself again, now asking to make one.
+ */
+export function settle(
+  state: ActionState,
+  result: Result<void, ActionError>,
+  now: number,
+): ActionState {
   if (state.kind !== "running") return state;
   const { target, action } = state;
-  return result.ok
-    ? { kind: "done", target, action }
-    : { kind: "failed", target, action, message: describeWriteError(result.error) };
+  if (result.ok) return { kind: "done", target, action };
+  const { error } = result;
+  if (error.kind === "no_clone" && action.kind === "handoff" && action.clone === null) {
+    const clone = { url: error.url, dir: error.dir };
+    return { kind: "armed", target, action: { ...action, clone }, until: now + CONFIRM_MS };
+  }
+  return { kind: "failed", target, action, message: describeActionError(error) };
 }
 
 /** The action armed for `target`, if any, for its button to ask. */
@@ -148,6 +206,10 @@ export function actionLabel(action: Action, asking: boolean): string {
       return "Comment";
     case "read":
       return "Mark read";
+    case "handoff":
+      if (asking && action.clone !== null)
+        return `No clone found. Clone ${action.clone.url} into ${action.clone.dir}?`;
+      return action.prompt === null ? "Check out" : PROMPT_LABEL[action.prompt];
     default:
       action satisfies never;
       throw new Error("unknown action");
@@ -161,6 +223,7 @@ const RUNNING: Readonly<Record<Action["kind"], string>> = {
   read: "Marking read…",
   retry: "Re-running…",
   cancel: "Canceling…",
+  handoff: "Preparing…",
 };
 
 const DONE: Readonly<Record<Action["kind"], string>> = {
@@ -170,7 +233,11 @@ const DONE: Readonly<Record<Action["kind"], string>> = {
   read: "Marked read ✓",
   retry: "Re-run started ✓",
   cancel: "Cancel sent ✓",
+  handoff: "Agent started ✓",
 };
+
+const doneText = (action: Action): string =>
+  action.kind === "handoff" && action.prompt === null ? "Checked out ✓" : DONE[action.kind];
 
 export interface ActionStatus {
   readonly tone: "prompt" | "busy" | "done" | "error";
@@ -188,7 +255,7 @@ export function actionStatus(state: ActionState, target: string, now: number): A
     case "running":
       return { tone: "busy", text: RUNNING[state.action.kind] };
     case "done":
-      return { tone: "done", text: DONE[state.action.kind] };
+      return { tone: "done", text: doneText(state.action) };
     case "failed":
       return { tone: "error", text: state.message };
     default:
@@ -204,6 +271,8 @@ export interface ActionTarget {
   readonly account: Account;
   /** `null` for a branch or an inbox item. */
   readonly pr: PullRequest | null;
+  /** A pipeline with no PR. */
+  readonly branch: BranchCi | null;
   /** The unread notification threads about it. */
   readonly unread: readonly string[];
 }
@@ -220,7 +289,7 @@ export function actionTarget(accounts: readonly AccountInput[], row: Row): Actio
     switch (row.kind) {
       case "inbox":
         if (account.id === row.account)
-          return { key: row.id, account, pr: null, unread: [row.thread] };
+          return { key: row.id, account, pr: null, branch: null, unread: [row.thread] };
         break;
       case "pr": {
         const pr = listing.prs.find((candidate) => candidate.key === row.key);
@@ -228,14 +297,15 @@ export function actionTarget(accounts: readonly AccountInput[], row: Row): Actio
           const unread = listing.inbox
             .filter((item) => item.subject.kind === "pr" && item.subject.key === row.key)
             .map((item) => item.id);
-          return { key: row.key, account, pr, unread };
+          return { key: row.key, account, pr, branch: null, unread };
         }
         break;
       }
-      case "branch":
-        if (listing.branches.some((branch) => branchKey(branch.ref) === row.key))
-          return { key: row.key, account, pr: null, unread: [] };
+      case "branch": {
+        const branch = listing.branches.find((candidate) => branchKey(candidate.ref) === row.key);
+        if (branch !== undefined) return { key: row.key, account, pr: null, branch, unread: [] };
         break;
+      }
       default:
         row satisfies never;
         throw new Error("unknown row");
@@ -252,6 +322,13 @@ export interface MergeOffer {
   readonly canDeleteBranch: boolean;
 }
 
+/** A checkout, and the prompts an agent can start on. */
+export interface HandoffOffer {
+  readonly subject: HandoffSubject;
+  /** Empty when forge.json names no agent. */
+  readonly prompts: readonly PromptKind[];
+}
+
 /** The writes a target offers; jobs offer theirs through `jobActions`. */
 export interface Offers {
   readonly merge: MergeOffer | null;
@@ -259,17 +336,38 @@ export interface Offers {
   readonly approve: boolean;
   readonly comment: boolean;
   readonly read: boolean;
+  readonly handoff: HandoffOffer | null;
 }
 
 /** No row, or one its listing dropped: only "Open". */
-const NO_OFFERS: Offers = { merge: null, approve: false, comment: false, read: false };
+export const NO_OFFERS: Offers = {
+  merge: null,
+  approve: false,
+  comment: false,
+  read: false,
+  handoff: null,
+};
 
-export function offers(target: ActionTarget | null, state: State): Offers {
+/** What else `offers` reads: the shared state, the row's detail, and whether an agent is set. */
+export interface OfferInput {
+  readonly state: State;
+  readonly detail: Detail | null;
+  readonly agent: boolean;
+}
+
+const handoffOffer = (subject: HandoffSubject, { detail, agent }: OfferInput): HandoffOffer => ({
+  subject,
+  prompts: agent ? promptKinds(subject, detail) : [],
+});
+
+export function offers(target: ActionTarget | null, input: OfferInput): Offers {
   if (target === null) return NO_OFFERS;
-  const { pr } = target;
+  const { pr, branch } = target;
   const read = target.unread.length > 0;
+  if (branch !== null)
+    return { ...NO_OFFERS, read, handoff: handoffOffer({ kind: "branch", branch }, input) };
   if (pr === null) return { ...NO_OFFERS, read };
-  const remembered = state.mergeMethods[repoKey(pr.repo)];
+  const remembered = input.state.mergeMethods[repoKey(pr.repo)];
   const [first] = pr.mergeMethods;
   const method =
     remembered !== undefined && pr.mergeMethods.includes(remembered) ? remembered : first;
@@ -285,6 +383,7 @@ export function offers(target: ActionTarget | null, state: State): Offers {
     approve: !pr.roles.includes("author"),
     comment: true,
     read,
+    handoff: handoffOffer({ kind: "pr", pr }, input),
   };
 }
 

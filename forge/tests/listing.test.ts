@@ -208,6 +208,9 @@ describe("fetchListing", () => {
       markRead: notListing,
       retry: notListing,
       cancel: notListing,
+      pullRef: () => {
+        throw new Error("not a listing call");
+      },
       ...fields,
     };
     return { fake, asked };

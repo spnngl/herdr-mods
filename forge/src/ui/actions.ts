@@ -2,14 +2,66 @@ import { div } from "gpui-kit";
 import type { Context, Element } from "gpui-kit";
 import { Textarea, h_flex, v_flex } from "gpui-base";
 import type { TextareaState, Theme } from "gpui-base";
-import { actionId, actionLabel } from "../core/actions";
-import type { Action, ActionStatus, ActionTarget, Offers } from "../core/actions";
+import { actionId, actionLabel, handoffId } from "../core/actions";
+import type { Action, ActionStatus, ActionTarget, HandoffOffer, Offers } from "../core/actions";
+import { PROMPT_LABEL } from "../core/prompts";
+import type { PromptKind } from "../core/prompts";
 import { AMBER, GREEN, button } from "./style";
 
 export interface ActionHandlers {
   readonly press: (action: Action, cx: Context) => void;
   readonly open: (cx: Context) => void;
   readonly toggleDeleteBranch: (cx: Context) => void;
+  /** Checks out (`null`), or starts the agent on a prompt. */
+  readonly handoff: (prompt: PromptKind | null, cx: Context) => void;
+  readonly toggleMenu: (cx: Context) => void;
+  /** `null` when no space has the row's branch. */
+  readonly openSpace: ((cx: Context) => void) | null;
+}
+
+/** A handoff's button; the status line asks the question in full. */
+function handoffButton(
+  prompt: PromptKind | null,
+  label: string,
+  armed: string | null,
+  handlers: ActionHandlers,
+  t: Theme,
+): Element {
+  const id = handoffId(prompt);
+  const asking = id === armed;
+  return button(
+    `forge-action:${id}`,
+    asking ? "Clone?" : label,
+    (cx) => handlers.handoff(prompt, cx),
+    t,
+    asking,
+  );
+}
+
+/** The prompts `g` opens: up, down, a digit or a click picks one. */
+function agentMenu(
+  offer: HandoffOffer,
+  at: number,
+  armed: string | null,
+  handlers: ActionHandlers,
+  t: Theme,
+): Element {
+  return v_flex()
+    .gap(4)
+    .p(6)
+    .rounded(6)
+    .border_1()
+    .border_color(t.ring)
+    .children(
+      offer.prompts.map((prompt, index) =>
+        div()
+          .rounded(6)
+          .when(index === at, (el) => el.bg(t.secondary))
+          .child(
+            handoffButton(prompt, `${index + 1}  ${PROMPT_LABEL[prompt]}`, armed, handlers, t),
+          ),
+      ),
+    );
 }
 
 /** One write's button, with its key while it is the one the key presses. */
@@ -32,17 +84,35 @@ function actionButton(
   );
 }
 
-/** The writes a row offers, beside "Open". `armed` is the `actionId` waiting for its second press. */
+/** What the action bar shows besides the offers. */
+export interface BarState {
+  readonly deleteBranch: boolean;
+  /** The `actionId` waiting for its second press. */
+  readonly armed: string | null;
+  /** The highlighted prompt while the agent menu is open. */
+  readonly menu: number | null;
+}
+
+/** The writes a row offers, beside "Open", and the agent menu when open. */
 export function actionBar(
   target: ActionTarget | null,
   offers: Offers,
-  deleteBranch: boolean,
-  armed: string | null,
+  { deleteBranch, armed, menu }: BarState,
   handlers: ActionHandlers,
   t: Theme,
 ): Element {
   const pr = target?.pr ?? null;
   const buttons: Element[] = [button("forge-open", "Open  o", handlers.open, t)];
+  if (handlers.openSpace !== null)
+    buttons.push(button("forge-open-space", "Open space  s", handlers.openSpace, t));
+  const { handoff } = offers;
+  if (handoff !== null) {
+    buttons.push(handoffButton(null, "Check out  w", armed, handlers, t));
+    if (handoff.prompts.length > 0)
+      buttons.push(
+        button("forge-agent", `Agent ${menu === null ? "▸" : "▾"}  g`, handlers.toggleMenu, t),
+      );
+  }
   if (pr !== null && offers.approve)
     buttons.push(actionButton({ kind: "approve", pr }, "a", armed, handlers, t));
   const { merge } = offers;
@@ -71,7 +141,12 @@ export function actionBar(
     buttons.push(
       actionButton({ kind: "read", threads: target?.unread ?? [] }, "x", armed, handlers, t),
     );
-  return h_flex().flex_wrap().gap(6).children(buttons);
+  const bar = h_flex().flex_wrap().gap(6).children(buttons);
+  if (handoff === null || menu === null || handoff.prompts.length === 0) return bar;
+  return v_flex()
+    .gap(6)
+    .child(bar)
+    .child(agentMenu(handoff, menu, armed, handlers, t));
 }
 
 /** Re-run and cancel for the job under the cursor. */

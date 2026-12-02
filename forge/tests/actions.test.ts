@@ -8,18 +8,19 @@ import {
   actionStatus,
   actionTarget,
   armedFor,
-  describeWriteError,
+  describeActionError,
   disarm,
   jobActions,
   offers,
   press,
   settle,
 } from "../src/core/actions";
-import type { Action, ActionState, ActionTarget } from "../src/core/actions";
+import type { Action, ActionState, ActionTarget, OfferInput } from "../src/core/actions";
 import { MERGE_METHODS } from "../src/core/model";
 import type { CiState, ControlledJob, InboxItem, Job } from "../src/core/model";
 import { err, ok } from "../src/core/result";
 import { EMPTY_STATE } from "../src/core/state";
+import { describeError } from "../src/core/view";
 import type { AccountInput } from "../src/core/view";
 import { account } from "./accounts";
 import { MAIN, NOW, REPO, branchRow, fetched, gh, inboxRow, listing, pr, prRow } from "./rows";
@@ -49,6 +50,18 @@ const COMMENT: Action = { kind: "comment", pr: pr(1), body: "hi" };
 const READ: Action = { kind: "read", threads: ["9"] };
 const RETRY: Extract<Action, { kind: "retry" }> = { kind: "retry", job: JOB, scope: "failed" };
 const CANCEL: Action = { kind: "cancel", job: JOB };
+const CHECKOUT: Extract<Action, { kind: "handoff" }> = {
+  kind: "handoff",
+  subject: { kind: "pr", pr: pr(1) },
+  prompt: null,
+  detail: null,
+  clone: null,
+};
+const REVIEW: Action = { ...CHECKOUT, prompt: "review" };
+const CLONE = { url: "git@github.com:org/repo.git", dir: "/src/org/repo" };
+const CLONING: Action = { ...CHECKOUT, clone: CLONE };
+
+const INPUT: OfferInput = { state: EMPTY_STATE, detail: null, agent: true };
 
 const armed = (action: Action, target = KEY): Armed => ({
   kind: "armed",
@@ -72,6 +85,7 @@ const target = (fields: Parameters<typeof pr>[1] = {}, unread: string[] = []): A
   key: KEY,
   account: gh,
   pr: pr(1, fields),
+  branch: null,
   unread,
 });
 
@@ -138,8 +152,12 @@ describe("disarm and settle", () => {
 
   test("settles the running write", () => {
     const running: ActionState = { kind: "running", target: KEY, action: MERGE };
-    expect(settle(running, ok(undefined))).toEqual({ kind: "done", target: KEY, action: MERGE });
-    expect(settle(running, err({ kind: "changed" }))).toEqual({
+    expect(settle(running, ok(undefined), NOW)).toEqual({
+      kind: "done",
+      target: KEY,
+      action: MERGE,
+    });
+    expect(settle(running, err({ kind: "changed" }), NOW)).toEqual({
       kind: "failed",
       target: KEY,
       action: MERGE,
@@ -148,7 +166,56 @@ describe("disarm and settle", () => {
   });
 
   test("ignores an answer when nothing runs", () => {
-    expect(settle(IDLE, ok(undefined))).toBe(IDLE);
+    expect(settle(IDLE, ok(undefined), NOW)).toBe(IDLE);
+  });
+
+  test("a handoff without clone arms itself again to make one", () => {
+    const running: ActionState = { kind: "running", target: KEY, action: CHECKOUT };
+    const noClone = err({ kind: "no_clone", ...CLONE } as const);
+    const asking = settle(running, noClone, NOW);
+    expect(asking).toEqual(armed(CLONING));
+    // The second press runs the armed action, clone included.
+    expect(press(asking, KEY, CHECKOUT, NOW + 1)).toEqual({
+      kind: "running",
+      target: KEY,
+      action: CLONING,
+    });
+    // A clone that fails anyway is a failure, not a new question.
+    const cloning: ActionState = { kind: "running", target: KEY, action: CLONING };
+    expect(settle(cloning, noClone, NOW)).toMatchObject({ kind: "failed" });
+    const merging: ActionState = { kind: "running", target: KEY, action: MERGE };
+    expect(settle(merging, noClone, NOW)).toMatchObject({ kind: "failed" });
+    const checking: ActionState = { kind: "running", target: KEY, action: CHECKOUT };
+    const local = err({ kind: "local", message: "no" } as const);
+    expect(settle(checking, local, NOW)).toMatchObject({ kind: "failed", message: "no" });
+    expect(settle(cloning, local, NOW)).toMatchObject({ kind: "failed", message: "no" });
+  });
+
+  test("a press that clones asks first", () => {
+    expect(press(IDLE, KEY, CLONING, NOW)).toEqual(armed(CLONING));
+  });
+
+  test.each([
+    { kind: "auth" },
+    { kind: "auth_command", exit: 1, stderr: "no" },
+    { kind: "network", message: "down" },
+    { kind: "http", status: 500, message: "oops" },
+    { kind: "schema", message: "odd" },
+  ] as const)("describes a forge error as the list does: %j", (error) => {
+    expect(describeActionError(error)).toBe(describeError(error));
+  });
+
+  test("a checkout runs at once; another prompt is another press", () => {
+    expect(press(IDLE, KEY, CHECKOUT, NOW)).toEqual({
+      kind: "running",
+      target: KEY,
+      action: CHECKOUT,
+    });
+    expect(press(armed(CLONING), KEY, REVIEW, NOW)).toEqual({
+      kind: "running",
+      target: KEY,
+      action: REVIEW,
+    });
   });
 
   test.each([
@@ -158,8 +225,10 @@ describe("disarm and settle", () => {
       "Merged, but the branch stays: HTTP 403: no",
     ],
     [{ kind: "rate_limited" }, "rate limited"],
+    [{ kind: "no_clone", ...CLONE }, "No clone found in a space or at /src/org/repo"],
+    [{ kind: "local", message: "git fetch failed: no" }, "git fetch failed: no"],
   ] as const)("describes %j", (error, text) => {
-    expect(describeWriteError(error)).toBe(text);
+    expect(describeActionError(error)).toBe(text);
   });
 });
 
@@ -175,6 +244,8 @@ describe("labels and status", () => {
       RETRY,
       { ...RETRY, scope: "job" },
       CANCEL,
+      CHECKOUT,
+      REVIEW,
     ];
     const ids = actions.map((action) => actionId(action));
     expect(new Set(ids).size).toBe(ids.length);
@@ -188,6 +259,8 @@ describe("labels and status", () => {
       "retry:failed:check:3",
       "retry:job:check:3",
       "cancel:check:3",
+      "handoff:checkout",
+      "handoff:review",
     ]);
   });
 
@@ -198,6 +271,8 @@ describe("labels and status", () => {
     [READ, "Marking read…", "Marked read ✓"],
     [RETRY, "Re-running…", "Re-run started ✓"],
     [CANCEL, "Canceling…", "Cancel sent ✓"],
+    [CHECKOUT, "Preparing…", "Checked out ✓"],
+    [REVIEW, "Preparing…", "Agent started ✓"],
   ] as const)("tells how write %# goes", (action, running, done) => {
     expect(actionStatus({ kind: "running", target: KEY, action }, KEY, NOW)?.text).toBe(running);
     expect(actionStatus({ kind: "done", target: KEY, action }, KEY, NOW)?.text).toBe(done);
@@ -217,6 +292,9 @@ describe("labels and status", () => {
     [CANCEL, "Cancel run", "Cancel the run?"],
     [COMMENT, "Comment", "Comment"],
     [READ, "Mark read", "Mark read"],
+    [CHECKOUT, "Check out", "Check out"],
+    [REVIEW, "Review", "Review"],
+    [CLONING, "Check out", "No clone found. Clone git@github.com:org/repo.git into /src/org/repo?"],
   ] as const)("labels %#", (action, label, asking) => {
     expect(actionLabel(action, false)).toBe(label);
     expect(actionLabel(action, true)).toBe(asking);
@@ -278,16 +356,18 @@ describe("actionTarget", () => {
       key: KEY,
       account: gh,
       pr: pr(1),
+      branch: null,
       unread: ["8", "9"],
     });
     expect(actionTarget(accounts, prRow(2))?.unread).toEqual([]);
   });
 
-  test("a branch row: no PR", () => {
+  test("a branch row: its branch, no PR", () => {
     expect(actionTarget(accounts, branchRow("github.com/org/repo@main"))).toEqual({
       key: "github.com/org/repo@main",
       account: gh,
       pr: null,
+      branch: MAIN,
       unread: [],
     });
   });
@@ -297,6 +377,7 @@ describe("actionTarget", () => {
       key: "inbox:gh:7",
       account: gh,
       pr: null,
+      branch: null,
       unread: ["7"],
     });
   });
@@ -344,35 +425,54 @@ describe("actionTarget", () => {
 
 describe("offers", () => {
   test("no row offers nothing", () => {
-    expect(offers(null, EMPTY_STATE)).toEqual({
+    expect(offers(null, INPUT)).toEqual({
       merge: null,
       approve: false,
       comment: false,
       read: false,
+      handoff: null,
     });
   });
 
-  test("a row without PR offers mark read when unread", () => {
-    const branch: ActionTarget = { key: "b", account: gh, pr: null, unread: ["1"] };
-    expect(offers(branch, EMPTY_STATE)).toEqual({
+  test("an inbox row offers mark read when unread", () => {
+    const inbox: ActionTarget = { key: "b", account: gh, pr: null, branch: null, unread: ["1"] };
+    expect(offers(inbox, INPUT)).toEqual({
       merge: null,
       approve: false,
       comment: false,
       read: true,
+      handoff: null,
     });
   });
 
+  test("a branch row offers its checkout, and fix CI when red", () => {
+    const red = { ...MAIN, ci: { kind: "known", state: "failure", url: "u" } } as const;
+    const branch: ActionTarget = { key: "b", account: gh, pr: null, branch: red, unread: [] };
+    expect(offers(branch, INPUT)).toEqual({
+      merge: null,
+      approve: false,
+      comment: false,
+      read: false,
+      handoff: { subject: { kind: "branch", branch: red }, prompts: ["fix_ci"] },
+    });
+    expect(offers(branch, { ...INPUT, agent: false }).handoff?.prompts).toEqual([]);
+  });
+
   test("your PR: merge with the first method, no approve", () => {
-    expect(offers(target({ mergeMethods: ["squash", "merge"] }), EMPTY_STATE)).toEqual({
+    expect(offers(target({ mergeMethods: ["squash", "merge"] }), INPUT)).toEqual({
       merge: { methods: ["squash", "merge"], method: "squash", canDeleteBranch: true },
       approve: false,
       comment: true,
       read: false,
+      handoff: {
+        subject: { kind: "pr", pr: pr(1, { mergeMethods: ["squash", "merge"] }) },
+        prompts: ["review"],
+      },
     });
   });
 
   test("someone else's PR offers approve", () => {
-    expect(offers(target({ roles: ["reviewer"] }, ["1"]), EMPTY_STATE)).toMatchObject({
+    expect(offers(target({ roles: ["reviewer"] }, ["1"]), INPUT)).toMatchObject({
       approve: true,
       read: true,
     });
@@ -380,18 +480,19 @@ describe("offers", () => {
 
   test("the method last used in the repo comes first, when still allowed", () => {
     const state = { ...EMPTY_STATE, mergeMethods: { "github.com/org/repo": "rebase" as const } };
-    expect(offers(target({ mergeMethods: [...MERGE_METHODS] }), state).merge?.method).toBe(
+    const input = { ...INPUT, state };
+    expect(offers(target({ mergeMethods: [...MERGE_METHODS] }), input).merge?.method).toBe(
       "rebase",
     );
-    expect(offers(target({ mergeMethods: ["merge"] }), state).merge?.method).toBe("merge");
+    expect(offers(target({ mergeMethods: ["merge"] }), input).merge?.method).toBe("merge");
   });
 
   test("no merge on a draft or a repo that allows none; no delete on a fork", () => {
-    expect(offers(target({ draft: true }), EMPTY_STATE).merge).toBeNull();
-    expect(offers(target({ mergeMethods: [] }), EMPTY_STATE).merge).toBeNull();
+    expect(offers(target({ draft: true }), INPUT).merge).toBeNull();
+    expect(offers(target({ mergeMethods: [] }), INPUT).merge).toBeNull();
     const fork = { host: "github.com", path: "me/repo" };
     const head = { repo: fork, branch: "feature", sha: "abc" };
-    expect(offers(target({ head }), EMPTY_STATE).merge?.canDeleteBranch).toBe(false);
+    expect(offers(target({ head }), INPUT).merge?.canDeleteBranch).toBe(false);
   });
 });
 

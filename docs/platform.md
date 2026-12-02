@@ -54,6 +54,8 @@ Sources, as of herdr-app 0.1.18:
 - `nextCommand(): Promise<string>` hands a copy the next of those strings.
   `herdr-app do <mod>.<command>` reaches it too, so a temporary command can
   drive a copy's keys in the development window (no other key injection).
+  Every shown copy gets it, hidden tabs included: close extra copies first,
+  or each one acts on its own selection.
 - `mod.open {name}` takes no props and toggles: on an open overlay it closes
   it (`src/window.rs:3895`). The overlay spec comes from `mod.json` `overlay`
   (`fn mod_overlay`, `src/window.rs:5869`).
@@ -63,6 +65,15 @@ Sources, as of herdr-app 0.1.18:
 - `space.new {folder, machine, tab, argv, task}` appends `task` to `argv`. The
   shipped `worktree` mod passes `argv` through but not `task`, so the prompt
   goes at the end of `argv`.
+- The `worktree` dialog (`defaults/mods/worktree/main.js`), opened with
+  `openOverlay({mod: "worktree", kind: "dialog", props})`, takes
+  `{folder, machine, branch, tab, argv}`. With `branch` it creates at once:
+  `git worktree add <worktrees.directory>/<repo>/<branch slug> <branch>` when
+  the local branch exists, else `-b <branch> ... HEAD` (a new branch off the
+  folder's HEAD, so make the local branch first). Then `space.new` with
+  `tab` and `argv`. `worktrees.directory` (`settings.json`) defaults to
+  `~/.herdr/worktrees`, shared by every app home, the dev window's too. It is
+  a shipped mod, so it is always there.
 
 ## `exec`
 

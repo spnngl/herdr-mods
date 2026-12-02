@@ -30,6 +30,8 @@ function chip(account: AccountChip, t: Theme): Element {
     .items_center()
     .rounded(5)
     .border_1()
+    .max_w_full()
+    .overflow_hidden()
     .border_color(t.border)
     .text_size(11);
   switch (account.status) {
@@ -42,7 +44,7 @@ function chip(account: AccountChip, t: Theme): Element {
       return base
         .text_color(t.destructive)
         .border_color(t.destructive)
-        .child(`${account.id} ⚠ ${account.message}${retry}`);
+        .child(div().min_w(0).truncate().child(`${account.id} ⚠ ${account.message}${retry}`));
     }
     default:
       account satisfies never;
