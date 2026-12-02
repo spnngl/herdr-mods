@@ -1,5 +1,5 @@
 [test]
 # Only src/core is tested in bun: host/ and ui/ need Herdr.
 coverageSkipTestFiles = true
-coveragePathIgnorePatterns = ["src/main.ts", "src/host/**", "src/ui/**"]
+coveragePathIgnorePatterns = ["src/main.ts", "src/host/**", "src/ui/**", "tests/**"]
 coverageThreshold = { lines = 0.9, functions = 0.9 }

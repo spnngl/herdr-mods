@@ -69,8 +69,11 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
 // ExecResult = { code: number; stdout: string; stderr: string }
 ```
 
-- It resolves with a non-zero `code`. It rejects only when the program cannot
-  start, the folder is missing or the machine is unreachable.
+- It resolves with a non-zero `code`. It rejects when the program cannot
+  start (`cannot run <cmd>: <why>`, `src/mods.rs:1031`), the folder is
+  missing, the machine is unreachable, or it runs past `timeout`: Herdr
+  kills it and rejects with `<cmd> took longer than <N> s and was stopped`
+  (`src/mods.rs:1051`; `... s on <machine> ...` for `on`, `:1081`).
 - `timeout` defaults to 30 s and is capped at 10 min. Output is capped at
   8 MiB.
 - No `env` and no stdin. A token in argv shows in `ps`, so tokens never go

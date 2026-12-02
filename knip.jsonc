@@ -2,6 +2,8 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": ["forge/src/main.ts", "forge/tests/**/*.test.ts"],
   "project": ["forge/src/**/*.ts", "forge/tests/**/*.ts"],
+  // A type named in another exported type is part of that type's API.
+  "ignoreExportsUsedInFile": { "interface": true, "type": true },
   "ignoreDependencies": [
     // Herdr provides it at runtime; the bundle keeps it external.
     "gpui-kit",
