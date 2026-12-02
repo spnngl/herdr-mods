@@ -1,4 +1,5 @@
-import type { Color } from "gpui-kit";
+import { div } from "gpui-kit";
+import type { Color, Context, Element } from "gpui-kit";
 import type { Theme } from "gpui-base";
 import type { CiState } from "../core/model";
 
@@ -32,3 +33,26 @@ export function ciMark(
       throw new Error("unknown CI state");
   }
 }
+
+/** A bordered button; `asking` marks one waiting for its second press. */
+export const button = (
+  id: string,
+  label: string,
+  click: (cx: Context) => void,
+  t: Theme,
+  asking = false,
+): Element =>
+  div()
+    .id(id)
+    .flex_none()
+    .px(8)
+    .py(4)
+    .rounded(6)
+    .border_1()
+    .border_color(asking ? AMBER : t.border)
+    .text_size(12)
+    .text_color(asking ? AMBER : t.foreground)
+    .cursor_pointer()
+    .hover((style) => style.bg(t.secondary))
+    .on_click((_event, cx) => click(cx))
+    .child(label);

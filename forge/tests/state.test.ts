@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { EMPTY_STATE, parseState } from "../src/core/state";
+import { EMPTY_STATE, parseState, withMergeMethod } from "../src/core/state";
 
 const valid = {
   version: 1,
@@ -38,5 +38,20 @@ describe("parseState", () => {
         expect(parseState(JSON.parse(JSON.stringify(state)))).toEqual(state);
       }),
     );
+  });
+});
+
+describe("withMergeMethod", () => {
+  const repo = { host: "github.com", path: "o/r" };
+
+  test("remembers the method per repo, and reads back", () => {
+    const state = withMergeMethod(EMPTY_STATE, repo, "rebase");
+    expect(state.mergeMethods).toEqual({ "github.com/o/r": "rebase" });
+    expect(parseState(state)).toEqual(state);
+  });
+
+  test("returns the same state when nothing changes, so nothing is written", () => {
+    const state = withMergeMethod(EMPTY_STATE, repo, "squash");
+    expect(withMergeMethod(state, repo, "squash")).toBe(state);
   });
 });

@@ -204,9 +204,27 @@ export type ExtraView =
       readonly body: string | null;
       readonly discussions: readonly DiscussionView[];
       readonly groups: readonly JobGroup[];
+      /** The one line that stands for the checks while nothing needs a look; `null` lists them. */
+      readonly checks: string | null;
       /** Why this is an older answer: the last fetch failed. */
       readonly stale: string | null;
     };
+
+/** The `expanded` id that lists checks that all passed. */
+export const CHECKS_ID = "checks";
+
+const PASSED: ReadonlySet<CiState> = new Set(["success", "skipped", "neutral"]);
+
+const checks = (count: number): string => (count === 1 ? "1 check" : `${count} checks`);
+
+/** "All 14 checks passed", or `null` while a check failed, runs, or waits. */
+export function passedChecks(jobs: readonly Job[]): string | null {
+  if (jobs.length === 0 || !jobs.every((job) => PASSED.has(job.state))) return null;
+  const passed = jobs.filter((job) => job.state === "success").length;
+  if (passed === jobs.length)
+    return passed === 1 ? "1 check passed" : `All ${passed} checks passed`;
+  return `${checks(passed)} passed, ${jobs.length - passed} skipped`;
+}
 
 const shown = (
   detail: Detail,
@@ -218,6 +236,7 @@ const shown = (
   body: detail.body,
   discussions: discussionViews(detail.discussions, expanded, now),
   groups: jobGroups(detail.jobs),
+  checks: expanded.has(CHECKS_ID) ? null : passedChecks(detail.jobs),
   stale: stale === null ? null : describeError(stale),
 });
 
@@ -245,4 +264,4 @@ export function extraView(
 
 /** The jobs in the order the pane lists them: what up and down move through. */
 export const jobOrder = (view: ExtraView): JobView[] =>
-  view.kind === "ok" ? view.groups.flatMap((group) => group.jobs) : [];
+  view.kind === "ok" && view.checks === null ? view.groups.flatMap((group) => group.jobs) : [];

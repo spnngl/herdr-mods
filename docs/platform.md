@@ -52,6 +52,8 @@ Sources, as of herdr-app 0.1.18:
   `mods::send_command` delivers that string to the copies that are shown.
   With no copy shown, `run` fails with an "unknown command" error.
 - `nextCommand(): Promise<string>` hands a copy the next of those strings.
+  `herdr-app do <mod>.<command>` reaches it too, so a temporary command can
+  drive a copy's keys in the development window (no other key injection).
 - `mod.open {name}` takes no props and toggles: on an open overlay it closes
   it (`src/window.rs:3895`). The overlay spec comes from `mod.json` `overlay`
   (`fn mod_overlay`, `src/window.rs:5869`).
@@ -161,6 +163,13 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
 - `TextView.markdown(id, text)` renders Markdown, `.selectable()` lets the
   text be copied; `cx.write_to_clipboard(text)` and `cx.open_url(url)` (http
   and https only) are on every `cx`.
+- `TextareaState` sends `submit` on Enter with `{secondary, shift}`;
+  `secondary` is Cmd on macOS and Ctrl elsewhere, so Cmd/Ctrl-Enter sends and
+  Enter keeps its newline (`crates/herdr-shell/src/engine/quickjs/mod.rs:4052`).
+  Make it in `init`, not in `render`.
+- `KeyEvent.key` is gpui's `Keystroke.key`, the unshifted key: Shift-r comes
+  as `r` with `modifiers.shift`, and `key_char` holds `R`
+  (`crates/herdr-shell/src/engine/quickjs/mod.rs:4616`).
 
 ## Patterns worth copying
 
@@ -228,3 +237,4 @@ herdr-app 0.1.18, macOS, 2026-12-02.
   800 KB), cut to its last lines when it arrives, renders in the log pane;
   parsed in `render`, the same log was interrupted.
 - `TextView.markdown` renders a PR body with inline code and paragraphs.
+- `setShared("forge.state", ...)` lands in `shared.json` at once.

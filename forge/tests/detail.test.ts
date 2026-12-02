@@ -1,22 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { detailSource, discussionViews, extraView, jobGroups, jobOrder } from "../src/core/detail";
-import { prKey } from "../src/core/model";
-import type {
-  BranchCi,
-  CiState,
-  Comment,
-  Detail,
-  Discussion,
-  ForgeError,
-  Job,
-  Listing,
-  PullRequest,
-} from "../src/core/model";
+import {
+  CHECKS_ID,
+  detailSource,
+  discussionViews,
+  extraView,
+  jobGroups,
+  jobOrder,
+  passedChecks,
+} from "../src/core/detail";
+import type { CiState, Comment, Detail, Discussion, ForgeError, Job } from "../src/core/model";
 import { sorted } from "../src/core/sorted";
 import type { EntryState } from "../src/core/store";
-import type { AccountInput, BranchRow, InboxRow, PrRow } from "../src/core/view";
+import type { AccountInput } from "../src/core/view";
 import { account } from "./accounts";
+import { MAIN, NOW, REPO, branchRow, fetched, gh, inboxRow, listing, pr, prRow } from "./rows";
 
 const CI_STATES: readonly CiState[] = [
   "queued",
@@ -29,94 +27,9 @@ const CI_STATES: readonly CiState[] = [
   "neutral",
 ];
 const byText = (a: string, b: string) => a.localeCompare(b);
-const NOW = Date.parse("2026-12-02T12:00:00Z");
-const gh = account("gh");
 const work = account("work", { host: "ghe.example.io" });
-const REPO = { host: "github.com", path: "org/repo" };
-
-function pr(number: number, fields: Partial<PullRequest> = {}): PullRequest {
-  return {
-    key: prKey(gh.id, REPO, number),
-    account: gh.id,
-    id: `id${number}`,
-    number,
-    title: `Title ${number}`,
-    url: `https://github.com/org/repo/pull/${number}`,
-    author: "me",
-    draft: false,
-    repo: REPO,
-    head: { repo: REPO, branch: "feature", sha: "abc" },
-    base: "main",
-    review: "none",
-    mergeable: "clean",
-    ci: { kind: "known", state: "success", url: "https://ci" },
-    roles: ["author"],
-    mergeMethods: ["merge"],
-    updatedAt: "2026-12-01T12:00:00Z",
-    unread: 0,
-    ...fields,
-  };
-}
-
-const MAIN: BranchCi = {
-  ref: { repo: REPO, branch: "main" },
-  url: "https://github.com/org/repo/commit/abc",
-  ci: { kind: "known", state: "failure", url: "https://github.com/org/repo/commit/abc" },
-};
-
-const listing = (prs: readonly PullRequest[], branches: readonly BranchCi[] = []): Listing => ({
-  prs,
-  inbox: [],
-  branches,
-});
-
-const ok = (value: Listing): EntryState<Listing, ForgeError> => ({
-  status: "ok",
-  value,
-  at: NOW,
-  signature: "",
-});
-
-const prRow = (number: number): PrRow => ({
-  kind: "pr",
-  id: `mine:${number}`,
-  key: prKey(gh.id, REPO, number),
-  repo: REPO.path,
-  number,
-  title: "",
-  author: "me",
-  draft: false,
-  ci: null,
-  review: "none",
-  conflicts: false,
-  unread: 0,
-  age: "1d",
-  url: "",
-  actionable: false,
-  spaces: [],
-});
-
-const branchRow = (key: string): BranchRow => ({
-  kind: "branch",
-  id: `pipelines:${key}`,
-  key,
-  repo: REPO.path,
-  branch: "main",
-  ci: null,
-  url: "",
-  spaces: [],
-});
-
-const INBOX: InboxRow = {
-  kind: "inbox",
-  id: "inbox:gh:1",
-  repo: REPO.path,
-  title: "",
-  reason: "mention",
-  age: "1d",
-  url: "",
-  key: null,
-};
+const ok = fetched;
+const INBOX = inboxRow("1");
 
 describe("detailSource", () => {
   const accounts: AccountInput[] = [
@@ -347,6 +260,15 @@ const DETAIL: Detail = {
   ],
 };
 
+const failed = (last: Detail | null): EntryState<Detail, ForgeError> => ({
+  status: "error",
+  error: { kind: "rate_limited" },
+  last,
+  failures: 1,
+  retryAt: NOW,
+  signature: "",
+});
+
 describe("extraView", () => {
   test("has nothing for a row without detail, and says when it loads", () => {
     expect(extraView(null, new Set(), NOW)).toEqual({ kind: "none" });
@@ -361,14 +283,6 @@ describe("extraView", () => {
   });
 
   test("keeps the last detail under the error, else shows the error", () => {
-    const failed = (last: Detail | null): EntryState<Detail, ForgeError> => ({
-      status: "error",
-      error: { kind: "rate_limited" },
-      last,
-      failures: 1,
-      retryAt: NOW,
-      signature: "",
-    });
     expect(extraView(failed(DETAIL), new Set(), NOW)).toMatchObject({
       kind: "ok",
       stale: "rate limited",
@@ -385,5 +299,41 @@ describe("jobOrder", () => {
     const view = extraView({ status: "ok", value: DETAIL, at: NOW, signature: "" }, new Set(), NOW);
     expect(jobOrder(view).map((one) => one.id)).toEqual(["build", "lint", "ext"]);
     expect(jobOrder({ kind: "loading" })).toEqual([]);
+  });
+
+  test("lists none while the passed checks are folded, all once unfolded", () => {
+    const passed: Detail = { ...DETAIL, jobs: [job("lint", "CI", "success")] };
+    const state = { status: "ok", value: passed, at: NOW, signature: "" } as const;
+    const folded = extraView(state, new Set(), NOW);
+    expect(folded).toMatchObject({ kind: "ok", checks: "1 check passed" });
+    expect(jobOrder(folded)).toEqual([]);
+    const unfolded = extraView(state, new Set([CHECKS_ID]), NOW);
+    expect(unfolded).toMatchObject({ kind: "ok", checks: null });
+    expect(jobOrder(unfolded).map((one) => one.id)).toEqual(["lint"]);
+  });
+});
+
+describe("passedChecks", () => {
+  test.each([
+    [[], null],
+    [["success", "success"], "All 2 checks passed"],
+    [["success", "skipped", "neutral"], "1 check passed, 2 skipped"],
+    [["success", "failure"], null],
+    [["success", "running"], null],
+    [["queued"], null],
+    [["manual"], null],
+    [["canceled"], null],
+  ] as const)("%j", (states, text) => {
+    expect(passedChecks(states.map((state, i) => job(String(i), "CI", state)))).toBe(text);
+  });
+
+  test("folds exactly when no check failed, runs, or waits", () => {
+    fc.assert(
+      fc.property(fc.array(fc.constantFrom(...CI_STATES), { minLength: 1 }), (states) => {
+        const jobs = states.map((state, i) => job(String(i), "CI", state));
+        const quiet = states.every((state) => ["success", "skipped", "neutral"].includes(state));
+        expect(passedChecks(jobs) !== null).toBe(quiet);
+      }),
+    );
   });
 });

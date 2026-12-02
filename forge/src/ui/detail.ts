@@ -4,13 +4,25 @@ import { TextView, h_flex, v_flex } from "gpui-base";
 import type { Theme } from "gpui-base";
 import type { CommentView, DiscussionView, ExtraView, JobGroup, JobView } from "../core/detail";
 import type { DetailView } from "../core/view";
-import { ciMark } from "./style";
+import { CHECKS_ID } from "../core/detail";
+import { GREEN, ciMark } from "./style";
+
+/** Parts the copy builds: they need its retained state. */
+export interface DetailSlots {
+  /** "Open" and the writes the row offers. */
+  readonly actions: Element;
+  /** What the last write did. */
+  readonly status: Element | null;
+  /** Re-run and cancel for the job under the cursor. */
+  readonly jobs: Element | null;
+  /** The comment box, on a PR. */
+  readonly composer: Element | null;
+}
 
 export interface DetailHandlers {
-  readonly open: (url: string, cx: Context) => void;
   /** Shows a job's log, or opens a job the forge serves no log for. */
   readonly pickJob: (job: JobView, cx: Context) => void;
-  /** Folds or unfolds a resolved thread. */
+  /** Folds or unfolds a resolved thread, or the checks (`CHECKS_ID`). */
   readonly toggleThread: (id: string, cx: Context) => void;
   /** The job up and down move to while the pane has focus; `null` without focus. */
   readonly cursor: string | null;
@@ -21,27 +33,6 @@ const heading = (text: string, t: Theme): Element =>
 
 const markdown = (id: string, text: string): Element =>
   TextView.markdown(id, text).selectable(true).text_size(12.5);
-
-export const button = (
-  id: string,
-  label: string,
-  click: (cx: Context) => void,
-  t: Theme,
-): Element =>
-  div()
-    .id(id)
-    .flex_none()
-    .px(8)
-    .py(4)
-    .rounded(6)
-    .border_1()
-    .border_color(t.border)
-    .text_size(12)
-    .text_color(t.foreground)
-    .cursor_pointer()
-    .hover((style) => style.bg(t.secondary))
-    .on_click((_event, cx) => click(cx))
-    .child(label);
 
 function jobRow(job: JobView, handlers: DetailHandlers, t: Theme): Element {
   const mark = ciMark(job.state, t);
@@ -122,7 +113,7 @@ function discussion(item: DiscussionView, handlers: DetailHandlers, t: Theme): E
     );
 }
 
-function extra(view: ExtraView, handlers: DetailHandlers, t: Theme): Element[] {
+function extra(view: ExtraView, handlers: DetailHandlers, slots: DetailSlots, t: Theme): Element[] {
   const note = (text: string) => div().text_size(12).text_color(t.muted_foreground).child(text);
   switch (view.kind) {
     case "none":
@@ -141,10 +132,25 @@ function extra(view: ExtraView, handlers: DetailHandlers, t: Theme): Element[] {
       parts.push(
         view.groups.length === 0
           ? note("No checks on the head commit.")
-          : v_flex()
-              .gap(8)
-              .children(view.groups.map((group) => jobGroup(group, handlers, t))),
+          : view.checks === null
+            ? v_flex()
+                .gap(8)
+                .children(view.groups.map((group) => jobGroup(group, handlers, t)))
+            : h_flex()
+                .id("forge-checks")
+                .gap(8)
+                .px(6)
+                .h(24)
+                .rounded(5)
+                .text_size(12)
+                .cursor_pointer()
+                .hover((style) => style.bg(t.secondary))
+                .on_click((_event, cx) => handlers.toggleThread(CHECKS_ID, cx))
+                .child(div().w(12).flex_none().text_color(GREEN).child("✓"))
+                .child(div().flex_1().text_color(t.foreground).child(view.checks))
+                .child(div().text_color(t.muted_foreground).child("show")),
       );
+      if (slots.jobs !== null) parts.push(slots.jobs);
       if (view.body !== null) {
         parts.push(heading("Description", t));
         parts.push(
@@ -158,6 +164,7 @@ function extra(view: ExtraView, handlers: DetailHandlers, t: Theme): Element[] {
                 .gap(8)
                 .children(view.discussions.map((item) => discussion(item, handlers, t))),
         );
+        if (slots.composer !== null) parts.push(slots.composer);
       }
       return parts;
     }
@@ -171,6 +178,7 @@ export function detail(
   shown: DetailView | null,
   fetched: ExtraView,
   handlers: DetailHandlers,
+  slots: DetailSlots,
   t: Theme,
 ): Element {
   if (shown === null) {
@@ -198,10 +206,7 @@ export function detail(
           ),
         ),
     )
-    .child(
-      h_flex().child(
-        button("forge-open", "Open in browser  o", (cx) => handlers.open(shown.url, cx), t),
-      ),
-    )
-    .children(extra(fetched, handlers, t));
+    .child(slots.actions)
+    .children(slots.status === null ? [] : [slots.status])
+    .children(extra(fetched, handlers, slots, t));
 }

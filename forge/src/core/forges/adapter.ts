@@ -2,14 +2,18 @@ import type {
   Account,
   BranchCi,
   BranchRef,
+  ControlledJob,
   Detail,
   ForgeError,
   ForgeKind,
   InboxItem,
   Job,
   LogResult,
+  MergeMethod,
   PullRequest,
+  RetryScope,
   Role,
+  WriteError,
 } from "../model";
 import type { Http, LogPorts } from "../ports";
 import type { Result } from "../result";
@@ -55,6 +59,39 @@ export interface Adapter {
   branchDetail(account: Account, http: Http, ref: BranchRef): Promise<Result<Detail, ForgeError>>;
   /** A job's log, or the browser with why not. Only for a job the forge controls. */
   log(account: Account, ports: LogPorts, job: Job): Promise<LogResult>;
+  /**
+   * Merges at the head the mod saw: a moved head fails with `changed`. Then
+   * deletes the head branch when asked; one already gone counts as deleted.
+   */
+  merge(
+    account: Account,
+    http: Http,
+    pr: PullRequest,
+    method: MergeMethod,
+    deleteBranch: boolean,
+  ): Promise<Result<void, WriteError>>;
+  /** Approves the head the mod saw. */
+  approve(account: Account, http: Http, pr: PullRequest): Promise<Result<void, ForgeError>>;
+  comment(
+    account: Account,
+    http: Http,
+    pr: PullRequest,
+    body: string,
+  ): Promise<Result<void, ForgeError>>;
+  /** Marks notification threads read, all at once; fails with the first error. */
+  markRead(
+    account: Account,
+    http: Http,
+    threads: readonly string[],
+  ): Promise<Result<void, ForgeError>>;
+  retry(
+    account: Account,
+    http: Http,
+    job: ControlledJob,
+    scope: RetryScope,
+  ): Promise<Result<void, ForgeError>>;
+  /** Cancels the job's whole run. */
+  cancel(account: Account, http: Http, job: ControlledJob): Promise<Result<void, ForgeError>>;
 }
 
 /** `null` until M2. parseConfig refuses those forges, so nothing asks for them. */
