@@ -6433,19 +6433,53 @@ function detailView(accounts, row, now) {
 var LOG_LINES = 300;
 var ANSI = /\u001B\[[0-?]*[ -/]*[@-~]/g;
 var TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?/;
+var RUNNER_STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z [0-9a-f]{2}[EO]([ +])/;
+var SECTION = /^section_(start|end):\d+:[^\r]*\r/;
 var MARKS = [
   ["##[error]", "error"],
   ["##[warning]", "warning"],
   ["##[group]", "group"]
 ];
+function rawLines(text) {
+  const lines = [];
+  for (const raw of text.replace(/^\uFEFF/, "").split(`
+`)) {
+    const stamp = RUNNER_STAMP.exec(raw);
+    const rest = stamp === null ? raw : raw.slice(stamp[0].length);
+    if (stamp?.[1] === "+" && lines.length > 0)
+      lines[lines.length - 1] += rest;
+    else
+      lines.push(rest);
+  }
+  return lines;
+}
+function shown(text) {
+  const parts = text.split("\r");
+  for (let i = parts.length - 1;i > 0; i -= 1) {
+    const part = parts[i];
+    if (part !== undefined && part.trim() !== "")
+      return part;
+  }
+  return parts[0] ?? "";
+}
 function toLine(raw) {
-  const text = raw.replace(ANSI, "").replace(TIMESTAMP, "").trimEnd();
+  let text = raw.replace(ANSI, "").replace(TIMESTAMP, "");
+  const section = SECTION.exec(text);
+  if (section !== null)
+    text = text.slice(section[0].length);
+  text = shown(text).trimEnd();
+  if (section !== null)
+    return section[1] === "start" && text !== "" ? { text, tone: "group" } : null;
   if (text === "##[endgroup]")
     return null;
   for (const [mark, tone] of MARKS) {
     if (text.startsWith(mark))
       return { text: text.slice(mark.length), tone };
   }
+  if (text.startsWith("ERROR:"))
+    return { text, tone: "error" };
+  if (text.startsWith("WARNING:"))
+    return { text, tone: "warning" };
   return { text, tone: "plain" };
 }
 function keepTail(result, max = LOG_LINES) {
@@ -6457,7 +6491,7 @@ function keepTail(result, max = LOG_LINES) {
 `) };
 }
 function logLines(text, max = LOG_LINES) {
-  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).flatMap((raw) => {
+  const lines = rawLines(text).flatMap((raw) => {
     const line = toLine(raw);
     return line === null ? [] : [line];
   });
@@ -6950,7 +6984,7 @@ function passedChecks(jobs) {
     return passed === 1 ? "1 check passed" : `All ${passed} checks passed`;
   return `${checks3(passed)} passed, ${jobs.length - passed} skipped`;
 }
-var shown = (detail, expanded, now, stale) => ({
+var shown2 = (detail, expanded, now, stale) => ({
   kind: "ok",
   body: detail.body,
   discussions: discussionViews(detail.discussions, expanded, now),
@@ -6965,9 +6999,9 @@ function extraView(state, expanded, now) {
     case "loading":
       return { kind: "loading" };
     case "ok":
-      return shown(state.value, expanded, now, null);
+      return shown2(state.value, expanded, now, null);
     case "error":
-      return state.last === null ? { kind: "error", message: describeError(state.error) } : shown(state.last, expanded, now, state.error);
+      return state.last === null ? { kind: "error", message: describeError(state.error) } : shown2(state.last, expanded, now, state.error);
     default:
       throw new Error("unknown detail state");
   }
@@ -6976,6 +7010,81 @@ var jobOrder = (view) => view.kind === "ok" && view.checks === null ? view.group
 
 // src/host/actions.ts
 import { setShared, shared } from "herdr";
+
+// src/core/forges/rest.ts
+var RefusalSchema = union([
+  object({
+    message: string2(),
+    errors: array(union([
+      string2(),
+      object({ message: string2().optional(), code: string2().optional() }).transform((item) => item.message ?? item.code ?? "")
+    ])).catch([]).optional()
+  }),
+  object({ message: union([array(string2()), record(string2(), array(string2()))]) }).transform(({ message }) => ({
+    message: Array.isArray(message) ? message.join("; ") : Object.entries(message).map(([field, why]) => field === "base" ? why.join("; ") : `${field} ${why.join("; ")}`).join("; "),
+    errors: []
+  })),
+  object({ error: string2(), error_description: string2().optional() }).transform(({ error, error_description }) => ({
+    message: error_description ?? error,
+    errors: []
+  }))
+]);
+function errorMessage(text) {
+  try {
+    const parsed = RefusalSchema.safeParse(JSON.parse(text));
+    if (parsed.success) {
+      const { message, errors = [] } = parsed.data;
+      const details = errors.filter((why) => why !== "");
+      return details.length === 0 ? message : `${message}: ${details.join("; ")}`;
+    }
+  } catch {}
+  const title = /<title>([^<]*)<\/title>/i.exec(text)?.[1]?.trim() ?? "";
+  if (title !== "")
+    return title;
+  return text.replaceAll(/<[^>]*>/g, " ").replaceAll(/\s+/g, " ").trim().slice(0, 200);
+}
+function bodyOf(answer) {
+  const { status, text } = answer;
+  if (status === 401)
+    return err({ kind: "auth" });
+  if ((status === 403 || status === 429) && /rate limit|retry later/i.test(text))
+    return err({ kind: "rate_limited" });
+  if (status < 200 || status > 299)
+    return err({ kind: "http", status, message: errorMessage(text) });
+  return ok(text);
+}
+async function call(http, request, schema) {
+  const answer = await http(request);
+  if (!answer.ok)
+    return answer;
+  const text = bodyOf(answer.value);
+  if (!text.ok)
+    return text;
+  let body;
+  try {
+    body = JSON.parse(text.value);
+  } catch {
+    return err({
+      kind: "schema",
+      message: `${request.url} answered with something that is not JSON`
+    });
+  }
+  const parsed = schema.safeParse(body);
+  return parsed.success ? ok(parsed.data) : err({ kind: "schema", message: prettifyError(parsed.error) });
+}
+async function send(http, headers, method, url, body) {
+  const answer = await http(body === undefined ? { method, url, headers } : {
+    method,
+    url,
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  if (!answer.ok)
+    return answer;
+  const text = bodyOf(answer.value);
+  return text.ok ? ok(undefined) : text;
+}
+var chunked = (items, size) => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
 
 // src/core/forges/github.ts
 var SEARCH_PAGE = 50;
@@ -7213,56 +7322,6 @@ var HEADERS = {
   "X-GitHub-Api-Version": "2022-11-28"
 };
 var graphqlUrl = (api) => api.endsWith("/api/v3") ? `${api.slice(0, -"/v3".length)}/graphql` : `${api}/graphql`;
-var RestErrorSchema = object({
-  message: string2(),
-  errors: array(union([
-    string2(),
-    object({ message: string2().optional(), code: string2().optional() }).transform((item) => item.message ?? item.code ?? "")
-  ])).catch([]).optional()
-});
-function errorMessage(text) {
-  try {
-    const parsed = RestErrorSchema.safeParse(JSON.parse(text));
-    if (parsed.success) {
-      const { message, errors = [] } = parsed.data;
-      const details = errors.filter((why) => why !== "");
-      return details.length === 0 ? message : `${message}: ${details.join("; ")}`;
-    }
-  } catch {}
-  const title = /<title>([^<]*)<\/title>/i.exec(text)?.[1]?.trim() ?? "";
-  if (title !== "")
-    return title;
-  return text.replaceAll(/<[^>]*>/g, " ").replaceAll(/\s+/g, " ").trim().slice(0, 200);
-}
-function bodyOf(answer) {
-  const { status, text } = answer;
-  if (status === 401)
-    return err({ kind: "auth" });
-  if ((status === 403 || status === 429) && /rate limit/i.test(text))
-    return err({ kind: "rate_limited" });
-  if (status < 200 || status > 299)
-    return err({ kind: "http", status, message: errorMessage(text) });
-  return ok(text);
-}
-async function call(http, request, schema) {
-  const answer = await http(request);
-  if (!answer.ok)
-    return answer;
-  const text = bodyOf(answer.value);
-  if (!text.ok)
-    return text;
-  let body;
-  try {
-    body = JSON.parse(text.value);
-  } catch {
-    return err({
-      kind: "schema",
-      message: `${request.url} answered with something that is not JSON`
-    });
-  }
-  const parsed = schema.safeParse(body);
-  return parsed.success ? ok(parsed.data) : err({ kind: "schema", message: prettifyError(parsed.error) });
-}
 async function graphql(account, http, query, variables, schema, missing = "error") {
   const answer = await call(http, {
     method: "POST",
@@ -7410,7 +7469,6 @@ async function inbox(account, http) {
   }
   return ok(items);
 }
-var chunked = (items, size) => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
 function ownerAndName(repo) {
   const slash = repo.path.indexOf("/");
   return { owner: repo.path.slice(0, slash), name: repo.path.slice(slash + 1) };
@@ -7500,7 +7558,7 @@ function toJobs(account, checks, statusUrl) {
           group,
           state: runState(run),
           url: run.detailsUrl ?? run.url,
-          control: workflow === null ? { kind: "external" } : { kind: "github-actions", repo, runId: workflow.databaseId, jobId: run.databaseId }
+          control: workflow === null ? { kind: "external" } : { kind: "run", repo, runId: workflow.databaseId, jobId: run.databaseId }
         }
       });
     }
@@ -7580,7 +7638,7 @@ async function branchDetail(account, http, ref) {
 var REDIRECT_REFUSED = /^cross-origin redirect from \S+ to (\S+) refused because/;
 async function log(account, ports, job) {
   const { control } = job;
-  if (control.kind !== "github-actions")
+  if (control.kind !== "run")
     return { kind: "browser", url: job.url, error: null };
   const path = `repos/${control.repo.path}/actions/jobs/${control.jobId}/logs`;
   const direct = await ports.http({
@@ -7615,23 +7673,11 @@ async function log(account, ports, job) {
   }
   return { kind: "browser", url: job.url, error };
 }
-async function send(http, method, url, body) {
-  const answer = await http(body === undefined ? { method, url, headers: HEADERS } : {
-    method,
-    url,
-    headers: { ...HEADERS, "Content-Type": "application/json" },
-    body: JSON.stringify(body)
-  });
-  if (!answer.ok)
-    return answer;
-  const text = bodyOf(answer.value);
-  return text.ok ? ok(undefined) : text;
-}
 var repoApi = (account, repo) => `${account.api}/repos/${repo.path}`;
 var HEAD_MOVED = 409;
 var NO_SUCH_REF = 422;
 async function merge2(account, http, pr, method, deleteBranch) {
-  const merged = await send(http, "PUT", `${repoApi(account, pr.repo)}/pulls/${pr.number}/merge`, {
+  const merged = await send(http, HEADERS, "PUT", `${repoApi(account, pr.repo)}/pulls/${pr.number}/merge`, {
     merge_method: method,
     sha: pr.head.sha
   });
@@ -7640,13 +7686,13 @@ async function merge2(account, http, pr, method, deleteBranch) {
   if (!deleteBranch)
     return merged;
   const ref = pr.head.branch.split("/").map(encodeURIComponent).join("/");
-  const deleted = await send(http, "DELETE", `${repoApi(account, pr.head.repo)}/git/refs/heads/${ref}`);
+  const deleted = await send(http, HEADERS, "DELETE", `${repoApi(account, pr.head.repo)}/git/refs/heads/${ref}`);
   if (deleted.ok || deleted.error.kind === "http" && deleted.error.status === NO_SUCH_REF)
     return ok(undefined);
   return err({ kind: "branch_kept", error: deleted.error });
 }
 async function markRead(account, http, threads) {
-  const answers = await Promise.all(threads.map(async (thread) => send(http, "PATCH", `${account.api}/notifications/threads/${thread}`)));
+  const answers = await Promise.all(threads.map(async (thread) => send(http, HEADERS, "PATCH", `${account.api}/notifications/threads/${thread}`)));
   return answers.find((answer) => !answer.ok) ?? ok(undefined);
 }
 var runApi = (account, job) => `${repoApi(account, job.control.repo)}/actions`;
@@ -7669,31 +7715,565 @@ var github = {
   log,
   merge: merge2,
   async approve(account, http, pr) {
-    return send(http, "POST", `${repoApi(account, pr.repo)}/pulls/${pr.number}/reviews`, {
+    return send(http, HEADERS, "POST", `${repoApi(account, pr.repo)}/pulls/${pr.number}/reviews`, {
       event: "APPROVE",
       commit_id: pr.head.sha
     });
   },
   async comment(account, http, pr, body) {
-    return send(http, "POST", `${repoApi(account, pr.repo)}/issues/${pr.number}/comments`, {
+    return send(http, HEADERS, "POST", `${repoApi(account, pr.repo)}/issues/${pr.number}/comments`, {
       body
     });
   },
   markRead,
   async retry(account, http, job, scope) {
     const path = scope === "failed" ? `runs/${job.control.runId}/rerun-failed-jobs` : `jobs/${job.control.jobId}/rerun`;
-    return send(http, "POST", `${runApi(account, job)}/${path}`);
+    return send(http, HEADERS, "POST", `${runApi(account, job)}/${path}`);
   },
   async cancel(account, http, job) {
-    return send(http, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
+    return send(http, HEADERS, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
   },
   pullRef: (number) => `refs/pull/${number}/head`
+};
+
+// src/core/forges/gitlab.ts
+var PAGE = 50;
+var MAX_PAGES2 = 4;
+var CHUNK = 5;
+var BRANCH_MRS = 3;
+var DISCUSSION_ITEMS2 = 50;
+var PIPELINE_JOBS = 100;
+var MR_FIELDS = `id iid state title webUrl draft updatedAt author { username }
+      project { fullPath mergeRequestsFfOnlyEnabled } sourceProject { fullPath }
+      sourceBranch targetBranch diffHeadSha squashReadOnly squashOnMerge
+      detailedMergeStatus conflicts approvedBy { nodes { username } }
+      reviewers { nodes { mergeRequestInteraction { reviewState } } }
+      headPipeline { status path }`;
+var ROLE_LISTS = {
+  author: "authoredMergeRequests",
+  reviewer: "reviewRequestedMergeRequests",
+  assignee: "assignedMergeRequests",
+  mentioned: null
+};
+var roleQuery = (field) => `query($after: String) {
+  currentUser {
+    list: ${field}(state: opened, first: ${PAGE}, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ${MR_FIELDS} }
+    }
+  }
+}`;
+var TODOS_QUERY = `query($after: String) {
+  currentUser {
+    list: todos(state: pending, first: ${PAGE}, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id action createdAt targetType targetUrl body project { fullPath } }
+    }
+  }
+}`;
+var PIPELINE_FIELDS = `id status path
+          jobs(first: ${PIPELINE_JOBS}, retried: false) {
+            nodes { id kind name status allowFailure webPath stage { name } }
+          }`;
+var DETAIL_QUERY2 = `query($p: ID!, $i: String!) {
+  project(fullPath: $p) {
+    mergeRequest(iid: $i) {
+      description
+      discussions(first: ${DISCUSSION_ITEMS2}) {
+        nodes {
+          id resolvable resolved
+          notes(first: ${DISCUSSION_ITEMS2}) {
+            nodes { id system body createdAt url author { username } position { filePath newLine oldLine } }
+          }
+        }
+      }
+      headPipeline { ${PIPELINE_FIELDS} }
+    }
+  }
+}`;
+var BRANCH_DETAIL_QUERY2 = `query($p: ID!, $b: String!) {
+  project(fullPath: $p) {
+    repository {
+      commit(ref: $b) {
+        webUrl
+        latestPipeline(ref: $b) { ${PIPELINE_FIELDS} }
+      }
+    }
+  }
+}`;
+var GraphqlErrorsSchema2 = array(object({ message: string2() })).optional();
+var PageInfoSchema = object({ hasNextPage: boolean2(), endCursor: string2().nullable() });
+var PipelineSchema = object({ status: string2(), path: string2().nullable() });
+var MrSchema = object({
+  id: string2(),
+  iid: string2().regex(/^[1-9][0-9]*$/),
+  state: string2(),
+  title: string2(),
+  webUrl: string2(),
+  draft: boolean2(),
+  updatedAt: string2(),
+  author: object({ username: string2() }).nullable(),
+  project: object({ fullPath: string2(), mergeRequestsFfOnlyEnabled: boolean2() }),
+  sourceProject: object({ fullPath: string2() }).nullable(),
+  sourceBranch: string2(),
+  targetBranch: string2(),
+  diffHeadSha: string2().nullable(),
+  squashReadOnly: boolean2(),
+  squashOnMerge: boolean2(),
+  detailedMergeStatus: string2().nullable(),
+  conflicts: boolean2(),
+  approvedBy: object({ nodes: array(object({ username: string2() })) }).nullable(),
+  reviewers: object({
+    nodes: array(object({
+      mergeRequestInteraction: object({ reviewState: string2().nullable() }).nullable()
+    }))
+  }).nullable(),
+  headPipeline: PipelineSchema.nullable()
+});
+var answerOf = (data) => object({ data: data.nullable().optional(), errors: GraphqlErrorsSchema2 });
+var listOf = (node) => answerOf(object({
+  currentUser: object({ list: object({ pageInfo: PageInfoSchema, nodes: array(node) }) }).nullable()
+}));
+var TodoSchema = object({
+  id: string2(),
+  action: string2(),
+  createdAt: string2(),
+  targetType: string2(),
+  targetUrl: string2().nullable(),
+  body: string2(),
+  project: object({ fullPath: string2() }).nullable()
+});
+var perProject = (project) => answerOf(record(string2(), project.nullable()));
+var BranchMrsSchema = perProject(object({ mergeRequests: object({ nodes: array(MrSchema) }) }));
+var MentionedSchema = perProject(object({ mergeRequest: MrSchema.nullable() }));
+var BranchCiSchema2 = perProject(object({
+  repository: object({
+    commit: object({ webUrl: string2(), latestPipeline: PipelineSchema.nullable() }).nullable()
+  }).nullable()
+}));
+var JobSchema = object({
+  id: string2().nullable(),
+  kind: string2(),
+  name: string2().nullable(),
+  status: string2().nullable(),
+  allowFailure: boolean2(),
+  webPath: string2().nullable(),
+  stage: object({ name: string2().nullable() }).nullable()
+});
+var DetailPipelineSchema = object({
+  id: string2(),
+  status: string2(),
+  path: string2().nullable(),
+  jobs: object({ nodes: array(JobSchema) }).nullable()
+});
+var NoteSchema = object({
+  id: string2(),
+  system: boolean2(),
+  body: string2(),
+  createdAt: string2(),
+  url: string2().nullable(),
+  author: object({ username: string2() }).nullable(),
+  position: object({
+    filePath: string2(),
+    newLine: number2().nullable(),
+    oldLine: number2().nullable()
+  }).nullable()
+});
+var DiscussionSchema = object({
+  id: string2(),
+  resolvable: boolean2(),
+  resolved: boolean2(),
+  notes: object({ nodes: array(NoteSchema) })
+});
+var DetailSchema2 = answerOf(object({
+  project: object({
+    mergeRequest: object({
+      description: string2().nullable(),
+      discussions: object({ nodes: array(DiscussionSchema) }),
+      headPipeline: DetailPipelineSchema.nullable()
+    }).nullable()
+  }).nullable()
+}));
+var BranchDetailSchema2 = answerOf(object({
+  project: object({
+    repository: object({
+      commit: object({ webUrl: string2(), latestPipeline: DetailPipelineSchema.nullable() }).nullable()
+    }).nullable()
+  }).nullable()
+}));
+var STATUS = {
+  CREATED: "queued",
+  WAITING_FOR_RESOURCE: "queued",
+  PREPARING: "queued",
+  WAITING_FOR_CALLBACK: "queued",
+  PENDING: "queued",
+  SCHEDULED: "queued",
+  RUNNING: "running",
+  CANCELING: "running",
+  SUCCESS: "success",
+  FAILED: "failure",
+  CANCELED: "canceled",
+  SKIPPED: "skipped",
+  MANUAL: "manual"
+};
+var MERGE_STATUS = {
+  MERGEABLE: "clean",
+  CONFLICT: "conflicts",
+  NEED_REBASE: "behind",
+  UNCHECKED: "unknown",
+  CHECKING: "unknown",
+  PREPARING: "unknown",
+  APPROVALS_SYNCING: "unknown"
+};
+var HEADERS2 = { Accept: "application/json" };
+var graphqlUrl2 = (api) => `${api.replace(/\/v4$/, "")}/graphql`;
+var webOrigin = (account) => account.api.replace(/\/api\/v4$/, "");
+var projectApi = (account, repo) => `${account.api}/projects/${encodeURIComponent(repo.path)}`;
+var idOf = (gid) => Number(gid.slice(gid.lastIndexOf("/") + 1));
+async function graphql2(account, http, query, variables, schema) {
+  const answer = await call(http, {
+    method: "POST",
+    url: graphqlUrl2(account.api),
+    headers: { ...HEADERS2, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables })
+  }, schema);
+  if (!answer.ok)
+    return answer;
+  const { data, errors = [] } = answer.value;
+  if (errors.length > 0)
+    return err({ kind: "http", status: 200, message: errors.map((e) => e.message).join("; ") });
+  if (data === null || data === undefined)
+    return err({ kind: "schema", message: "the answer has no data" });
+  return ok(data);
+}
+async function everyPage(account, http, query, node) {
+  const schema = listOf(node);
+  const items = [];
+  let after = null;
+  for (let page = 0;page < MAX_PAGES2; page += 1) {
+    const answer = await graphql2(account, http, query, { after }, schema);
+    if (!answer.ok)
+      return answer;
+    const user = answer.value.currentUser;
+    if (user === null)
+      return err({ kind: "auth" });
+    items.push(...user.list.nodes);
+    const next = user.list.pageInfo.hasNextPage ? user.list.pageInfo.endCursor : null;
+    if (next === null)
+      break;
+    after = next;
+  }
+  return ok(items);
+}
+var toCi2 = (account, pipeline, url) => pipeline === null ? { kind: "none" } : {
+  kind: "known",
+  state: STATUS[pipeline.status] ?? "neutral",
+  url: pipeline.path === null ? url : `${webOrigin(account)}${pipeline.path}`
+};
+function toReview(mr) {
+  const reviewers = mr.reviewers?.nodes ?? [];
+  if (reviewers.some((r) => r.mergeRequestInteraction?.reviewState === "REQUESTED_CHANGES"))
+    return "changes_requested";
+  if ((mr.approvedBy?.nodes.length ?? 0) > 0)
+    return "approved";
+  return reviewers.length > 0 ? "required" : "none";
+}
+function mergeMethods(mr) {
+  const plain = mr.project.mergeRequestsFfOnlyEnabled ? "rebase" : "merge";
+  if (mr.squashReadOnly)
+    return [mr.squashOnMerge ? "squash" : plain];
+  return mr.squashOnMerge ? ["squash", plain] : [plain, "squash"];
+}
+function toPullRequest2(account, mr, roles) {
+  const repo = { host: account.host, path: mr.project.fullPath.toLowerCase() };
+  const number = Number(mr.iid);
+  return {
+    key: prKey(account.id, repo, number),
+    account: account.id,
+    id: mr.id,
+    number,
+    title: mr.title,
+    url: mr.webUrl,
+    author: mr.author?.username ?? "ghost",
+    draft: mr.draft,
+    repo,
+    head: {
+      repo: mr.sourceProject === null ? repo : { host: account.host, path: mr.sourceProject.fullPath.toLowerCase() },
+      branch: mr.sourceBranch,
+      sha: mr.diffHeadSha ?? ""
+    },
+    base: mr.targetBranch,
+    review: toReview(mr),
+    mergeable: mr.conflicts ? "conflicts" : MERGE_STATUS[mr.detailedMergeStatus ?? ""] ?? "blocked",
+    ci: toCi2(account, mr.headPipeline, `${mr.webUrl}/pipelines`),
+    roles: ROLES.filter((role) => roles.has(role)),
+    mergeMethods: mergeMethods(mr),
+    updatedAt: mr.updatedAt,
+    unread: 0
+  };
+}
+var MR_URL = /\/-\/merge_requests\/([1-9][0-9]*)(?:[/?#]|$)/;
+function toItem(account, todo) {
+  if (todo.project === null)
+    return null;
+  const repo = { host: account.host, path: todo.project.fullPath.toLowerCase() };
+  const url = todo.targetUrl ?? `${webOrigin(account)}/${todo.project.fullPath}`;
+  const number = todo.targetType === "MERGEREQUEST" ? MR_URL.exec(url)?.[1] : undefined;
+  const subject = number === undefined ? { kind: "other", url } : { kind: "pr", key: prKey(account.id, repo, Number(number)), url };
+  return {
+    id: String(idOf(todo.id)),
+    account: account.id,
+    title: todo.body,
+    reason: todo.action,
+    repo,
+    subject,
+    updatedAt: todo.createdAt
+  };
+}
+var MENTIONS = new Set(["mentioned", "directly_addressed"]);
+function perProjectQuery(count, field, extra) {
+  const params = Array.from({ length: count }, (_, i) => `$p${i}: ID!, ${extra.replaceAll("#", String(i))}`);
+  const aliases = Array.from({ length: count }, (_, i) => `  r${i}: project(fullPath: $p${i}) { ${field(i)} }`);
+  return `query(${params.join(", ")}) {
+${aliases.join(`
+`)}
+}`;
+}
+async function mentioned(account, http, todos) {
+  const wanted = new Map;
+  for (const item of todos) {
+    if (MENTIONS.has(item.reason) && item.subject.kind === "pr") {
+      const number = item.subject.key.slice(item.subject.key.lastIndexOf("!") + 1);
+      wanted.set(item.subject.key, { repo: item.repo, number });
+    }
+  }
+  const answers = await Promise.all(chunked([...wanted.values()], CHUNK).map((chunk) => graphql2(account, http, perProjectQuery(chunk.length, (i) => `mergeRequest(iid: $i${i}) { ${MR_FIELDS} }`, "$i#: String!"), Object.fromEntries(chunk.flatMap((mr, i) => [
+    [`p${i}`, mr.repo.path],
+    [`i${i}`, mr.number]
+  ])), MentionedSchema)));
+  const mrs = [];
+  for (const answer of answers) {
+    if (!answer.ok)
+      return answer;
+    for (const project of Object.values(answer.value)) {
+      const mr = project?.mergeRequest ?? null;
+      if (mr !== null && mr.state === "opened")
+        mrs.push(mr);
+    }
+  }
+  return ok(mrs);
+}
+async function list(account, http, query) {
+  const searched = query.roles.flatMap((role) => {
+    const listName = ROLE_LISTS[role];
+    return listName === null ? [] : [{ role, listName }];
+  });
+  const wantsMentions = query.roles.includes("mentioned");
+  const [found, todos] = await Promise.all([
+    Promise.all(searched.map(({ listName }) => everyPage(account, http, roleQuery(listName), MrSchema))),
+    query.inbox || wantsMentions ? everyPage(account, http, TODOS_QUERY, TodoSchema) : Promise.resolve(ok([]))
+  ]);
+  if (!todos.ok)
+    return todos;
+  const items = todos.value.flatMap((todo) => {
+    const item = toItem(account, todo);
+    return item === null ? [] : [item];
+  });
+  const byId = new Map;
+  const add = (mr, role) => {
+    const known = byId.get(mr.id);
+    if (known === undefined)
+      byId.set(mr.id, { mr, roles: new Set([role]) });
+    else
+      known.roles.add(role);
+  };
+  for (const [i, answer] of found.entries()) {
+    if (!answer.ok)
+      return answer;
+    const role = searched[i]?.role;
+    if (role !== undefined)
+      for (const mr of answer.value)
+        add(mr, role);
+  }
+  if (wantsMentions) {
+    const mrs = await mentioned(account, http, items);
+    if (!mrs.ok)
+      return mrs;
+    for (const mr of mrs.value)
+      add(mr, "mentioned");
+  }
+  return ok({
+    prs: [...byId.values()].map(({ mr, roles }) => toPullRequest2(account, mr, roles)),
+    inbox: query.inbox ? items : []
+  });
+}
+var perBranchVariables = (refs) => Object.fromEntries(refs.flatMap((ref, i) => [
+  [`p${i}`, ref.repo.path],
+  [`b${i}`, ref.branch]
+]));
+async function branchPrs2(account, http, refs) {
+  const answers = await Promise.all(chunked(refs, CHUNK).map((chunk) => graphql2(account, http, perProjectQuery(chunk.length, (i) => `mergeRequests(sourceBranches: [$b${i}], state: opened, first: ${BRANCH_MRS}) { nodes { ${MR_FIELDS} } }`, "$b#: String!"), perBranchVariables(chunk), BranchMrsSchema)));
+  const prs = [];
+  for (const answer of answers) {
+    if (!answer.ok)
+      return answer;
+    for (const project of Object.values(answer.value)) {
+      for (const mr of project?.mergeRequests.nodes ?? [])
+        prs.push(toPullRequest2(account, mr, new Set));
+    }
+  }
+  return ok(prs);
+}
+async function branchCi2(account, http, refs) {
+  const chunks = chunked(refs, CHUNK);
+  const answers = await Promise.all(chunks.map((chunk) => graphql2(account, http, perProjectQuery(chunk.length, (i) => `repository { commit(ref: $b${i}) { webUrl latestPipeline(ref: $b${i}) { status path } } }`, "$b#: String!"), perBranchVariables(chunk), BranchCiSchema2)));
+  const branches = [];
+  for (const [c, answer] of answers.entries()) {
+    if (!answer.ok)
+      return answer;
+    for (const [i, ref] of (chunks[c] ?? []).entries()) {
+      const commit = answer.value[`r${i}`]?.repository?.commit ?? null;
+      if (commit !== null)
+        branches.push({
+          ref,
+          url: commit.webUrl,
+          ci: toCi2(account, commit.latestPipeline, commit.webUrl)
+        });
+    }
+  }
+  return ok(branches);
+}
+function toJobs2(account, repo, pipeline) {
+  if (pipeline === null)
+    return [];
+  const origin = webOrigin(account);
+  const pipelineUrl = pipeline.path === null ? origin : `${origin}${pipeline.path}`;
+  return (pipeline.jobs?.nodes ?? []).flatMap((job) => {
+    if (job.id === null)
+      return [];
+    const failedFreely = job.status === "FAILED" && job.allowFailure;
+    return [
+      {
+        id: `job:${idOf(job.id)}`,
+        name: job.name ?? "job",
+        group: job.stage?.name ?? null,
+        state: failedFreely ? "neutral" : STATUS[job.status ?? ""] ?? "neutral",
+        url: job.webPath === null ? pipelineUrl : `${origin}${job.webPath}`,
+        control: job.kind === "BRIDGE" ? { kind: "external" } : { kind: "run", repo, runId: idOf(pipeline.id), jobId: idOf(job.id) }
+      }
+    ];
+  });
+}
+var toComment2 = (note, fallbackUrl) => ({
+  author: note.author?.username ?? "ghost",
+  body: note.body,
+  createdAt: note.createdAt,
+  url: note.url ?? fallbackUrl
+});
+function toDiscussions2(discussions, url) {
+  return discussions.flatMap((discussion) => {
+    const notes = discussion.notes.nodes.filter((note) => !note.system);
+    const [first, ...rest] = notes;
+    if (first === undefined)
+      return [];
+    const { position } = first;
+    if (position !== null || discussion.resolvable)
+      return [
+        {
+          kind: "thread",
+          id: discussion.id,
+          path: position?.filePath ?? "",
+          line: position?.newLine ?? position?.oldLine ?? null,
+          resolved: discussion.resolved,
+          comments: [toComment2(first, url), ...rest.map((note) => toComment2(note, url))]
+        }
+      ];
+    return notes.map((note) => ({ kind: "comment", id: note.id, comment: toComment2(note, url) }));
+  });
+}
+async function detail2(account, http, pr) {
+  const answer = await graphql2(account, http, DETAIL_QUERY2, { p: pr.repo.path, i: String(pr.number) }, DetailSchema2);
+  if (!answer.ok)
+    return answer;
+  const mr = answer.value.project?.mergeRequest ?? null;
+  if (mr === null)
+    return err({ kind: "http", status: 404, message: "the PR is gone" });
+  return ok({
+    body: mr.description ?? "",
+    discussions: toDiscussions2(mr.discussions.nodes, pr.url),
+    jobs: toJobs2(account, pr.repo, mr.headPipeline)
+  });
+}
+async function branchDetail2(account, http, ref) {
+  const answer = await graphql2(account, http, BRANCH_DETAIL_QUERY2, { p: ref.repo.path, b: ref.branch }, BranchDetailSchema2);
+  if (!answer.ok)
+    return answer;
+  const commit = answer.value.project?.repository?.commit ?? null;
+  if (commit === null)
+    return err({ kind: "http", status: 404, message: "the branch is gone" });
+  return ok({
+    body: null,
+    discussions: [],
+    jobs: toJobs2(account, ref.repo, commit.latestPipeline)
+  });
+}
+async function log2(account, ports, job) {
+  const { control } = job;
+  if (control.kind !== "run")
+    return { kind: "browser", url: job.url, error: null };
+  const answer = await ports.http({
+    method: "GET",
+    url: `${projectApi(account, control.repo)}/jobs/${control.jobId}/trace`,
+    headers: {}
+  });
+  const text = answer.ok ? bodyOf(answer.value) : answer;
+  return text.ok ? { kind: "text", text: text.value } : { kind: "browser", url: job.url, error: text.error };
+}
+var mrApi = (account, pr) => `${projectApi(account, pr.repo)}/merge_requests/${pr.number}`;
+var HEAD_MOVED2 = 409;
+var gitlab = {
+  list,
+  branchPrs: branchPrs2,
+  branchCi: branchCi2,
+  detail: detail2,
+  branchDetail: branchDetail2,
+  log: log2,
+  async merge(account, http, pr, method, deleteBranch) {
+    const merged = await send(http, HEADERS2, "PUT", `${mrApi(account, pr)}/merge`, {
+      sha: pr.head.sha,
+      squash: method === "squash",
+      should_remove_source_branch: deleteBranch
+    });
+    if (!merged.ok && merged.error.kind === "http" && merged.error.status === HEAD_MOVED2)
+      return err({ kind: "changed" });
+    return merged;
+  },
+  async approve(account, http, pr) {
+    return send(http, HEADERS2, "POST", `${mrApi(account, pr)}/approve`, { sha: pr.head.sha });
+  },
+  async comment(account, http, pr, body) {
+    return send(http, HEADERS2, "POST", `${mrApi(account, pr)}/notes`, { body });
+  },
+  async markRead(account, http, threads) {
+    const answers = await Promise.all(threads.map(async (id) => send(http, HEADERS2, "POST", `${account.api}/todos/${id}/mark_as_done`)));
+    return answers.find((answer) => !answer.ok) ?? ok(undefined);
+  },
+  async retry(account, http, job, scope) {
+    const { repo, runId, jobId } = job.control;
+    const path = scope === "failed" ? `pipelines/${runId}/retry` : `jobs/${jobId}/retry`;
+    return send(http, HEADERS2, "POST", `${projectApi(account, repo)}/${path}`);
+  },
+  async cancel(account, http, job) {
+    const { repo, runId } = job.control;
+    return send(http, HEADERS2, "POST", `${projectApi(account, repo)}/pipelines/${runId}/cancel`);
+  },
+  pullRef: (number) => `refs/merge-requests/${number}/head`
 };
 
 // src/core/forges/adapter.ts
 var ADAPTERS = {
   github,
-  gitlab: null,
+  gitlab,
   forgejo: null
 };
 function adapterFor(forge) {
@@ -7803,7 +8383,7 @@ function defaultApi(forge, host) {
 }
 var AccountSchema = strictObject({
   id: AccountIdSchema,
-  forge: _enum(FORGE_KINDS).refine((forge) => forge === "github", "gitlab and forgejo are coming in M2"),
+  forge: _enum(FORGE_KINDS).refine((forge) => forge !== "forgejo", "forgejo is coming in M2"),
   host: HostSchema,
   api: url({ protocol: /^https?$/ }).transform((api) => api.replace(/\/+$/, "")).optional(),
   token_command: ArgvSchema,
@@ -8700,7 +9280,7 @@ function extra(view, handlers, slots, t) {
       throw new Error("unknown detail view");
   }
 }
-function detail2(shown, fetched, handlers, slots, t) {
+function detail3(shown, fetched, handlers, slots, t) {
   if (shown === null) {
     return v_flex2().p(16).text_color(t.muted_foreground).child("Select a pull request.");
   }
@@ -8811,7 +9391,7 @@ function body(view, handlers, t) {
       throw new Error("unknown log view");
   }
 }
-function log2(job, view, handlers, actions, status, t) {
+function log3(job, view, handlers, actions, status, t) {
   const mark = ciMark(job.state, t);
   return v_flex4().flex_1().min_h(0).child(h_flex4().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", "← Back  esc", handlers.back, t)).child(div5().flex_none().text_color(mark.color).child(mark.glyph)).child(div5().flex_1().min_w(0).truncate().font_semibold().child(job.name)).when(view.kind === "text", (el) => el.child(button("forge-log-copy", "Copy  c", (cx) => {
     if (view.kind === "text")
@@ -9323,7 +9903,7 @@ class Forge extends View {
       this.menu = null;
     const shown = selected === null ? null : detailView(input.accounts, selected, now);
     const cursorJob = this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
-    const pane = detail2(shown, fetched, {
+    const pane = detail3(shown, fetched, {
       pickJob: (job, clickCx) => this.pickJob(job, clickCx),
       toggleThread: (id, clickCx) => this.toggleThread(id, clickCx),
       cursor: this.keyFocus === "detail" ? this.cursor : null
@@ -9387,7 +9967,7 @@ class Forge extends View {
         log: true
       };
       const fetchedJob = this.fetchedJob(openLog.job.id) ?? openLog.job;
-      return log2(job, shown, {
+      return log3(job, shown, {
         scroll: handles.logScroll,
         back: (clickCx) => {
           this.openLog = null;

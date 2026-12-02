@@ -33,6 +33,11 @@ test.each([
 });
 
 describe("parseConfig", () => {
+  test("reads a GitLab account", () => {
+    const gl = { id: "gl", forge: "gitlab", host: "gitlab.com", token_command: ["glab"] };
+    expect(config({ accounts: [gl] }).accounts[0]?.api).toBe("https://gitlab.com/api/v4");
+  });
+
   test("fills every default", () => {
     expect(config({ accounts: [gh] })).toEqual({
       pollSeconds: 60,
@@ -122,12 +127,7 @@ describe("parseConfig", () => {
     ["a typo", { accounts: [gh], pol_seconds: 5 }, ["pol_seconds"]],
     ["an unknown forge", { accounts: [{ ...gh, forge: "bitbucket" }] }, ["accounts[0].forge"]],
     [
-      "gitlab in M1",
-      { accounts: [{ ...gh, forge: "gitlab" }] },
-      ["accounts[0].forge", "coming in M2"],
-    ],
-    [
-      "forgejo in M1",
+      "forgejo before it is built",
       { accounts: [{ ...gh, forge: "forgejo" }] },
       ["accounts[0].forge", "coming in M2"],
     ],

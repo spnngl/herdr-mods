@@ -38,7 +38,7 @@ const JOB: ControlledJob = {
   group: "CI",
   state: "failure",
   url: "https://github.com/org/repo/actions/runs/2/job/3",
-  control: { kind: "github-actions", repo: REPO, runId: 2, jobId: 3 },
+  control: { kind: "run", repo: REPO, runId: 2, jobId: 3 },
 };
 
 const NO_CONTENT: HttpResponse = { status: 204, text: "" };

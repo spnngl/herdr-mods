@@ -168,9 +168,12 @@ export interface BranchCi {
 
 /** How a job can be driven from the mod. */
 export type JobControl =
-  /** A GitHub Actions job: its log is readable, and later rerunnable. */
+  /**
+   * A job of a run the forge drives (a GitHub Actions workflow run, a GitLab
+   * pipeline): its log is readable, the job and the run rerunnable.
+   */
   | {
-      readonly kind: "github-actions";
+      readonly kind: "run";
       readonly repo: RepoRef;
       readonly runId: number;
       readonly jobId: number;

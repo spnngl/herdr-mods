@@ -68,9 +68,7 @@ export function defaultApi(forge: ForgeKind, host: string): string {
 const AccountSchema = z
   .strictObject({
     id: AccountIdSchema,
-    forge: z
-      .enum(FORGE_KINDS)
-      .refine((forge) => forge === "github", "gitlab and forgejo are coming in M2"),
+    forge: z.enum(FORGE_KINDS).refine((forge) => forge !== "forgejo", "forgejo is coming in M2"),
     host: HostSchema,
     api: z
       .url({ protocol: /^https?$/ })

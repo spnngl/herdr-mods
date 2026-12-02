@@ -1,0 +1,133 @@
+import { z } from "zod";
+import type { ForgeError } from "../model";
+import type { Http, HttpRequest } from "../ports";
+import { err, ok } from "../result";
+import type { Result } from "../result";
+
+/** Why a forge refused, in the shapes GitHub and GitLab answer. */
+const RefusalSchema = z.union([
+  // GitHub, and GitLab's plain refusals: `errors` says why when `message` is only the status text.
+  z.object({
+    message: z.string(),
+    errors: z
+      .array(
+        z.union([
+          z.string(),
+          z
+            .object({ message: z.string().optional(), code: z.string().optional() })
+            .transform((item) => item.message ?? item.code ?? ""),
+        ]),
+      )
+      .catch([])
+      .optional(),
+  }),
+  // GitLab validation: `{"message": {"base": ["..."]}}` or `{"message": ["..."]}`.
+  z
+    .object({ message: z.union([z.array(z.string()), z.record(z.string(), z.array(z.string()))]) })
+    .transform(({ message }) => ({
+      message: Array.isArray(message)
+        ? message.join("; ")
+        : Object.entries(message)
+            .map(([field, why]) =>
+              field === "base" ? why.join("; ") : `${field} ${why.join("; ")}`,
+            )
+            .join("; "),
+      errors: [],
+    })),
+  // GitLab OAuth and some API refusals.
+  z
+    .object({ error: z.string(), error_description: z.string().optional() })
+    .transform(({ error, error_description }) => ({
+      message: error_description ?? error,
+      errors: [],
+    })),
+]);
+
+function errorMessage(text: string): string {
+  try {
+    const parsed = RefusalSchema.safeParse(JSON.parse(text));
+    if (parsed.success) {
+      const { message, errors = [] } = parsed.data;
+      const details = errors.filter((why) => why !== "");
+      return details.length === 0 ? message : `${message}: ${details.join("; ")}`;
+    }
+  } catch {
+    // Not JSON: fall through to the text.
+  }
+  // A proxy's HTML page, such as nginx's 502: its title, else its text on one line.
+  const title = /<title>([^<]*)<\/title>/i.exec(text)?.[1]?.trim() ?? "";
+  if (title !== "") return title;
+  return text
+    .replaceAll(/<[^>]*>/g, " ")
+    .replaceAll(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
+}
+
+/** The body of a 2xx answer, or why there is none. */
+export function bodyOf(answer: {
+  readonly status: number;
+  readonly text: string;
+}): Result<string, ForgeError> {
+  const { status, text } = answer;
+  if (status === 401) return err({ kind: "auth" });
+  if ((status === 403 || status === 429) && /rate limit|retry later/i.test(text))
+    return err({ kind: "rate_limited" });
+  if (status < 200 || status > 299)
+    return err({ kind: "http", status, message: errorMessage(text) });
+  return ok(text);
+}
+
+/** A request whose JSON answer `schema` parses. */
+export async function call<T>(
+  http: Http,
+  request: HttpRequest,
+  schema: z.ZodType<T>,
+): Promise<Result<T, ForgeError>> {
+  const answer = await http(request);
+  if (!answer.ok) return answer;
+  const text = bodyOf(answer.value);
+  if (!text.ok) return text;
+  let body: unknown;
+  try {
+    body = JSON.parse(text.value);
+  } catch {
+    return err({
+      kind: "schema",
+      message: `${request.url} answered with something that is not JSON`,
+    });
+  }
+  const parsed = schema.safeParse(body);
+  return parsed.success
+    ? ok(parsed.data)
+    : err({ kind: "schema", message: z.prettifyError(parsed.error) });
+}
+
+/** Sends a write whose answer is not worth reading. */
+export async function send(
+  http: Http,
+  headers: Readonly<Record<string, string>>,
+  method: HttpRequest["method"],
+  url: string,
+  body?: Readonly<Record<string, string | boolean>>,
+): Promise<Result<void, ForgeError>> {
+  const answer = await http(
+    body === undefined
+      ? { method, url, headers }
+      : {
+          method,
+          url,
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+  );
+  if (!answer.ok) return answer;
+  const text = bodyOf(answer.value);
+  return text.ok ? ok(undefined) : text;
+}
+
+/** `items` cut into runs of `size`, the last one shorter. */
+export const chunked = <T>(items: readonly T[], size: number): T[][] =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
+    items.slice(i * size, (i + 1) * size),
+  );

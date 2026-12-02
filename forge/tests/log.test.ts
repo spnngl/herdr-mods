@@ -4,6 +4,8 @@ import { LOG_LINES, keepTail, logLines, logView } from "../src/core/log";
 import type { ForgeError, LogResult } from "../src/core/model";
 
 const ESC = "\u001B";
+/** A GitLab runner's stamp of a line, for stream O (stdout) or E (stderr). */
+const stamp = (stream: string) => `2026-12-02T21:13:03.641558Z 00${stream}`;
 
 describe("logLines", () => {
   test("drops colors, timestamps, the byte order mark and group ends", () => {
@@ -24,6 +26,33 @@ describe("logLines", () => {
       { text: "Process completed with exit code 1.", tone: "error" },
       { text: "plain ##[error] in the middle", tone: "plain" },
     ]);
+  });
+
+  test("reads a GitLab runner's trace", () => {
+    const text = [
+      `${stamp("O")} ${ESC}[0KRunning with gitlab-runner 18.0`,
+      `${stamp("O")} section_start:1764710000:prepare_script\r${ESC}[0K`,
+      `${stamp("O")}+${ESC}[0K${ESC}[36;1mPreparing the environment${ESC}[0;m`,
+      `${stamp("O")} Downloading 10%\rDownloading 100%\r  `,
+      `${stamp("E")} ERROR: Job failed: exit code 1`,
+      `${stamp("O")} WARNING: cache not found`,
+      `${stamp("O")} section_end:1764710010:prepare_script\r${ESC}[0K`,
+      `${stamp("O")} section_start:1764710011:quiet\r${ESC}[0K`,
+      `${stamp("O")} half`,
+      `${stamp("O")}+ a line`,
+    ].join("\n");
+    expect(logLines(text)).toEqual([
+      { text: "Running with gitlab-runner 18.0", tone: "plain" },
+      { text: "Preparing the environment", tone: "group" },
+      { text: "Downloading 100%", tone: "plain" },
+      { text: "ERROR: Job failed: exit code 1", tone: "error" },
+      { text: "WARNING: cache not found", tone: "warning" },
+      { text: "half a line", tone: "plain" },
+    ]);
+  });
+
+  test("starts a line when a trace opens with a continuation", () => {
+    expect(logLines("2026-12-02T21:13:03Z 00O+rest")).toEqual([{ text: "rest", tone: "plain" }]);
   });
 
   test("keeps the last lines", () => {
