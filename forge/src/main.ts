@@ -22,6 +22,7 @@ import {
   armedFor,
   disarm,
   jobActions,
+  JOB_KEYS,
   offers,
   press,
   settle,
@@ -185,7 +186,7 @@ export default class Forge extends View {
   }
 
   private filterInput(): InputState {
-    const input = InputState.new({ placeholder: "Filter: repo, title, author, #N" });
+    const input = InputState.new({ placeholder: "Filter: repo, title, author, #N or !N" });
     input.on("change", (_event, cx) => {
       this.filter = input.value();
       cx.notify();
@@ -298,12 +299,12 @@ export default class Forge extends View {
     return true;
   }
 
-  /** `R` and `C` on a job. */
+  /** `P`, `R` and `C` on a job. */
   private jobKey(key: string, job: Job, cx: Context): boolean {
     const { target } = this;
-    if (target === null || (key !== "R" && key !== "C")) return false;
-    const { retry, cancel } = jobActions(job);
-    const action = key === "R" ? retry : cancel;
+    const kind = JOB_KEYS.find(([, jobKey]) => jobKey === key)?.[0];
+    if (target === null || kind === undefined) return false;
+    const action = jobActions(job)[kind];
     if (action !== null) this.pressAction(target, action, cx);
     return true;
   }
@@ -754,8 +755,7 @@ export default class Forge extends View {
   }
 
   private jobButtons(job: Job, t: Theme): Element | null {
-    const { retry, cancel } = jobActions(job);
-    return jobButtons([retry, cancel], this.armed(), this.actionHandlers(null, null), t);
+    return jobButtons(jobActions(job), this.armed(), this.actionHandlers(null, null), t);
   }
 
   /** The log, or the list beside the detail pane, or a narrow copy's one screen. */

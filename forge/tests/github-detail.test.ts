@@ -15,6 +15,7 @@ const PR: PullRequest = {
   account: gh.id,
   id: "PR_7",
   number: 7,
+  numberLabel: "#7",
   title: "Seven",
   url: PR_URL,
   author: "me",
@@ -231,7 +232,7 @@ describe("detail", () => {
         group: "CI",
         state: "success",
         url: "https://github.com/runs/1",
-        control: { kind: "run", repo: REPO, runId: 11, jobId: 1 },
+        control: { kind: "run", repo: REPO, runId: 11, jobId: 1, playable: false },
       },
       {
         id: "check:2",
@@ -407,7 +408,7 @@ const ACTIONS_JOB: Job = {
   group: "CI",
   state: "failure",
   url: "https://github.com/org/repo/actions/runs/11/job/42",
-  control: { kind: "run", repo: REPO, runId: 11, jobId: 42 },
+  control: { kind: "run", repo: REPO, runId: 11, jobId: 42, playable: false },
 };
 const LOG_URL = "https://api.github.com/repos/org/repo/actions/jobs/42/logs";
 const BLOB = "https://blob.example/log?sig=1";

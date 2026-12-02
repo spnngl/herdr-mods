@@ -33,6 +33,7 @@ export type Action =
   | { readonly kind: "read"; readonly threads: readonly string[] }
   | { readonly kind: "retry"; readonly job: ControlledJob; readonly scope: RetryScope }
   | { readonly kind: "cancel"; readonly job: ControlledJob }
+  | { readonly kind: "play"; readonly job: ControlledJob }
   /**
    * Checks the subject out in a worktree, and starts the agent on `prompt`
    * there. `detail` is what the prompt quotes; `clone` is set once asked to
@@ -86,7 +87,8 @@ export function actionId(action: Action): string {
     case "retry":
       return `retry:${action.scope}:${action.job.id}`;
     case "cancel":
-      return `cancel:${action.job.id}`;
+    case "play":
+      return `${action.kind}:${action.job.id}`;
     case "handoff":
       return handoffId(action.prompt);
     case "approve":
@@ -196,12 +198,14 @@ export function actionLabel(action: Action, asking: boolean): string {
       return action.deleteBranch ? `${into} and delete ${action.pr.head.branch}?` : `${into}?`;
     }
     case "approve":
-      return asking ? `Approve #${action.pr.number}?` : "Approve";
+      return asking ? `Approve ${action.pr.numberLabel}?` : "Approve";
     case "retry":
       if (action.scope === "failed") return asking ? "Re-run failed jobs?" : "Re-run failed";
       return asking ? `Re-run ${action.job.name}?` : "Re-run";
     case "cancel":
       return asking ? "Cancel the run?" : "Cancel run";
+    case "play":
+      return asking ? `Start ${action.job.name}?` : "Start";
     case "comment":
       return "Comment";
     case "read":
@@ -223,6 +227,7 @@ const RUNNING: Readonly<Record<Action["kind"], string>> = {
   read: "Marking read…",
   retry: "Re-running…",
   cancel: "Canceling…",
+  play: "Starting…",
   handoff: "Preparing…",
 };
 
@@ -233,6 +238,7 @@ const DONE: Readonly<Record<Action["kind"], string>> = {
   read: "Marked read ✓",
   retry: "Re-run started ✓",
   cancel: "Cancel sent ✓",
+  play: "Started ✓",
   handoff: "Agent started ✓",
 };
 
@@ -387,24 +393,45 @@ export function offers(target: ActionTarget | null, input: OfferInput): Offers {
   };
 }
 
-/** Re-run and cancel for a job: re-run once it finished, cancel while it waits or runs. */
-export function jobActions(job: Job): {
+/** What a job's run allows. */
+export interface JobActions {
   readonly retry: Action | null;
   readonly cancel: Action | null;
-} {
-  if (!controlled(job)) return { retry: null, cancel: null };
+  readonly play: Action | null;
+}
+
+const NO_JOB_ACTIONS: JobActions = { retry: null, cancel: null, play: null };
+
+/** Each job action and its key, in button order. */
+export const JOB_KEYS: readonly (readonly [keyof JobActions, string])[] = [
+  ["play", "P"],
+  ["retry", "R"],
+  ["cancel", "C"],
+];
+
+/**
+ * Re-run once it finished, cancel while it waits or runs, and start a manual
+ * job the forge lets you play.
+ */
+export function jobActions(job: Job): JobActions {
+  if (!controlled(job)) return NO_JOB_ACTIONS;
   switch (job.state) {
     case "queued":
     case "running":
+      return { ...NO_JOB_ACTIONS, cancel: { kind: "cancel", job } };
     case "manual":
-      return { retry: null, cancel: { kind: "cancel", job } };
+      return {
+        ...NO_JOB_ACTIONS,
+        cancel: { kind: "cancel", job },
+        play: job.control.playable ? { kind: "play", job } : null,
+      };
     case "failure":
     case "canceled":
-      return { retry: { kind: "retry", job, scope: "failed" }, cancel: null };
+      return { ...NO_JOB_ACTIONS, retry: { kind: "retry", job, scope: "failed" } };
     case "success":
     case "skipped":
     case "neutral":
-      return { retry: { kind: "retry", job, scope: "job" }, cancel: null };
+      return { ...NO_JOB_ACTIONS, retry: { kind: "retry", job, scope: "job" } };
     default:
       job.state satisfies never;
       throw new Error("unknown CI state");

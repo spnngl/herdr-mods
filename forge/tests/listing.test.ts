@@ -142,6 +142,7 @@ describe("fetchListing", () => {
       account: gh.id,
       id: `id${number}`,
       number,
+      numberLabel: `#${number}`,
       title: `PR ${number}`,
       url: `https://github.com/org/repo/pull/${number}`,
       author: "me",
@@ -208,6 +209,7 @@ describe("fetchListing", () => {
       markRead: notListing,
       retry: notListing,
       cancel: notListing,
+      play: notListing,
       pullRef: () => {
         throw new Error("not a listing call");
       },

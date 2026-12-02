@@ -96,6 +96,8 @@ export interface PullRequest {
   /** The forge's own id (a GraphQL node id on GitHub). */
   readonly id: string;
   readonly number: number;
+  /** The number as the forge writes it: `#12`, or `!12` on GitLab. */
+  readonly numberLabel: string;
   readonly title: string;
   readonly url: string;
   readonly author: string;
@@ -177,6 +179,8 @@ export type JobControl =
       readonly repo: RepoRef;
       readonly runId: number;
       readonly jobId: number;
+      /** A manual job you may start: GitLab's play. */
+      readonly playable: boolean;
     }
   /** A status or check from another CI: the browser only. */
   | { readonly kind: "external" };

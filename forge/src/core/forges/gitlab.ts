@@ -78,7 +78,7 @@ const TODOS_QUERY = `query($after: String) {
 
 const PIPELINE_FIELDS = `id status path
           jobs(first: ${PIPELINE_JOBS}, retried: false) {
-            nodes { id kind name status allowFailure webPath stage { name } }
+            nodes { id kind name status allowFailure playable webPath stage { name } }
           }`;
 
 const DETAIL_QUERY = `query($p: ID!, $i: String!) {
@@ -198,6 +198,7 @@ const JobSchema = z.object({
   name: z.string().nullable(),
   status: z.string().nullable(),
   allowFailure: z.boolean(),
+  playable: z.boolean(),
   webPath: z.string().nullable(),
   stage: z.object({ name: z.string().nullable() }).nullable(),
 });
@@ -413,6 +414,7 @@ function toPullRequest(account: Account, mr: Mr, roles: ReadonlySet<Role>): Pull
     account: account.id,
     id: mr.id,
     number,
+    numberLabel: `!${number}`,
     title: mr.title,
     url: mr.webUrl,
     author: mr.author?.username ?? "ghost",
@@ -666,7 +668,13 @@ function toJobs(account: Account, repo: RepoRef, pipeline: DetailPipeline | null
         control:
           job.kind === "BRIDGE"
             ? { kind: "external" }
-            : { kind: "run", repo, runId: idOf(pipeline.id), jobId: idOf(job.id) },
+            : {
+                kind: "run",
+                repo,
+                runId: idOf(pipeline.id),
+                jobId: idOf(job.id),
+                playable: job.playable,
+              },
       },
     ];
   });
@@ -810,6 +818,10 @@ export const gitlab: Adapter = {
   async cancel(account, http, job) {
     const { repo, runId } = job.control;
     return send(http, HEADERS, "POST", `${projectApi(account, repo)}/pipelines/${runId}/cancel`);
+  },
+  async play(account, http, job) {
+    const { repo, jobId } = job.control;
+    return send(http, HEADERS, "POST", `${projectApi(account, repo)}/jobs/${jobId}/play`);
   },
   pullRef: (number) => `refs/merge-requests/${number}/head`,
 };

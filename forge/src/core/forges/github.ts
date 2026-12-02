@@ -448,6 +448,7 @@ function toPullRequest(account: Account, node: PrNode, roles: ReadonlySet<Role>)
     account: account.id,
     id: node.id,
     number: node.number,
+    numberLabel: `#${node.number}`,
     title: node.title,
     url: node.url,
     author: node.author?.login ?? "ghost",
@@ -697,7 +698,13 @@ function toJobs(account: Account, checks: Checks, statusUrl: string): Job[] {
           control:
             workflow === null
               ? { kind: "external" }
-              : { kind: "run", repo, runId: workflow.databaseId, jobId: run.databaseId },
+              : {
+                  kind: "run",
+                  repo,
+                  runId: workflow.databaseId,
+                  jobId: run.databaseId,
+                  playable: false,
+                },
         },
       });
     }
@@ -941,5 +948,8 @@ export const github: Adapter = {
   async cancel(account, http, job) {
     return send(http, HEADERS, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
   },
+  // No GitHub job is playable: a waiting deployment is approved on its page.
+  play: async () =>
+    err({ kind: "http", status: 501, message: "GitHub has no manual jobs to start" }),
   pullRef: (number) => `refs/pull/${number}/head`,
 };

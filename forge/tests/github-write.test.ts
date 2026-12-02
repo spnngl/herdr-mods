@@ -16,6 +16,7 @@ const PR: PullRequest = {
   account: gh.id,
   id: "PR_7",
   number: 7,
+  numberLabel: "#7",
   title: "Seven",
   url: "https://github.com/org/repo/pull/7",
   author: "me",
@@ -38,7 +39,7 @@ const JOB: ControlledJob = {
   group: "CI",
   state: "failure",
   url: "https://github.com/org/repo/actions/runs/2/job/3",
-  control: { kind: "run", repo: REPO, runId: 2, jobId: 3 },
+  control: { kind: "run", repo: REPO, runId: 2, jobId: 3, playable: false },
 };
 
 const NO_CONTENT: HttpResponse = { status: 204, text: "" };
@@ -155,6 +156,14 @@ describe("the other writes", () => {
     const { http, asked } = server({ status: 202, text: "{}" });
     expect(await github.cancel(gh, http, JOB)).toEqual(ok(undefined));
     expect(asked()).toEqual([`POST ${API}/repos/org/repo/actions/runs/2/cancel`]);
+  });
+
+  test("play is refused without a request: GitHub has no manual jobs", async () => {
+    const { http, asked } = server({ status: 200, text: "{}" });
+    expect(await github.play(gh, http, JOB)).toEqual(
+      err({ kind: "http", status: 501, message: "GitHub has no manual jobs to start" }),
+    );
+    expect(asked()).toEqual([]);
   });
 
   test.each([

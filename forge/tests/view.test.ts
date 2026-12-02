@@ -23,6 +23,7 @@ function pr(number: number, fields: Partial<PullRequest> = {}): PullRequest {
     account: gh.id,
     id: `id${number}`,
     number,
+    numberLabel: `#${number}`,
     title: `Title ${number}`,
     url: `https://github.com/org/repo/pull/${number}`,
     author: "me",
@@ -203,7 +204,11 @@ describe("listView", () => {
       ]),
       { sections: ["mine"] },
     );
-    expect(result.rows.map((row) => row.kind === "pr" && row.number)).toEqual([3, 2, 1]);
+    expect(result.rows.map((row) => row.kind === "pr" && row.numberLabel)).toEqual([
+      "#3",
+      "#2",
+      "#1",
+    ]);
   });
 
   test("sorts the inbox newest first", () => {
@@ -238,7 +243,7 @@ describe("listView", () => {
       id: "mine:gh:org/repo!4",
       key: prKey(gh.id, { host: "github.com", path: "org/repo" }, 4),
       repo: "org/repo",
-      number: 4,
+      numberLabel: "#4",
       title: "Title 4",
       author: "me",
       draft: true,
@@ -306,7 +311,17 @@ describe("listView", () => {
       ]),
       { sections: ["mine"], filter },
     );
-    expect(result.rows.map((row) => row.kind === "pr" && row.number)).toEqual(numbers);
+    expect(result.rows.map((row) => row.kind === "pr" && row.numberLabel)).toEqual(
+      numbers.map((number) => `#${number}`),
+    );
+  });
+
+  test.each(["!7", "#7"])("finds a GitLab MR by %s", (filter) => {
+    const result = view(listed([pr(7, { numberLabel: "!7" }), pr(8)]), {
+      sections: ["mine"],
+      filter,
+    });
+    expect(result.rows.map((row) => row.kind === "pr" && row.numberLabel)).toEqual(["!7"]);
   });
 
   test("filters the inbox on repo and title", () => {

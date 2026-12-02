@@ -33,7 +33,8 @@ export interface PrRow {
   readonly id: string;
   readonly key: PrKey;
   readonly repo: string;
-  readonly number: number;
+  /** `#12`, or `!12` on GitLab. */
+  readonly numberLabel: string;
   readonly title: string;
   readonly author: string;
   readonly draft: boolean;
@@ -201,14 +202,14 @@ const chipsOf = (spaces: Context["spaces"], has: (repos: SpaceRepos) => boolean)
 
 function prRows(section: Section, prs: readonly PullRequest[], cx: Context): PrRow[] {
   const shown = prs.filter((pr) =>
-    matches(cx.filter, pr.repo.path, pr.title, pr.author, `#${pr.number}`),
+    matches(cx.filter, pr.repo.path, pr.title, pr.author, pr.numberLabel, `#${pr.number}`),
   );
   return sorted(shown, byPriority).map((pr) => ({
     kind: "pr",
     id: `${section}:${pr.key}`,
     key: pr.key,
     repo: pr.repo.path,
-    number: pr.number,
+    numberLabel: pr.numberLabel,
     title: pr.title,
     author: pr.author,
     draft: pr.draft,
@@ -377,7 +378,7 @@ function prDetail(pr: PullRequest, row: PrRow, now: number): DetailView {
   const fork = pr.head.repo.path === pr.repo.path ? "" : `${pr.head.repo.path}:`;
   return {
     title: pr.draft ? `[draft] ${pr.title}` : pr.title,
-    ref: `${pr.repo.path}#${pr.number}`,
+    ref: `${pr.repo.path}${pr.numberLabel}`,
     url: pr.url,
     facts: [
       { label: "Author", value: pr.author },

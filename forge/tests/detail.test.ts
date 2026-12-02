@@ -114,7 +114,9 @@ const job = (id: string, group: string | null, state: CiState, external = false)
   group,
   state,
   url: `https://ci/${id}`,
-  control: external ? { kind: "external" } : { kind: "run", repo: REPO, runId: 1, jobId: 1 },
+  control: external
+    ? { kind: "external" }
+    : { kind: "run", repo: REPO, runId: 1, jobId: 1, playable: false },
 });
 
 describe("jobGroups", () => {
