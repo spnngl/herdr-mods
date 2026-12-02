@@ -27,8 +27,9 @@ file. The bundle is committed, so installing a mod needs no toolchain.
   outside only through injected ports (`Http`, `Exec`, `Clock`). Imports no
   `herdr`, `gpui-*`, `host/` or `ui/` (oxlint enforces it), and touches no
   runtime global. All bun tests target it.
-- `host/`: binds the ports to Herdr's `fetch` and `exec`. Holds the token
-  cache and the store: poller, snapshot, persisted state.
+- `host/`: binds the ports to Herdr's `fetch` and `exec`, and creates the
+  module's one config, token cache and store. The logic of all three is in
+  `core/`.
 - `ui/`: turns view models into elements and keys into intents. Holds no
   logic worth a test.
 - `main.ts`: the `View` Herdr loads. Parses props, wires host to ui.
