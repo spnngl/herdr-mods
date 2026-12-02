@@ -18,6 +18,7 @@ import type {
 import type { Http, LogPorts } from "../ports";
 import type { Result } from "../result";
 import { github } from "./github";
+import { gitlab } from "./gitlab";
 
 /** What a listing fetches: the searches by role, and the inbox or not. */
 export interface ListQuery {
@@ -96,10 +97,10 @@ export interface Adapter {
   pullRef(number: number): string;
 }
 
-/** `null` until M2. parseConfig refuses those forges, so nothing asks for them. */
+/** `null` until it is built. parseConfig refuses those forges, so nothing asks for them. */
 const ADAPTERS: Readonly<Record<ForgeKind, Adapter | null>> = {
   github,
-  gitlab: null,
+  gitlab,
   forgejo: null,
 };
 

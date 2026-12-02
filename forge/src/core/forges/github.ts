@@ -24,11 +24,12 @@ import type {
   Verdict,
   WriteError,
 } from "../model";
-import type { Http, HttpRequest, LogPorts } from "../ports";
+import type { Http, LogPorts } from "../ports";
 import { err, ok } from "../result";
 import { sorted } from "../sorted";
 import type { Result } from "../result";
 import type { Adapter } from "./adapter";
+import { bodyOf, call, chunked, send } from "./rest";
 
 const SEARCH_PAGE = 50;
 const INBOX_PAGE = 50;
@@ -361,81 +362,6 @@ const HEADERS = {
 export const graphqlUrl = (api: string): string =>
   api.endsWith("/api/v3") ? `${api.slice(0, -"/v3".length)}/graphql` : `${api}/graphql`;
 
-/** REST refusals: `errors` says why when `message` is only the status text. */
-const RestErrorSchema = z.object({
-  message: z.string(),
-  errors: z
-    .array(
-      z.union([
-        z.string(),
-        z
-          .object({ message: z.string().optional(), code: z.string().optional() })
-          .transform((item) => item.message ?? item.code ?? ""),
-      ]),
-    )
-    .catch([])
-    .optional(),
-});
-
-function errorMessage(text: string): string {
-  try {
-    const parsed = RestErrorSchema.safeParse(JSON.parse(text));
-    if (parsed.success) {
-      const { message, errors = [] } = parsed.data;
-      const details = errors.filter((why) => why !== "");
-      return details.length === 0 ? message : `${message}: ${details.join("; ")}`;
-    }
-  } catch {
-    // Not JSON: fall through to the text.
-  }
-  // A proxy's HTML page, such as nginx's 502: its title, else its text on one line.
-  const title = /<title>([^<]*)<\/title>/i.exec(text)?.[1]?.trim() ?? "";
-  if (title !== "") return title;
-  return text
-    .replaceAll(/<[^>]*>/g, " ")
-    .replaceAll(/\s+/g, " ")
-    .trim()
-    .slice(0, 200);
-}
-
-/** The body of a 2xx answer, or why there is none. */
-function bodyOf(answer: {
-  readonly status: number;
-  readonly text: string;
-}): Result<string, ForgeError> {
-  const { status, text } = answer;
-  if (status === 401) return err({ kind: "auth" });
-  if ((status === 403 || status === 429) && /rate limit/i.test(text))
-    return err({ kind: "rate_limited" });
-  if (status < 200 || status > 299)
-    return err({ kind: "http", status, message: errorMessage(text) });
-  return ok(text);
-}
-
-async function call<T>(
-  http: Http,
-  request: HttpRequest,
-  schema: z.ZodType<T>,
-): Promise<Result<T, ForgeError>> {
-  const answer = await http(request);
-  if (!answer.ok) return answer;
-  const text = bodyOf(answer.value);
-  if (!text.ok) return text;
-  let body: unknown;
-  try {
-    body = JSON.parse(text.value);
-  } catch {
-    return err({
-      kind: "schema",
-      message: `${request.url} answered with something that is not JSON`,
-    });
-  }
-  const parsed = schema.safeParse(body);
-  return parsed.success
-    ? ok(parsed.data)
-    : err({ kind: "schema", message: z.prettifyError(parsed.error) });
-}
-
 /**
  * A GraphQL query's `data`, or its `errors` as a `ForgeError`. With
  * `missing: "null"`, a repo or ref that does not exist is a `null` in `data`,
@@ -626,11 +552,6 @@ async function inbox(account: Account, http: Http): Promise<Result<InboxItem[], 
   return ok(items);
 }
 
-const chunked = <T>(items: readonly T[], size: number): T[][] =>
-  Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
-    items.slice(i * size, (i + 1) * size),
-  );
-
 /** A GitHub repo path is always `owner/name`. */
 function ownerAndName(repo: RepoRef): { owner: string; name: string } {
   const slash = repo.path.indexOf("/");
@@ -776,7 +697,7 @@ function toJobs(account: Account, checks: Checks, statusUrl: string): Job[] {
           control:
             workflow === null
               ? { kind: "external" }
-              : { kind: "github-actions", repo, runId: workflow.databaseId, jobId: run.databaseId },
+              : { kind: "run", repo, runId: workflow.databaseId, jobId: run.databaseId },
         },
       });
     }
@@ -882,7 +803,7 @@ const REDIRECT_REFUSED = /^cross-origin redirect from \S+ to (\S+) refused becau
  */
 async function log(account: Account, ports: LogPorts, job: Job): Promise<LogResult> {
   const { control } = job;
-  if (control.kind !== "github-actions") return { kind: "browser", url: job.url, error: null };
+  if (control.kind !== "run") return { kind: "browser", url: job.url, error: null };
   const path = `repos/${control.repo.path}/actions/jobs/${control.jobId}/logs`;
   const direct = await ports.http({
     method: "GET",
@@ -919,28 +840,6 @@ async function log(account: Account, ports: LogPorts, job: Job): Promise<LogResu
   return { kind: "browser", url: job.url, error };
 }
 
-/** Sends a write; GitHub answers with nothing worth reading. */
-async function send(
-  http: Http,
-  method: HttpRequest["method"],
-  url: string,
-  body?: Readonly<Record<string, string>>,
-): Promise<Result<void, ForgeError>> {
-  const answer = await http(
-    body === undefined
-      ? { method, url, headers: HEADERS }
-      : {
-          method,
-          url,
-          headers: { ...HEADERS, "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        },
-  );
-  if (!answer.ok) return answer;
-  const text = bodyOf(answer.value);
-  return text.ok ? ok(undefined) : text;
-}
-
 const repoApi = (account: Account, repo: RepoRef): string => `${account.api}/repos/${repo.path}`;
 
 /** GitHub refuses a merge whose `sha` is no longer the head with 409. */
@@ -955,10 +854,16 @@ async function merge(
   method: MergeMethod,
   deleteBranch: boolean,
 ): Promise<Result<void, WriteError>> {
-  const merged = await send(http, "PUT", `${repoApi(account, pr.repo)}/pulls/${pr.number}/merge`, {
-    merge_method: method,
-    sha: pr.head.sha,
-  });
+  const merged = await send(
+    http,
+    HEADERS,
+    "PUT",
+    `${repoApi(account, pr.repo)}/pulls/${pr.number}/merge`,
+    {
+      merge_method: method,
+      sha: pr.head.sha,
+    },
+  );
   if (!merged.ok)
     return merged.error.kind === "http" && merged.error.status === HEAD_MOVED
       ? err({ kind: "changed" })
@@ -967,6 +872,7 @@ async function merge(
   const ref = pr.head.branch.split("/").map(encodeURIComponent).join("/");
   const deleted = await send(
     http,
+    HEADERS,
     "DELETE",
     `${repoApi(account, pr.head.repo)}/git/refs/heads/${ref}`,
   );
@@ -982,7 +888,7 @@ async function markRead(
 ): Promise<Result<void, ForgeError>> {
   const answers = await Promise.all(
     threads.map(async (thread) =>
-      send(http, "PATCH", `${account.api}/notifications/threads/${thread}`),
+      send(http, HEADERS, "PATCH", `${account.api}/notifications/threads/${thread}`),
     ),
   );
   return answers.find((answer) => !answer.ok) ?? ok(undefined);
@@ -1008,15 +914,21 @@ export const github: Adapter = {
   log,
   merge,
   async approve(account, http, pr) {
-    return send(http, "POST", `${repoApi(account, pr.repo)}/pulls/${pr.number}/reviews`, {
+    return send(http, HEADERS, "POST", `${repoApi(account, pr.repo)}/pulls/${pr.number}/reviews`, {
       event: "APPROVE",
       commit_id: pr.head.sha,
     });
   },
   async comment(account, http, pr, body) {
-    return send(http, "POST", `${repoApi(account, pr.repo)}/issues/${pr.number}/comments`, {
-      body,
-    });
+    return send(
+      http,
+      HEADERS,
+      "POST",
+      `${repoApi(account, pr.repo)}/issues/${pr.number}/comments`,
+      {
+        body,
+      },
+    );
   },
   markRead,
   async retry(account, http, job, scope) {
@@ -1024,10 +936,10 @@ export const github: Adapter = {
       scope === "failed"
         ? `runs/${job.control.runId}/rerun-failed-jobs`
         : `jobs/${job.control.jobId}/rerun`;
-    return send(http, "POST", `${runApi(account, job)}/${path}`);
+    return send(http, HEADERS, "POST", `${runApi(account, job)}/${path}`);
   },
   async cancel(account, http, job) {
-    return send(http, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
+    return send(http, HEADERS, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
   },
   pullRef: (number) => `refs/pull/${number}/head`,
 };

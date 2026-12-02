@@ -17,6 +17,14 @@ export interface LogLine {
 const ANSI = /\u001B\[[0-?]*[ -/]*[@-~]/g;
 /** GitHub Actions stamps each line: `2026-11-20T06:38:42.4300812Z `. */
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?/;
+/**
+ * A GitLab runner stamps each line with its time and stream,
+ * `2026-12-02T21:13:03.641558Z 00O `, and `+` instead of the space when the
+ * line goes on from the one before.
+ */
+const RUNNER_STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z [0-9a-f]{2}[EO]([ +])/;
+/** GitLab folds a log in sections: `section_start:<time>:<name>[options]\r`, then its header. */
+const SECTION = /^section_(start|end):\d+:[^\r]*\r/;
 /** GitHub Actions workflow commands that mark a line, and the tone each gives it. */
 const MARKS: readonly (readonly [string, LogTone])[] = [
   ["##[error]", "error"],
@@ -24,12 +32,41 @@ const MARKS: readonly (readonly [string, LogTone])[] = [
   ["##[group]", "group"],
 ];
 
+/** The raw lines, a GitLab runner's continued lines joined to the line they go on. */
+function rawLines(text: string): string[] {
+  const lines: string[] = [];
+  for (const raw of text.replace(/^\uFEFF/, "").split("\n")) {
+    const stamp = RUNNER_STAMP.exec(raw);
+    const rest = stamp === null ? raw : raw.slice(stamp[0].length);
+    if (stamp?.[1] === "+" && lines.length > 0) lines[lines.length - 1] += rest;
+    else lines.push(rest);
+  }
+  return lines;
+}
+
+/** What a terminal shows of a line that returns to its start: the last thing written. */
+function shown(text: string): string {
+  const parts = text.split("\r");
+  for (let i = parts.length - 1; i > 0; i -= 1) {
+    const part = parts[i];
+    if (part !== undefined && part.trim() !== "") return part;
+  }
+  return parts[0] ?? "";
+}
+
 function toLine(raw: string): LogLine | null {
-  const text = raw.replace(ANSI, "").replace(TIMESTAMP, "").trimEnd();
+  let text = raw.replace(ANSI, "").replace(TIMESTAMP, "");
+  const section = SECTION.exec(text);
+  if (section !== null) text = text.slice(section[0].length);
+  text = shown(text).trimEnd();
+  if (section !== null)
+    return section[1] === "start" && text !== "" ? { text, tone: "group" } : null;
   if (text === "##[endgroup]") return null;
   for (const [mark, tone] of MARKS) {
     if (text.startsWith(mark)) return { text: text.slice(mark.length), tone };
   }
+  if (text.startsWith("ERROR:")) return { text, tone: "error" };
+  if (text.startsWith("WARNING:")) return { text, tone: "warning" };
   return { text, tone: "plain" };
 }
 
@@ -49,13 +86,10 @@ export function keepTail(result: LogResult, max: number = LOG_LINES): LogResult 
 
 /** The last `max` lines of a log, without colors, timestamps or group ends. */
 export function logLines(text: string, max: number = LOG_LINES): LogLine[] {
-  const lines = text
-    .replace(/^\uFEFF/, "")
-    .split(/\r?\n/)
-    .flatMap((raw) => {
-      const line = toLine(raw);
-      return line === null ? [] : [line];
-    });
+  const lines = rawLines(text).flatMap((raw) => {
+    const line = toLine(raw);
+    return line === null ? [] : [line];
+  });
   while (lines.at(-1)?.text === "") lines.pop();
   return lines.slice(-max);
 }

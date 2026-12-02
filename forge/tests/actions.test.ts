@@ -34,7 +34,7 @@ const JOB: ControlledJob = {
   group: "CI",
   state: "failure",
   url: "https://ci/3",
-  control: { kind: "github-actions", repo: REPO, runId: 2, jobId: 3 },
+  control: { kind: "run", repo: REPO, runId: 2, jobId: 3 },
 };
 
 type Armed = Extract<ActionState, { kind: "armed" }>;
