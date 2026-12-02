@@ -1,0 +1,56 @@
+# Recipes run in forge/. From the root: `just forge <recipe>`.
+
+herdr := env("HERDR_APP", "herdr-app")
+
+# The `dev` window's home. Its mods/forge is a copy, not a symlink: Herdr
+# watches its home, and the OS reports a change under a symlinked folder at
+# the link's target, outside that home, so a symlinked mod never hot-reloads.
+dev_home := ".dev/home"
+
+# The core keeps its sockets in its state folder on macOS, and a socket path
+# must fit in 103 bytes: a state folder inside this repo is too long.
+dev_state := "/var/tmp/herdr-forge-dev"
+dev_env := "HERDR_APP_HOME=\"$PWD/" + dev_home + "\" HC_SESSION=forge-dev XDG_STATE_HOME=" + dev_state
+
+# Bundle src/ into mods/forge/main.js, the file Herdr loads.
+build: (_bundle "mods/forge")
+
+# Types, tests, a fresh bundle equal to the committed one, and the app's own
+# load check (skipped in CI, which has no app).
+check:
+    bunx tsc --noEmit -p tsconfig.json
+    bunx tsc --noEmit -p tsconfig.test.json
+    bun test
+    just build
+    git diff --exit-code mods/forge/main.js
+    [ -n "${CI:-}" ] || {{ herdr }} check mods/forge
+
+# A second Herdr window on a scratch home and core session, like herdr-app's
+# scripts/sandbox: your real setup never sees the mod under development.
+dev: _dev_home (_bundle dev_home / "mods/forge")
+    {{ dev_env }} HERDR_APP_NO_SOUND=1 {{ herdr }}
+
+# Rebuild into the `dev` window on every save; it hot-reloads the mod.
+watch: _dev_home (_bundle dev_home / "mods/forge" "--watch")
+
+# Run a herdr-app command (do, status, shot, ls) against the `dev` window.
+[positional-arguments]
+app *args:
+    @{{ dev_env }} {{ herdr }} "$@"
+
+# Install the mod into your real setup. Use it once M1 works. Herdr loads a
+# symlinked mod at start only: restart Herdr after `just forge build`.
+link:
+    ln -s "$PWD/mods/forge" ~/.config/herdr-app/mods/forge
+
+_bundle dir *flags:
+    bun build src/main.ts --outfile {{ dir }}/main.js --target browser --format esm --external gpui-kit --external gpui-base --external herdr --banner '// GENERATED from forge/src by `just forge build`, do not edit.' {{ flags }}
+
+_dev_home:
+    # A symlink left by an older `dev` would make the copy below write into mods/forge.
+    [ ! -L {{ dev_home }}/mods/forge ] || rm {{ dev_home }}/mods/forge
+    mkdir -p {{ dev_home }}/mods/forge
+    cp mods/forge/mod.json {{ dev_home }}/mods/forge/
+    # Skip the first-run welcome, which covers the mod.
+    [ -f {{ dev_home }}/shared.json ] || echo '{"frame.welcomed": "dev"}' > {{ dev_home }}/shared.json
+    [ ! -f forge.dev.json ] || cp forge.dev.json {{ dev_home }}/forge.json

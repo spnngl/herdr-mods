@@ -1,0 +1,8 @@
+// The mod as Herdr runs it: gpui-kit and herdr globals, no bun, no DOM.
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": { "herdr": ["../types/herdr.d.ts"] }
+  },
+  "include": ["src/**/*.ts", "../types/gpui-kit.d.ts"]
+}

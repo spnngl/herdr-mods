@@ -5,6 +5,7 @@ affects `forge`. Read it before a step that calls a `herdr` function, `fetch`
 or `exec`.
 
 Sources, as of herdr-app 0.1.18:
+
 - `~/src/github.com/herdrdev/herdr-app`, cited as `file:line`
 - `~/.config/herdr-app/herdr.d.ts` and `gpui-kit.d.ts`, which the app rewrites on
   every start
@@ -17,9 +18,13 @@ Sources, as of herdr-app 0.1.18:
 - Herdr loads `mods/<name>/main.js` (`src/mods.rs:421`), an ES module whose
   default export is a class extending `View`. Relative imports between files
   work; `branch-pr` and `ci-dash` ship several files.
-- When Herdr loads a mod it writes `gpui-kit.d.ts` and `jsconfig.json` into the
-  mod folder (`src/mods.rs:336`). Through a symlinked mod folder they land in
-  this repo, so `.gitignore` lists them.
+- When Herdr loads a mod, and when `herdr-app check` runs, it writes
+  `gpui-kit.d.ts` and `jsconfig.json` into the mod folder (`src/mods.rs:336`),
+  so `.gitignore` lists them.
+- A symlinked mod folder loads, but never hot-reloads. Herdr watches its home
+  (`src/files.rs:77`), and the OS reports a change at the link's target,
+  outside that home, so `changes()` drops it. The `dev` window's mod is a
+  copy for that reason.
 - A copy starts when it is first shown. It stays alive while its block is in
   the layout, hidden or not. A closed window overlay is gone, so it does not
   poll; a panel block or a tab does.
@@ -31,9 +36,11 @@ Sources, as of herdr-app 0.1.18:
 
 ## Props
 
-- `init(props, cx)` receives the copy's props. Read them there, once, and keep
-  them: `ci-dash/mods/ci-dash/main.js:83` notes that `props()` called from a
-  later callback can answer for another copy.
+- A tab's copy (`tab.new {mod, props}`) gets `undefined` as `init`'s first
+  argument; `props()` holds its props. Read `given ?? props()` in `init`, once,
+  and keep the result: `ci-dash/mods/ci-dash/main.js:83` notes that `props()`
+  called from a later callback can answer for another copy. A hot reload runs
+  `init` again with the same props.
 - `props()` is typed `any` and `terminals()` returns `Record<string, any>`
   (`herdr.d.ts`). Assign the result to `unknown` and parse it with Zod on the
   same line.
@@ -81,8 +88,10 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
   Paginate with GraphQL cursors, or loop pages until one is shorter than the
   limit.
 - Requests time out after 30 s, and bodies are capped at 8 MiB.
-- A cross-origin redirect is refused when the request carries an
-  `Authorization` header. GitHub job logs redirect to blob storage.
+- Redirects are followed, and `url` is the final one. A cross-origin redirect
+  of a request that carries an `Authorization` header rejects the promise:
+  `cross-origin redirect from <from> to <to> refused because the request
+  carries Authorization`. GitHub job logs redirect to blob storage.
 
 ## Timers and visibility
 
@@ -96,8 +105,9 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
 ## Notifications
 
 - `notify({title, body, level, timeout, icon, action: {name, args}})` posts an
-  in-app toast (the replaceable `toast` mod). Clicking it runs `action`. It is
-  not a system notification.
+  in-app toast (the replaceable `toast` mod). Clicking it runs
+  `run(action.name, action.args ?? {})` (`mods/toast/main.js:31` in the app
+  home). It is not a system notification.
 - While the window is hidden only the macOS dock badge (`setBadge`) is seen.
 
 ## Storage
@@ -138,6 +148,41 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
 - Several `gh` logins: try the active one, then the others, and keep the first
   that sees the repo (`ci-dash/mods/ci-dash/gh.js`, `resolveRepo`).
 
+## Layout
+
+- `layout.select {stack, child}` switches a stack's child but leaves a hidden
+  column hidden. To open the right panel on a child, run
+  `layout.show {id: "panel"}` first.
+
+## Development window
+
+`just forge dev` runs a second Herdr on its own home and core session, like
+herdr-app's `scripts/sandbox`. `just forge app <args>` sends `herdr-app` commands
+(`do`, `status`, `shot`, `ls`, `commands`) to it.
+
+- On macOS the core puts its sockets in its state folder, and a socket path
+  must fit in 103 bytes (`herdr-core/crates/herdr-core/src/paths.rs:38`). A
+  state folder inside this repo is too long: it is `/var/tmp/herdr-forge-dev`.
+- A fresh home opens the first-run welcome over everything. Setting the shared
+  key `frame.welcomed` skips it (`src/window.rs:924`).
+- `tab.new` needs a space: run `space.new` first in a fresh home.
+
 ## Verified in the app
 
-Step 0 fills this in.
+herdr-app 0.1.18, macOS, 2026-12-02.
+
+- The bundle loads: `export default` survives `bun build`, and nothing needs
+  `require`, `Buffer` or Node. 157.73 KB unminified, most of it Zod;
+  `herdr-app check` takes about 0.6 s.
+- Zod 4 parses with its default config; `jitless` was not needed.
+- Class field initialisers on a `View` subclass work.
+- Two clean builds are byte-identical.
+- `types/gpui-kit.d.ts` needs `skipLibCheck` beside `lib: ["es2022"]` and
+  `types: []`: without it, it fails on DOM names and its own `Buffer` class.
+  `paths` resolves `"herdr"` to `types/herdr.d.ts`.
+- `bunx tsc` and `bun test` run from `forge/` against the root `node_modules`.
+- The `dev` window opens beside the real one, which is unaffected.
+- `tab.new {mod: "forge", props: {select}}` through `herdr-app do`, and
+  through `run()` in a mod (the toast's click), opens a tab whose copy gets
+  `select`.
+- `mod.open {name: "forge"}` opens the `mod.json` overlay.

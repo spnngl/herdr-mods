@@ -320,11 +320,11 @@ dist/**           binary
 ######################################################################
 # This repo
 
-# Bundled from src/forge by `just build`; reviewed through its source
-mods/forge/main.js        linguist-generated=true
+# Bundled from forge/src by `just forge build`; reviewed through its source
+forge/mods/forge/main.js  linguist-generated=true
 # Copied from ~/.config/herdr-app by `just types`
 types/*.d.ts              linguist-vendored=true
-# Captured by `just fixture`
-tests/fixtures/**         linguist-generated=true
+# Captured by `just forge fixture`
+forge/tests/fixtures/**   linguist-generated=true
 tsconfig.*.json           linguist-language=JSON-with-Comments
 bun.lock                  text eol=lf -diff

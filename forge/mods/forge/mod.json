@@ -1,0 +1,19 @@
+{
+  "place": "none",
+  "overlay": { "kind": "window", "key": "forge", "width": 960, "height": 640 },
+  "palette": [
+    {
+      "title": "Forge: window",
+      "command": "mod.open",
+      "args": { "name": "forge" },
+      "words": "pr pull request"
+    },
+    {
+      "title": "Forge: new tab",
+      "command": "tab.new",
+      "args": { "mod": "forge", "name": "Forge" },
+      "words": "pr pull request"
+    },
+    { "title": "Forge: refresh", "command": "forge.refresh" }
+  ]
+}

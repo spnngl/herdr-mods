@@ -5,7 +5,11 @@ node_modules/
 
 # `just dev`: scratch herdr-app home and its test config (holds token commands)
 .dev/
-forge.dev.json
+forge/forge.dev.json
+
+# Written by Herdr into a mod folder when it loads the mod
+forge/mods/forge/gpui-kit.d.ts
+forge/mods/forge/jsconfig.json
 
 # macOS (from github/gitignore Global/macOS.gitignore)
 # General
