@@ -2,13 +2,16 @@ import type {
   Account,
   BranchCi,
   BranchRef,
+  Detail,
   ForgeError,
   ForgeKind,
   InboxItem,
+  Job,
+  LogResult,
   PullRequest,
   Role,
 } from "../model";
-import type { Http } from "../ports";
+import type { Http, LogPorts } from "../ports";
 import type { Result } from "../result";
 import { github } from "./github";
 
@@ -46,6 +49,12 @@ export interface Adapter {
     http: Http,
     refs: readonly BranchRef[],
   ): Promise<Result<readonly BranchCi[], ForgeError>>;
+  /** The PR's description, conversation and head commit jobs. */
+  detail(account: Account, http: Http, pr: PullRequest): Promise<Result<Detail, ForgeError>>;
+  /** A branch's head commit jobs, with no body or discussion. */
+  branchDetail(account: Account, http: Http, ref: BranchRef): Promise<Result<Detail, ForgeError>>;
+  /** A job's log, or the browser with why not. Only for a job the forge controls. */
+  log(account: Account, ports: LogPorts, job: Job): Promise<LogResult>;
 }
 
 /** `null` until M2. parseConfig refuses those forges, so nothing asks for them. */

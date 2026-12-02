@@ -41,3 +41,14 @@ export type HttpError = { readonly kind: "network"; readonly message: string } |
 
 /** A `Fetch` signed in as one account, made by `authedHttp`. */
 export type Http = (request: HttpRequest) => Promise<Result<HttpResponse, HttpError>>;
+
+/**
+ * What reading a job log may need: the signed `http`, a plain `fetch` for
+ * where the forge redirects it, and `exec` for a forge CLI that holds its
+ * own token.
+ */
+export interface LogPorts {
+  readonly http: Http;
+  readonly fetch: Fetch;
+  readonly exec: Exec;
+}

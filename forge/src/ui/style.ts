@@ -4,7 +4,7 @@ import type { CiState } from "../core/model";
 
 /** The theme has no green or amber of its own. */
 export const GREEN: Color = "#3fae6a";
-const AMBER: Color = "#d9a33f";
+export const AMBER: Color = "#d9a33f";
 
 /** The glyph and color that stand for a CI state. */
 export function ciMark(

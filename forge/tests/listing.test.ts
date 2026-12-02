@@ -59,6 +59,11 @@ const otherSpace = space({ remotes: [OTHER], branch: { name: "wip", upstream: nu
 
 const at = (repo: typeof REPO, branch: string): BranchRef => ({ repo, branch });
 
+/** An adapter call a listing never makes. */
+const notListing = async (): Promise<never> => {
+  throw new Error("a listing does not ask this");
+};
+
 describe("accountQueries", () => {
   test("asks each account only for its repos", () => {
     const queries = accountQueries(config(SECTIONS, ["github.com/oss/lib@release"]), [
@@ -194,6 +199,9 @@ describe("fetchListing", () => {
         asked.push("branchCi");
         return ok([green]);
       },
+      detail: notListing,
+      branchDetail: notListing,
+      log: notListing,
       ...fields,
     };
     return { fake, asked };

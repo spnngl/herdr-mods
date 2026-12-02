@@ -46,3 +46,18 @@ Measured on github.com, 2026-12-02, with about 30 open PRs.
 - Branch queries (`pullRequests(headRefName:)`, `ref(qualifiedName:)`) go
   one alias per branch, 5 a query, in parallel. A missing repo answers a
   `NOT_FOUND` error beside `null`; we read that as "nothing there".
+- The detail is one `node(id:)` query: body, the last 50 comments, reviews
+  and review threads, and the head commit checks (`checkSuites(first: 50)`,
+  `checkRuns(first: 100)`, `status.contexts`). About 1 s, 3 to 30 KB. A
+  branch row asks the same checks of `ref(qualifiedName:).target`.
+- A workflow re-run, or another event, adds a check suite with the same
+  workflow and job names; keep the job with the highest `databaseId`.
+  Suites without a `workflowRun` belong to other apps (Netlify, Advanced
+  Security, ...): their logs are not ours to read.
+- A job log answers `302` to a signed blob storage URL. Herdr refuses to
+  follow it with the token (`cross-origin redirect from <api> to <blob>
+  refused because the request carries Authorization`); the URL is in the
+  error, and it needs no token. A failed job log is about 1 MB and 6000
+  lines; the error is in the last 100. Each line starts with an ISO
+  timestamp, the first with a byte order mark; `##[group]`, `##[endgroup]`,
+  `##[error]`, `##[warning]` mark lines.

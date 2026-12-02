@@ -8,7 +8,8 @@ import { NO_GIT, createGitReader, spaceRepos } from "../core/git";
 import type { SpaceGit } from "../core/git";
 import { authedHttp } from "../core/http";
 import { accountQueries, fetchListing } from "../core/listing";
-import type { ForgeError, Listing } from "../core/model";
+import type { Account, ForgeError, Listing } from "../core/model";
+import type { Http } from "../core/ports";
 import { createStore } from "../core/store";
 import type { Copy, Store } from "../core/store";
 import type { SpaceInput } from "../core/view";
@@ -37,6 +38,8 @@ export interface Forge {
   reloadConfig(): Promise<void>;
   /** Herdr's spaces, with their git once read. */
   spaces(): SpaceInput[];
+  /** Requests signed in as `account`, sharing the token cache. */
+  http(account: Account): Http;
   /** Starts what is due: spaces' git, then each account's listing. */
   poll(copy: Copy, config: Config, request: PollRequest): void;
 }
@@ -80,6 +83,7 @@ function createForge(): Forge {
       configVersion += 1;
     },
     spaces,
+    http: (account) => authedHttp(herdrFetch, tokens, account),
     poll(copy, current, { now, visible, force }) {
       const folders = new Map(
         herdrSpaces()

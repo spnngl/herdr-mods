@@ -90,11 +90,15 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
   no headers: no ETag/304, no `Link` pagination, no rate-limit headers.
   Paginate with GraphQL cursors, or loop pages until one is shorter than the
   limit.
-- Requests time out after 30 s, and bodies are capped at 8 MiB.
+- Requests time out after 30 s, follow at most 10 redirects, and bodies are
+  capped at 8 MiB (`response body from <url> exceeded the 8388608 byte limit`;
+  herdr-app `crates/herdr-shell/src/engine/quickjs/standard/fetch.rs`).
 - Redirects are followed, and `url` is the final one. A cross-origin redirect
   of a request that carries an `Authorization` header rejects the promise:
   `cross-origin redirect from <from> to <to> refused because the request
-  carries Authorization`. GitHub job logs redirect to blob storage.
+  carries Authorization`. The target is in the message: fetch it again
+  without the header when it needs none (GitHub job logs redirect to signed
+  blob storage).
 
 ## Timers and visibility
 
@@ -110,6 +114,12 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
   promise shared between copies must not wait for ever on a gone copy: forge's
   store restarts a request whose copy stopped ticking (`COPY_TIMEOUT`). Only
   `watchFolder` can be cancelled.
+- A render that runs too long is interrupted: Herdr keeps the last frame that
+  worked under "This view could not be re-rendered; showing the last version
+  that worked / interrupted". Do heavy work (parsing a 1 MB log) when the
+  data arrives, not in `render`.
+- A copy in a window nobody looks at is not rendered: work started from
+  `render` waits for the next frame (`herdr-app shot` draws one).
 
 ## Notifications
 
@@ -144,6 +154,13 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
 - `gpui-kit` has the elements and `View`; `gpui-base` has the components
   (`Input`, `InputState`, `ScrollHandle`, `h_flex`, `v_flex`) and the `Theme`
   that `cx.theme()` returns. A `Color` is a `#rrggbb` string.
+- The code font is `theme.typography.mono`; `font_family("monospace")` is not
+  a font.
+- A plain `ScrollHandle` has only `scroll_to_item(index)`;
+  `scroll_to_bottom()` is on `VirtualListScrollHandle`.
+- `TextView.markdown(id, text)` renders Markdown, `.selectable()` lets the
+  text be copied; `cx.write_to_clipboard(text)` and `cx.open_url(url)` (http
+  and https only) are on every `cx`.
 
 ## Patterns worth copying
 
@@ -207,3 +224,7 @@ herdr-app 0.1.18, macOS, 2026-12-02.
   removed.
 - `spaces()` gives each space's `folder` and `machine`; `exec("git", ["-C",
   folder, ...])` reads it, and `focused().space` follows `space.new`.
+- A GitHub job log read through the refused redirect (about 1.5 s for
+  800 KB), cut to its last lines when it arrives, renders in the log pane;
+  parsed in `render`, the same log was interrupted.
+- `TextView.markdown` renders a PR body with inline code and paragraphs.

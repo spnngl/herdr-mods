@@ -93,6 +93,21 @@ describe("createStore", () => {
     expect(calls).toHaveLength(2);
   });
 
+  test("a job's own maxAgeMs wins over the poll's", async () => {
+    const { store, calls, at, a } = harness();
+    const forever = { ...a, maxAgeMs: Number.POSITIVE_INFINITY };
+    const tenMinutes = { ...a, maxAgeMs: 10 * MINUTE };
+    const copy = {};
+    store.poll(copy, [forever], at(30 * MINUTE));
+    await calls[0]?.answer(ok("v"));
+    store.poll(copy, [forever], at(90 * MINUTE));
+    expect(calls).toHaveLength(1);
+    store.poll(copy, [tenMinutes], at(39 * MINUTE));
+    expect(calls).toHaveLength(1);
+    store.poll(copy, [tenMinutes], at(40 * MINUTE));
+    expect(calls).toHaveLength(2);
+  });
+
   test("loads again at once when the signature changes", async () => {
     const { store, calls, at, job } = harness();
     const copy = {};

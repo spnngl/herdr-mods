@@ -18,6 +18,7 @@ import type {
   Review,
   Role,
 } from "./model";
+import { sorted } from "./sorted";
 import type { EntryState } from "./store";
 
 /** A space a row is checked out in: a click selects it. */
@@ -181,15 +182,6 @@ export const actionable = (pr: PullRequest): boolean =>
 const matches = (filter: string, ...fields: readonly string[]): boolean =>
   filter === "" || fields.some((field) => field.toLowerCase().includes(filter));
 
-/**
- * Sorts an array the caller just made. `toSorted` is ES2023: the `es2022` lib
- * does not declare it, and Herdr's runtime is not known to have it.
- */
-function sorted<T>(fresh: T[], compare: (a: T, b: T) => number): T[] {
-  // oxlint-disable-next-line unicorn/no-array-sort -- `fresh` is ours to mutate.
-  return fresh.sort(compare);
-}
-
 /** Actionable first, then the most recently updated. Stable. */
 const byPriority = (a: PullRequest, b: PullRequest): number =>
   Number(actionable(b)) - Number(actionable(a)) || b.updatedAt.localeCompare(a.updatedAt);
@@ -348,7 +340,8 @@ export function listView(input: ListInput): ListView {
   };
 }
 
-export interface Detail {
+/** The detail pane, from the listing alone. */
+export interface DetailView {
   readonly title: string;
   /** `owner/repo#N`, the repo of a branch, or the repo for an inbox item. */
   readonly ref: string;
@@ -374,7 +367,7 @@ const MERGEABLE_TEXT: Readonly<Record<Mergeable, string>> = {
 const spaceNames = (spaces: readonly SpaceChip[]): string =>
   spaces.length === 0 ? "none" : spaces.map((space) => space.name).join(", ");
 
-function prDetail(pr: PullRequest, row: PrRow, now: number): Detail {
+function prDetail(pr: PullRequest, row: PrRow, now: number): DetailView {
   const fork = pr.head.repo.path === pr.repo.path ? "" : `${pr.head.repo.path}:`;
   return {
     title: pr.draft ? `[draft] ${pr.title}` : pr.title,
@@ -402,7 +395,7 @@ export function detailView(
   accounts: readonly AccountInput[],
   row: Row,
   now: number,
-): Detail | null {
+): DetailView | null {
   switch (row.kind) {
     case "inbox":
       return {

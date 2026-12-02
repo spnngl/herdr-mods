@@ -1,0 +1,248 @@
+import { branchKey, byCiRank, rollupCi } from "./model";
+import type {
+  Account,
+  BranchRef,
+  Ci,
+  CiState,
+  Comment,
+  Detail,
+  Discussion,
+  ForgeError,
+  Job,
+  PullRequest,
+  Verdict,
+} from "./model";
+import { sorted } from "./sorted";
+import type { EntryState } from "./store";
+import { age, describeError } from "./view";
+import type { AccountInput, Row } from "./view";
+
+/** What to fetch for a row's detail, and from which account. */
+export interface DetailSource {
+  /** The row's key: a `PrKey`, or `host/path@branch`. */
+  readonly key: string;
+  /** Changes when the list sees the PR or branch change: the detail is fetched again. */
+  readonly signature: string;
+  readonly account: Account;
+  readonly target:
+    | { readonly kind: "pr"; readonly pr: PullRequest }
+    | { readonly kind: "branch"; readonly ref: BranchRef };
+}
+
+const ciText = (ci: Ci): string => (ci.kind === "known" ? ci.state : "none");
+
+/** Where `row`'s detail comes from; `null` for an inbox item, or a row its listing dropped. */
+export function detailSource(accounts: readonly AccountInput[], row: Row): DetailSource | null {
+  if (row.kind === "inbox") return null;
+  for (const { account, state } of accounts) {
+    const listing =
+      state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
+    if (listing === null) continue;
+    if (row.kind === "pr") {
+      const pr = listing.prs.find((candidate) => candidate.key === row.key);
+      if (pr !== undefined)
+        return {
+          key: row.key,
+          signature: `${pr.updatedAt}\0${ciText(pr.ci)}`,
+          account,
+          target: { kind: "pr", pr },
+        };
+    } else {
+      const branch = listing.branches.find((candidate) => branchKey(candidate.ref) === row.key);
+      if (branch !== undefined)
+        return {
+          key: row.key,
+          signature: `${branch.url}\0${ciText(branch.ci)}`,
+          account,
+          target: { kind: "branch", ref: branch.ref },
+        };
+    }
+  }
+  return null;
+}
+
+export interface JobView {
+  readonly id: string;
+  readonly name: string;
+  readonly state: CiState;
+  readonly url: string;
+  /** The forge serves its log; else it opens in the browser. */
+  readonly log: boolean;
+}
+
+export interface JobGroup {
+  /** The workflow or app; "Other" for commit statuses. */
+  readonly name: string;
+  readonly state: CiState;
+  readonly jobs: readonly JobView[];
+}
+
+const OTHER = "Other";
+
+const jobView = (job: Job): JobView => ({
+  id: job.id,
+  name: job.name,
+  state: job.state,
+  url: job.url,
+  log: job.control.kind !== "external",
+});
+
+/** `members` is never empty: a group exists for its jobs. */
+function jobGroup(name: string, members: readonly Job[]): JobGroup {
+  return {
+    name,
+    state: rollupCi(members.map((job) => job.state)) ?? "neutral",
+    jobs: sorted(
+      members.map(jobView),
+      (a, b) => byCiRank(a.state, b.state) || a.name.localeCompare(b.name),
+    ),
+  };
+}
+
+/** Jobs by group, worst first in each; groups worst first, commit statuses last. */
+export function jobGroups(jobs: readonly Job[]): JobGroup[] {
+  const byGroup = new Map<string, Job[]>();
+  const statuses: Job[] = [];
+  for (const job of jobs) {
+    if (job.group === null) statuses.push(job);
+    else byGroup.set(job.group, [...(byGroup.get(job.group) ?? []), job]);
+  }
+  const groups = sorted(
+    [...byGroup].map(([name, members]) => jobGroup(name, members)),
+    (a, b) => byCiRank(a.state, b.state) || a.name.localeCompare(b.name),
+  );
+  return statuses.length === 0 ? groups : [...groups, jobGroup(OTHER, statuses)];
+}
+
+export interface CommentView {
+  readonly author: string;
+  /** Markdown. */
+  readonly body: string;
+  readonly age: string;
+  readonly url: string;
+}
+
+export type DiscussionView =
+  | {
+      readonly kind: "comment";
+      readonly id: string;
+      /** What the author did: "commented", "approved", ... */
+      readonly action: string;
+      readonly comment: CommentView;
+    }
+  | {
+      readonly kind: "thread";
+      readonly id: string;
+      /** `path:line`, or the path of an outdated thread. */
+      readonly where: string;
+      readonly resolved: boolean;
+      /** A resolved thread shows one line until expanded. */
+      readonly folded: boolean;
+      readonly comments: readonly CommentView[];
+    };
+
+const ACTION: Readonly<Record<Verdict, string>> = {
+  approved: "approved",
+  changes_requested: "requested changes",
+  commented: "reviewed",
+  dismissed: "review dismissed",
+};
+
+const commentView = (comment: Comment, now: number): CommentView => ({
+  author: comment.author,
+  body: comment.body,
+  age: age(comment.createdAt, now),
+  url: comment.url,
+});
+
+/** The conversation; `expanded` holds the resolved threads opened. */
+export function discussionViews(
+  discussions: readonly Discussion[],
+  expanded: ReadonlySet<string>,
+  now: number,
+): DiscussionView[] {
+  return discussions.map((item): DiscussionView => {
+    switch (item.kind) {
+      case "comment":
+        return {
+          kind: "comment",
+          id: item.id,
+          action: "commented",
+          comment: commentView(item.comment, now),
+        };
+      case "review":
+        return {
+          kind: "comment",
+          id: item.id,
+          action: ACTION[item.verdict],
+          comment: commentView(item.comment, now),
+        };
+      case "thread":
+        return {
+          kind: "thread",
+          id: item.id,
+          where: item.line === null ? item.path : `${item.path}:${item.line}`,
+          resolved: item.resolved,
+          folded: item.resolved && !expanded.has(item.id),
+          comments: item.comments.map((comment) => commentView(comment, now)),
+        };
+      default:
+        item satisfies never;
+        throw new Error("unknown discussion");
+    }
+  });
+}
+
+/** The fetched part of the detail pane. */
+export type ExtraView =
+  /** An inbox item: nothing to fetch. */
+  | { readonly kind: "none" }
+  | { readonly kind: "loading" }
+  | { readonly kind: "error"; readonly message: string }
+  | {
+      readonly kind: "ok";
+      readonly body: string | null;
+      readonly discussions: readonly DiscussionView[];
+      readonly groups: readonly JobGroup[];
+      /** Why this is an older answer: the last fetch failed. */
+      readonly stale: string | null;
+    };
+
+const shown = (
+  detail: Detail,
+  expanded: ReadonlySet<string>,
+  now: number,
+  stale: ForgeError | null,
+): ExtraView => ({
+  kind: "ok",
+  body: detail.body,
+  discussions: discussionViews(detail.discussions, expanded, now),
+  groups: jobGroups(detail.jobs),
+  stale: stale === null ? null : describeError(stale),
+});
+
+/** `state` is `null` for a row with no detail to fetch. */
+export function extraView(
+  state: EntryState<Detail, ForgeError> | null,
+  expanded: ReadonlySet<string>,
+  now: number,
+): ExtraView {
+  if (state === null) return { kind: "none" };
+  switch (state.status) {
+    case "loading":
+      return { kind: "loading" };
+    case "ok":
+      return shown(state.value, expanded, now, null);
+    case "error":
+      return state.last === null
+        ? { kind: "error", message: describeError(state.error) }
+        : shown(state.last, expanded, now, state.error);
+    default:
+      state satisfies never;
+      throw new Error("unknown detail state");
+  }
+}
+
+/** The jobs in the order the pane lists them: what up and down move through. */
+export const jobOrder = (view: ExtraView): JobView[] =>
+  view.kind === "ok" ? view.groups.flatMap((group) => group.jobs) : [];
