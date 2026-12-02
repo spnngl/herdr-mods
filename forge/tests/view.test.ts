@@ -275,6 +275,8 @@ describe("listView", () => {
         age: "1d",
         url: "https://github.com/org/repo/pull/5",
         key,
+        account: gh.id,
+        thread: "1",
       },
       expect.objectContaining({
         id: "inbox:gh:2",

@@ -65,6 +65,9 @@ export interface BranchRow {
 export interface InboxRow {
   readonly kind: "inbox";
   readonly id: string;
+  readonly account: AccountId;
+  /** The forge's id of the notification thread. */
+  readonly thread: string;
   readonly repo: string;
   readonly title: string;
   readonly reason: string;
@@ -240,6 +243,8 @@ function inboxRows(items: readonly InboxItem[], cx: Context): InboxRow[] {
   return sorted(shown, (a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => ({
     kind: "inbox",
     id: `inbox:${item.account}:${item.id}`,
+    account: item.account,
+    thread: item.id,
     repo: item.repo.path,
     title: item.title,
     reason: item.reason,

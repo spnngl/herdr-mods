@@ -1,6 +1,9 @@
 import { z } from "zod";
-import { MERGE_METHODS, PrKeySchema } from "./model";
-import type { MergeMethod, PrKey } from "./model";
+import { MERGE_METHODS, PrKeySchema, repoKey } from "./model";
+import type { MergeMethod, PrKey, RepoRef } from "./model";
+
+/** The `shared()` key; Herdr and other mods use unprefixed keys. */
+export const STATE_KEY = "forge.state";
 
 /** What the mod remembers across restarts, in `shared("forge.state")`. */
 export interface State {
@@ -28,4 +31,11 @@ const StateSchema = z.object({
 export function parseState(value: unknown): State {
   const parsed = StateSchema.safeParse(value);
   return parsed.success ? parsed.data : EMPTY_STATE;
+}
+
+/** Remembers the method last used to merge into `repo`. Returns `state` itself when nothing changes. */
+export function withMergeMethod(state: State, repo: RepoRef, method: MergeMethod): State {
+  const key = repoKey(repo);
+  if (state.mergeMethods[key] === method) return state;
+  return { ...state, mergeMethods: { ...state.mergeMethods, [key]: method } };
 }

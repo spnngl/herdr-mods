@@ -4,8 +4,7 @@ import { h_flex, v_flex } from "gpui-base";
 import type { ScrollHandle, Theme } from "gpui-base";
 import type { JobView } from "../core/detail";
 import type { LogTone, LogView } from "../core/log";
-import { button } from "./detail";
-import { AMBER, ciMark } from "./style";
+import { AMBER, button, ciMark } from "./style";
 
 export interface LogHandlers {
   /** Kept by the copy: the pane starts at the end, where failures are. */
@@ -82,8 +81,18 @@ function body(view: LogView, handlers: LogHandlers, t: Theme): Element {
   }
 }
 
-/** A job's log tail, in place of the list and detail. */
-export function log(job: JobView, view: LogView, handlers: LogHandlers, t: Theme): Element {
+/**
+ * A job's log tail, in place of the list and detail. `actions` are its
+ * re-run and cancel buttons, `status` what the last of them did.
+ */
+export function log(
+  job: JobView,
+  view: LogView,
+  handlers: LogHandlers,
+  actions: Element | null,
+  status: Element | null,
+  t: Theme,
+): Element {
   const mark = ciMark(job.state, t);
   return v_flex()
     .flex_1()
@@ -110,7 +119,9 @@ export function log(job: JobView, view: LogView, handlers: LogHandlers, t: Theme
             ),
           ),
         )
+        .children(actions === null ? [] : [actions])
         .child(button("forge-log-open", "Open  o", (cx) => handlers.open(job.url, cx), t)),
     )
+    .children(status === null ? [] : [div().px(12).pt(8).child(status)])
     .child(body(view, handlers, t));
 }

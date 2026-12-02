@@ -150,6 +150,14 @@ export type ForgeError =
   /** The forge answered something we cannot parse. */
   | { readonly kind: "schema"; readonly message: string };
 
+/** Why a write failed. */
+export type WriteError =
+  | ForgeError
+  /** The PR's head moved since it was shown: the merge was refused. */
+  | { readonly kind: "changed" }
+  /** The merge went through; deleting its branch did not. */
+  | { readonly kind: "branch_kept"; readonly error: ForgeError };
+
 /** A branch's head commit CI. */
 export interface BranchCi {
   readonly ref: BranchRef;
@@ -181,6 +189,14 @@ export interface Job {
   readonly url: string;
   readonly control: JobControl;
 }
+
+/** A job the forge lets the mod re-run and cancel. */
+export type ControlledJob = Job & { readonly control: Exclude<JobControl, { kind: "external" }> };
+
+export const controlled = (job: Job): job is ControlledJob => job.control.kind !== "external";
+
+/** Re-run a run's failed jobs, or one job. */
+export type RetryScope = "failed" | "job";
 
 export interface Comment {
   readonly author: string;

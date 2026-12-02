@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import type { AsyncContext, Context, Element, FocusHandle, KeyEvent } from "gpui-kit";
-import { Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
+import { Input, InputState, ScrollHandle, TextareaState, h_flex, v_flex } from "gpui-base";
 import type { Theme } from "gpui-base";
 import {
   appHome,
@@ -13,20 +13,36 @@ import {
   watchFolder,
   window,
 } from "herdr";
+import {
+  CONFIRM_MS,
+  IDLE,
+  actionStatus,
+  actionTarget,
+  armedFor,
+  disarm,
+  jobActions,
+  offers,
+  press,
+  settle,
+} from "./core/actions";
+import type { Action, ActionState, ActionTarget, Offers } from "./core/actions";
 import type { Config } from "./core/config";
 import { pipelineRefs } from "./core/listing";
 import { parseProps } from "./core/props";
 import { NO_SELECTION, current, move, select } from "./core/selection";
 import type { Selection } from "./core/selection";
-import { detailSource, extraView, jobOrder } from "./core/detail";
+import { CHECKS_ID, detailSource, extraView, jobOrder } from "./core/detail";
 import type { DetailSource, ExtraView, JobView } from "./core/detail";
 import { logView } from "./core/log";
 import type { Job } from "./core/model";
 import { detailView, listView } from "./core/view";
 import type { ListInput, ListView, Row } from "./core/view";
+import { readState, runAction } from "./host/actions";
 import { createDetailLoader, logKey } from "./host/detail";
 import { sharedForge } from "./host/forge";
 import { fetchCount } from "./host/herdr";
+import { actionBar, composer, jobButtons, statusLine } from "./ui/actions";
+import type { ActionHandlers } from "./ui/actions";
 import { detail } from "./ui/detail";
 import { chips, sections } from "./ui/list";
 import { log } from "./ui/log";
@@ -54,6 +70,7 @@ interface Handles {
   readonly focus: FocusHandle;
   readonly scroll: ScrollHandle;
   readonly logScroll: ScrollHandle;
+  readonly comment: TextareaState;
 }
 
 /** What this copy shows once the config is read. A narrow copy drills down. */
@@ -112,6 +129,14 @@ export default class Forge extends View {
   private seenDetail = -1;
   /** The log the log pane last scrolled to the end of. */
   private scrolledLog: string | null = null;
+  private actions: ActionState = IDLE;
+  /** Delete the branch with the merge; off again on another row. */
+  private deleteBranch = false;
+  /** The comment box has the keyboard. */
+  private composing = false;
+  /** The selected row's write target and offers, as last rendered. */
+  private target: ActionTarget | null = null;
+  private offered: Offers = offers(null, readState());
 
   // A tab's copy gets no `given` props, only `props()`. Read them once, here:
   // a later `props()` can answer for another copy (docs/platform.md, Props).
@@ -124,6 +149,7 @@ export default class Forge extends View {
       focus: cx.focus_handle(),
       scroll: ScrollHandle.new(),
       logScroll: ScrollHandle.new(),
+      comment: this.commentBox(),
     };
     if (checking()) return;
 
@@ -175,6 +201,99 @@ export default class Forge extends View {
     return input;
   }
 
+  private commentBox(): TextareaState {
+    const box = TextareaState.new({ placeholder: "Comment…  ⌘/Ctrl-Enter sends", rows: 3 });
+    box.set_auto_grow(3, 12);
+    box.on("focus", (_event, cx) => {
+      this.composing = true;
+      cx.notify();
+    });
+    box.on("blur", (_event, cx) => {
+      this.composing = false;
+      cx.notify();
+    });
+    box.on("submit", (event, cx) => {
+      if (event.secondary === true) this.sendComment(cx);
+    });
+    return box;
+  }
+
+  private sendComment(cx: Context): void {
+    const { target, handles } = this;
+    const body = handles?.comment.value().trim() ?? "";
+    if (target === null || target.pr === null || body === "") return;
+    this.pressAction(target, { kind: "comment", pr: target.pr, body }, cx);
+  }
+
+  /** Arms or runs a write; once it answers, refreshes the list and the detail. */
+  private pressAction(target: ActionTarget, action: Action, cx: Context): void {
+    const before = this.actions;
+    this.actions = press(before, target.key, action, Date.now());
+    // Redraw once an arming runs out, so its question goes away.
+    if (this.actions.kind === "armed") cx.timer.after(CONFIRM_MS + 50, (timer) => timer.notify());
+    if (this.actions.kind === "running" && before.kind !== "running")
+      cx.spawn(async (task) => this.runAction(task, target, action));
+    cx.notify();
+  }
+
+  private async runAction(task: AsyncContext, target: ActionTarget, action: Action): Promise<void> {
+    const result = await runAction(target.account, action);
+    this.actions = settle(this.actions, result);
+    if (result.ok && action.kind === "comment") this.handles?.comment.set_value("");
+    this.tick(task, true);
+    task.notify();
+  }
+
+  /** The selected row's job `id`, as last fetched. */
+  private fetchedJob(id: string): Job | null {
+    const { source } = this;
+    if (source === null) return null;
+    const state = this.loader.details.state(source.key);
+    const fetched =
+      state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
+    return fetched?.jobs.find((job) => job.id === id) ?? null;
+  }
+
+  /** `R` and `C` on a job. */
+  private jobKey(key: string, job: Job, cx: Context): boolean {
+    const { target } = this;
+    if (target === null || (key !== "R" && key !== "C")) return false;
+    const { retry, cancel } = jobActions(job);
+    const action = key === "R" ? retry : cancel;
+    if (action !== null) this.pressAction(target, action, cx);
+    return true;
+  }
+
+  /** The writes on the selected row: approve, merge, delete branch, mark read, comment. */
+  private actionKey(key: string, cx: Context, handles: Handles): boolean {
+    const { target, offered } = this;
+    if (target === null) return false;
+    const { pr } = target;
+    const { merge } = offered;
+    if (key === "a" && pr !== null && offered.approve)
+      this.pressAction(target, { kind: "approve", pr }, cx);
+    else if (key === "m" && pr !== null && merge !== null) {
+      const { actions } = this;
+      const armedMerge =
+        actions.kind === "armed" && actions.target === target.key && actions.action.kind === "merge"
+          ? actions.action
+          : null;
+      this.pressAction(
+        target,
+        armedMerge ?? { kind: "merge", pr, method: merge.method, deleteBranch: this.deleteBranch },
+        cx,
+      );
+    } else if (key === "d" && merge?.canDeleteBranch === true)
+      this.deleteBranch = !this.deleteBranch;
+    else if (key === "x" && offered.read)
+      this.pressAction(target, { kind: "read", threads: target.unread }, cx);
+    else if (key === "c" && offered.comment) {
+      if (this.narrow()) this.screen = { kind: "detail" };
+      handles.comment.focus();
+    } else return false;
+    return true;
+  }
+
   /** Marks this copy alive, polls what is due, and redraws when something changed. */
   private tick(cx: Context, force: boolean): void {
     const forge = sharedForge();
@@ -222,11 +341,8 @@ export default class Forge extends View {
       cx.open_url(picked.url);
       return;
     }
-    const state = this.loader.details.state(source.key);
-    const fetched =
-      state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
-    const job = fetched?.jobs.find((candidate) => candidate.id === picked.id);
-    if (job === undefined) return;
+    const job = this.fetchedJob(picked.id);
+    if (job === null) return;
     this.cursor = picked.id;
     this.openLog = { source, job };
     this.loader.pollLog(this, source, job, Date.now(), false);
@@ -269,9 +385,16 @@ export default class Forge extends View {
     cx.notify();
   }
 
-  /** Esc: the log, then the detail pane, then the filter, then the narrow detail screen. */
+  /**
+   * Esc: an armed write, the comment box, the log, then the detail pane, then
+   * the filter, then the narrow detail screen.
+   */
   private back(handles: Handles): void {
-    if (this.openLog !== null) this.openLog = null;
+    if (this.actions.kind === "armed") this.actions = disarm(this.actions);
+    else if (this.composing) {
+      handles.comment.blur();
+      handles.focus.focus();
+    } else if (this.openLog !== null) this.openLog = null;
     else if (this.keyFocus === "detail") {
       this.keyFocus = "list";
       this.screen = { kind: "list" };
@@ -285,7 +408,7 @@ export default class Forge extends View {
     if (key === "c" && shown.kind === "text") cx.write_to_clipboard(shown.copy);
     else if (key === "o") cx.open_url(findJob(view, open.job.id)?.url ?? open.job.url);
     else if (key === "r") this.loader.pollLog(this, open.source, open.job, Date.now(), true);
-    else return false;
+    else return this.jobKey(key, this.fetchedJob(open.job.id) ?? open.job, cx);
     return true;
   }
 
@@ -302,7 +425,10 @@ export default class Forge extends View {
     else if (key === "down" || key === "j") moveBy(1);
     else if (key === "enter" && cursor !== null) this.pickJob(cursor, cx);
     else if (key === "o") cx.open_url(cursor?.url ?? selected.url);
-    else return false;
+    else {
+      const job = cursor === null ? null : this.fetchedJob(cursor.id);
+      return job !== null && this.jobKey(key, job, cx);
+    }
     return true;
   }
 
@@ -320,7 +446,10 @@ export default class Forge extends View {
     selected: Row | null,
     fetched: ExtraView,
   ): void {
-    if (!this.handleKey(event.key, cx, handles, view, selected, fetched)) return;
+    // Shift+r arrives as "r" with shift on some keyboards, "R" on others.
+    const key =
+      event.modifiers.shift && event.key.length === 1 ? event.key.toUpperCase() : event.key;
+    if (!this.handleKey(key, cx, handles, view, selected, fetched)) return;
     cx.stop_propagation();
     cx.notify();
   }
@@ -338,14 +467,18 @@ export default class Forge extends View {
       this.back(handles);
       return true;
     }
-    if (this.openLog !== null) return this.logKey(key, cx, this.openLog, fetched);
+    // Letters belong to the filter and the comment box while they have focus.
+    const typing = this.typing || this.composing;
+    if (this.openLog !== null) return !typing && this.logKey(key, cx, this.openLog, fetched);
+    if (typing) return this.listKey(key, cx, handles, view, selected);
     if (
       this.keyFocus === "detail" &&
       selected !== null &&
       this.detailKey(key, cx, fetched, selected)
     )
       return true;
-    return this.listKey(key, cx, handles, view, selected, fetched);
+    if (this.actionKey(key, cx, handles)) return true;
+    return this.listKey(key, cx, handles, view, selected);
   }
 
   private listKey(
@@ -354,7 +487,6 @@ export default class Forge extends View {
     handles: Handles,
     view: ListView,
     selected: Row | null,
-    fetched: ExtraView,
   ): boolean {
     const moveBy = (delta: number) => {
       this.selection = move(view.rows, this.selection, delta);
@@ -364,12 +496,14 @@ export default class Forge extends View {
     };
     if (key === "up") moveBy(-1);
     else if (key === "down") moveBy(1);
-    // Letters belong to the filter while it has focus.
-    else if (this.typing) return false;
+    else if (this.typing || this.composing) return false;
     else if (key === "tab" && this.keyFocus === "detail") this.back(handles);
     else if (key === "tab" && selected !== null && selected.kind !== "inbox") {
       this.keyFocus = "detail";
-      this.cursor = jobOrder(fetched)[0]?.id ?? null;
+      // The keyboard walks the checks: list them even when they all passed.
+      this.expanded.add(CHECKS_ID);
+      // The next render puts the cursor on the first job.
+      this.cursor = null;
       if (this.narrow()) this.screen = { kind: "detail" };
     } else if (key === "k") moveBy(-1);
     else if (key === "j") moveBy(1);
@@ -470,14 +604,35 @@ export default class Forge extends View {
     );
     if (this.keyFocus === "detail" && findJob(fetched, this.cursor) === null)
       this.cursor = jobOrder(fetched)[0]?.id ?? null;
+    const target = selected === null ? null : actionTarget(input.accounts, selected);
+    if (target?.key !== this.target?.key) this.deleteBranch = false;
+    this.target = target;
+    this.offered = offers(target, readState());
+    const shown = selected === null ? null : detailView(input.accounts, selected, now);
+    const cursorJob =
+      this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
     const pane = detail(
-      selected === null ? null : detailView(input.accounts, selected, now),
+      shown,
       fetched,
       {
-        open: (url, clickCx) => clickCx.open_url(url),
         pickJob: (job, clickCx) => this.pickJob(job, clickCx),
         toggleThread: (id, clickCx) => this.toggleThread(id, clickCx),
         cursor: this.keyFocus === "detail" ? this.cursor : null,
+      },
+      {
+        actions: actionBar(
+          target,
+          this.offered,
+          this.deleteBranch,
+          this.armed(),
+          this.actionHandlers(shown?.url ?? null),
+          t,
+        ),
+        status: this.status(t, now),
+        jobs: cursorJob === null ? null : this.jobButtons(cursorJob, t),
+        composer: this.offered.comment
+          ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t)
+          : null,
       },
       t,
     );
@@ -506,6 +661,37 @@ export default class Forge extends View {
       .child(layout);
   }
 
+  /** The `actionId` waiting for its second press on the selected row. */
+  private armed(): string | null {
+    const { target } = this;
+    return target === null ? null : armedFor(this.actions, target.key, Date.now());
+  }
+
+  private actionHandlers(url: string | null): ActionHandlers {
+    return {
+      press: (action, cx) => {
+        if (this.target !== null) this.pressAction(this.target, action, cx);
+      },
+      open: (cx) => {
+        if (url !== null) cx.open_url(url);
+      },
+      toggleDeleteBranch: (cx) => {
+        this.deleteBranch = !this.deleteBranch;
+        cx.notify();
+      },
+    };
+  }
+
+  private status(t: Theme, now: number): Element | null {
+    const { target } = this;
+    return target === null ? null : statusLine(actionStatus(this.actions, target.key, now), t);
+  }
+
+  private jobButtons(job: Job, t: Theme): Element | null {
+    const { retry, cancel } = jobActions(job);
+    return jobButtons([retry, cancel], this.armed(), this.actionHandlers(null), t);
+  }
+
   /** The log, or the list beside the detail pane, or a narrow copy's one screen. */
   private layout(
     view: ListView,
@@ -530,6 +716,7 @@ export default class Forge extends View {
         url: openLog.job.url,
         log: true,
       };
+      const fetchedJob = this.fetchedJob(openLog.job.id) ?? openLog.job;
       return log(
         job,
         shown,
@@ -541,6 +728,8 @@ export default class Forge extends View {
           },
           open: (url, clickCx) => clickCx.open_url(url),
         },
+        this.jobButtons(fetchedJob, t),
+        this.status(t, Date.now()),
         t,
       );
     }

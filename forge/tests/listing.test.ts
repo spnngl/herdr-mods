@@ -202,6 +202,12 @@ describe("fetchListing", () => {
       detail: notListing,
       branchDetail: notListing,
       log: notListing,
+      merge: notListing,
+      approve: notListing,
+      comment: notListing,
+      markRead: notListing,
+      retry: notListing,
+      cancel: notListing,
       ...fields,
     };
     return { fake, asked };

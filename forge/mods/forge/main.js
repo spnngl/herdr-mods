@@ -1,8 +1,8 @@
 // GENERATED from forge/src by `just forge build`, do not edit.
 
 // src/main.ts
-import { View, div as div4 } from "gpui-kit";
-import { Input, InputState, ScrollHandle, h_flex as h_flex4, v_flex as v_flex4 } from "gpui-base";
+import { View, div as div6 } from "gpui-kit";
+import { Input, InputState, ScrollHandle, TextareaState, h_flex as h_flex5, v_flex as v_flex5 } from "gpui-base";
 import {
   appHome as appHome2,
   checking,
@@ -2803,6 +2803,28 @@ var $ZodEnum = /* @__PURE__ */ $constructor("$ZodEnum", (inst, def) => {
     return payload;
   };
 });
+var $ZodLiteral = /* @__PURE__ */ $constructor("$ZodLiteral", (inst, def) => {
+  $ZodType.init(inst, def);
+  const values = new Set(def.values);
+  inst._zod.values = values;
+  defineLazyInternal(inst, "pattern", (zod) => {
+    const vals = zod.def.values;
+    return new RegExp(vals.length ? `^(${vals.map((o) => typeof o === "string" ? escapeRegex(o) : o ? escapeRegex(o.toString()) : String(o)).join("|")})$` : "^[^\\s\\S]$");
+  });
+  inst._zod.parse = (payload, _ctx) => {
+    const input = payload.value;
+    if (values.has(input)) {
+      return payload;
+    }
+    payload.issues.push({
+      code: "invalid_value",
+      values: def.values,
+      input,
+      inst
+    });
+    return payload;
+  };
+});
 var $ZodTransform = /* @__PURE__ */ $constructor("$ZodTransform", (inst, def) => {
   $ZodType.init(inst, def);
   inst._zod.optin = "optional";
@@ -4660,6 +4682,45 @@ var enumProcessor = (schema, _ctx, json, _params) => {
     json.type = "string";
   json.enum = values;
 };
+var literalProcessor = (schema, ctx, json, params) => {
+  const def = schema._zod.def;
+  if (def.values.length === 0) {
+    json.not = {};
+    return;
+  }
+  const vals = [];
+  for (const val of def.values) {
+    if (val === undefined) {
+      if (handleUnrepresentable(schema, ctx, json, params, "Literal `undefined` cannot be represented in JSON Schema"))
+        return;
+    } else if (typeof val === "bigint") {
+      if (handleUnrepresentable(schema, ctx, json, params, "BigInt literals cannot be represented in JSON Schema"))
+        return;
+      vals.push(Number(val));
+    } else {
+      vals.push(val);
+    }
+  }
+  if (vals.length === 0) {} else if (vals.length === 1) {
+    const val = vals[0];
+    json.type = val === null ? "null" : typeof val;
+    if (ctx.target === "draft-04" || ctx.target === "openapi-3.0") {
+      json.enum = [val];
+    } else {
+      json.const = val;
+    }
+  } else {
+    if (vals.every((v) => typeof v === "number"))
+      json.type = "number";
+    if (vals.every((v) => typeof v === "string"))
+      json.type = "string";
+    if (vals.every((v) => typeof v === "boolean"))
+      json.type = "boolean";
+    if (vals.every((v) => v === null))
+      json.type = "null";
+    json.enum = vals;
+  }
+};
 var customProcessor = (schema, ctx, json, params) => {
   handleUnrepresentable(schema, ctx, json, params, "Custom types cannot be represented in JSON Schema");
 };
@@ -5814,6 +5875,27 @@ function _enum(values, params) {
     ...normalizeParams(params)
   });
 }
+var ZodLiteral = /* @__PURE__ */ $constructor("ZodLiteral", (inst, def) => {
+  $ZodLiteral.init(inst, def);
+  ZodType.init(inst, def);
+  inst._zod.processJSONSchema = (ctx, json, params) => literalProcessor(inst, ctx, json, params);
+  inst.values = new Set(def.values);
+  Object.defineProperty(inst, "value", {
+    get() {
+      if (def.values.length > 1) {
+        throw new Error("This schema contains multiple valid literal values. Use `.values` instead.");
+      }
+      return def.values[0];
+    }
+  });
+});
+function literal(value, params) {
+  return new ZodLiteral({
+    type: "literal",
+    values: Array.isArray(value) ? value : [value],
+    ...normalizeParams(params)
+  });
+}
 var ZodTransform = /* @__PURE__ */ $constructor("ZodTransform", (inst, def) => {
   _ensureDefaultMemoizer();
   $ZodTransform.init(inst, def);
@@ -6004,6 +6086,7 @@ var CI_RANK = {
   skipped: 7
 };
 var ROLES = ["author", "reviewer", "assignee", "mentioned"];
+var controlled = (job) => job.control.kind !== "external";
 var byCiRank = (a, b) => CI_RANK[a] - CI_RANK[b];
 function rollupCi(states) {
   let worst = null;
@@ -6101,34 +6184,6 @@ async function fetchListing(adapter, account, http, query) {
   });
 }
 
-// src/core/props.ts
-var ForgePropsSchema = object({
-  select: string2().min(1).optional().catch(undefined)
-}).catch({});
-function parseProps(value) {
-  return ForgePropsSchema.parse(value);
-}
-
-// src/core/selection.ts
-var NO_SELECTION = { id: null, index: 0 };
-function current(rows, selection) {
-  return rows.find((row) => row.id === selection.id) ?? rows[Math.min(selection.index, rows.length - 1)] ?? null;
-}
-function select(rows, row) {
-  return {
-    id: row.id,
-    index: Math.max(rows.findIndex((candidate) => candidate.id === row.id), 0)
-  };
-}
-function move(rows, selection, delta) {
-  const from = current(rows, selection);
-  if (from === null)
-    return NO_SELECTION;
-  const index = Math.min(Math.max(rows.indexOf(from) + delta, 0), rows.length - 1);
-  const to = rows[index];
-  return to === undefined ? NO_SELECTION : { id: to.id, index };
-}
-
 // src/core/sorted.ts
 function sorted(fresh, compare) {
   return fresh.sort(compare);
@@ -6219,6 +6274,8 @@ function inboxRows(items, cx) {
   return sorted(shown, (a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => ({
     kind: "inbox",
     id: `inbox:${item.account}:${item.id}`,
+    account: item.account,
+    thread: item.id,
     repo: item.repo.path,
     title: item.title,
     reason: item.reason,
@@ -6372,6 +6429,216 @@ function detailView(accounts, row, now) {
   }
 }
 
+// src/core/actions.ts
+var CONFIRM_MS = 4000;
+var IDLE = { kind: "idle" };
+function actionId(action) {
+  switch (action.kind) {
+    case "merge":
+      return `merge:${action.method}:${action.deleteBranch}`;
+    case "retry":
+      return `retry:${action.scope}:${action.job.id}`;
+    case "cancel":
+      return `cancel:${action.job.id}`;
+    case "approve":
+    case "comment":
+    case "read":
+      return action.kind;
+    default:
+      throw new Error("unknown action");
+  }
+}
+var confirms = (action) => action.kind !== "comment" && action.kind !== "read";
+var armed = (state, target, now) => state.kind === "armed" && state.target === target && now < state.until ? state.action : null;
+function press(state, target, action, now) {
+  if (state.kind === "running")
+    return state;
+  const before = armed(state, target, now);
+  if (!confirms(action) || before !== null && actionId(before) === actionId(action))
+    return { kind: "running", target, action };
+  return { kind: "armed", target, action, until: now + CONFIRM_MS };
+}
+var disarm = (state) => state.kind === "armed" ? IDLE : state;
+function describeWriteError(error) {
+  if (error.kind === "changed")
+    return "PR changed, refresh";
+  if (error.kind === "branch_kept")
+    return `Merged, but the branch stays: ${describeError(error.error)}`;
+  return describeError(error);
+}
+function settle2(state, result) {
+  if (state.kind !== "running")
+    return state;
+  const { target, action } = state;
+  return result.ok ? { kind: "done", target, action } : { kind: "failed", target, action, message: describeWriteError(result.error) };
+}
+var armedFor = (state, target, now) => {
+  const action = armed(state, target, now);
+  return action === null ? null : actionId(action);
+};
+var METHOD_VERB = {
+  merge: "Merge",
+  squash: "Squash",
+  rebase: "Rebase"
+};
+function actionLabel(action, asking) {
+  switch (action.kind) {
+    case "merge": {
+      const verb = METHOD_VERB[action.method];
+      if (!asking)
+        return verb;
+      const into = `${verb} into ${action.pr.base}`;
+      return action.deleteBranch ? `${into} and delete ${action.pr.head.branch}?` : `${into}?`;
+    }
+    case "approve":
+      return asking ? `Approve #${action.pr.number}?` : "Approve";
+    case "retry":
+      if (action.scope === "failed")
+        return asking ? "Re-run failed jobs?" : "Re-run failed";
+      return asking ? `Re-run ${action.job.name}?` : "Re-run";
+    case "cancel":
+      return asking ? "Cancel the run?" : "Cancel run";
+    case "comment":
+      return "Comment";
+    case "read":
+      return "Mark read";
+    default:
+      throw new Error("unknown action");
+  }
+}
+var RUNNING = {
+  merge: "Merging…",
+  approve: "Approving…",
+  comment: "Sending…",
+  read: "Marking read…",
+  retry: "Re-running…",
+  cancel: "Canceling…"
+};
+var DONE = {
+  merge: "Merged ✓",
+  approve: "Approved ✓",
+  comment: "Commented ✓",
+  read: "Marked read ✓",
+  retry: "Re-run started ✓",
+  cancel: "Cancel sent ✓"
+};
+function actionStatus(state, target, now) {
+  if (state.kind === "idle" || state.target !== target)
+    return null;
+  switch (state.kind) {
+    case "armed":
+      return now < state.until ? { tone: "prompt", text: `${actionLabel(state.action, true)} Press again, or Esc.` } : null;
+    case "running":
+      return { tone: "busy", text: RUNNING[state.action.kind] };
+    case "done":
+      return { tone: "done", text: DONE[state.action.kind] };
+    case "failed":
+      return { tone: "error", text: state.message };
+    default:
+      throw new Error("unknown action state");
+  }
+}
+var shownListing = ({ state }) => state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
+function actionTarget(accounts, row) {
+  for (const input of accounts) {
+    const listing = shownListing(input);
+    if (listing === null)
+      continue;
+    const { account } = input;
+    switch (row.kind) {
+      case "inbox":
+        if (account.id === row.account)
+          return { key: row.id, account, pr: null, unread: [row.thread] };
+        break;
+      case "pr": {
+        const pr = listing.prs.find((candidate) => candidate.key === row.key);
+        if (pr !== undefined) {
+          const unread = listing.inbox.filter((item) => item.subject.kind === "pr" && item.subject.key === row.key).map((item) => item.id);
+          return { key: row.key, account, pr, unread };
+        }
+        break;
+      }
+      case "branch":
+        if (listing.branches.some((branch) => branchKey(branch.ref) === row.key))
+          return { key: row.key, account, pr: null, unread: [] };
+        break;
+      default:
+        throw new Error("unknown row");
+    }
+  }
+  return null;
+}
+var NO_OFFERS = { merge: null, approve: false, comment: false, read: false };
+function offers(target, state) {
+  if (target === null)
+    return NO_OFFERS;
+  const { pr } = target;
+  const read = target.unread.length > 0;
+  if (pr === null)
+    return { ...NO_OFFERS, read };
+  const remembered = state.mergeMethods[repoKey(pr.repo)];
+  const [first] = pr.mergeMethods;
+  const method = remembered !== undefined && pr.mergeMethods.includes(remembered) ? remembered : first;
+  return {
+    merge: pr.draft || method === undefined ? null : {
+      methods: pr.mergeMethods,
+      method,
+      canDeleteBranch: repoKey(pr.head.repo) === repoKey(pr.repo)
+    },
+    approve: !pr.roles.includes("author"),
+    comment: true,
+    read
+  };
+}
+function jobActions(job) {
+  if (!controlled(job))
+    return { retry: null, cancel: null };
+  switch (job.state) {
+    case "queued":
+    case "running":
+    case "manual":
+      return { retry: null, cancel: { kind: "cancel", job } };
+    case "failure":
+    case "canceled":
+      return { retry: { kind: "retry", job, scope: "failed" }, cancel: null };
+    case "success":
+    case "skipped":
+    case "neutral":
+      return { retry: { kind: "retry", job, scope: "job" }, cancel: null };
+    default:
+      job.state;
+      throw new Error("unknown CI state");
+  }
+}
+
+// src/core/props.ts
+var ForgePropsSchema = object({
+  select: string2().min(1).optional().catch(undefined)
+}).catch({});
+function parseProps(value) {
+  return ForgePropsSchema.parse(value);
+}
+
+// src/core/selection.ts
+var NO_SELECTION = { id: null, index: 0 };
+function current(rows, selection) {
+  return rows.find((row) => row.id === selection.id) ?? rows[Math.min(selection.index, rows.length - 1)] ?? null;
+}
+function select(rows, row) {
+  return {
+    id: row.id,
+    index: Math.max(rows.findIndex((candidate) => candidate.id === row.id), 0)
+  };
+}
+function move(rows, selection, delta) {
+  const from = current(rows, selection);
+  if (from === null)
+    return NO_SELECTION;
+  const index = Math.min(Math.max(rows.indexOf(from) + delta, 0), rows.length - 1);
+  const to = rows[index];
+  return to === undefined ? NO_SELECTION : { id: to.id, index };
+}
+
 // src/core/detail.ts
 var ciText = (ci) => ci.kind === "known" ? ci.state : "none";
 function detailSource(accounts, row) {
@@ -6473,11 +6740,23 @@ function discussionViews(discussions, expanded, now) {
     }
   });
 }
+var CHECKS_ID = "checks";
+var PASSED = new Set(["success", "skipped", "neutral"]);
+var checks3 = (count) => count === 1 ? "1 check" : `${count} checks`;
+function passedChecks(jobs) {
+  if (jobs.length === 0 || !jobs.every((job) => PASSED.has(job.state)))
+    return null;
+  const passed = jobs.filter((job) => job.state === "success").length;
+  if (passed === jobs.length)
+    return passed === 1 ? "1 check passed" : `All ${passed} checks passed`;
+  return `${checks3(passed)} passed, ${jobs.length - passed} skipped`;
+}
 var shown = (detail, expanded, now, stale) => ({
   kind: "ok",
   body: detail.body,
   discussions: discussionViews(detail.discussions, expanded, now),
   groups: jobGroups(detail.jobs),
+  checks: expanded.has(CHECKS_ID) ? null : passedChecks(detail.jobs),
   stale: stale === null ? null : describeError(stale)
 });
 function extraView(state, expanded, now) {
@@ -6494,7 +6773,7 @@ function extraView(state, expanded, now) {
       throw new Error("unknown detail state");
   }
 }
-var jobOrder = (view) => view.kind === "ok" ? view.groups.flatMap((group) => group.jobs) : [];
+var jobOrder = (view) => view.kind === "ok" && view.checks === null ? view.groups.flatMap((group) => group.jobs) : [];
 
 // src/core/log.ts
 var LOG_LINES = 300;
@@ -6546,6 +6825,9 @@ function logView(state) {
   return { kind: "text", lines, copy: lines.map((line) => line.text).join(`
 `) };
 }
+
+// src/host/actions.ts
+import { setShared, shared } from "herdr";
 
 // src/core/forges/github.ts
 var SEARCH_PAGE = 50;
@@ -6783,11 +7065,21 @@ var HEADERS = {
   "X-GitHub-Api-Version": "2022-11-28"
 };
 var graphqlUrl = (api) => api.endsWith("/api/v3") ? `${api.slice(0, -"/v3".length)}/graphql` : `${api}/graphql`;
+var RestErrorSchema = object({
+  message: string2(),
+  errors: array(union([
+    string2(),
+    object({ message: string2().optional(), code: string2().optional() }).transform((item) => item.message ?? item.code ?? "")
+  ])).catch([]).optional()
+});
 function errorMessage(text) {
   try {
-    const parsed = object({ message: string2() }).safeParse(JSON.parse(text));
-    if (parsed.success)
-      return parsed.data.message;
+    const parsed = RestErrorSchema.safeParse(JSON.parse(text));
+    if (parsed.success) {
+      const { message, errors = [] } = parsed.data;
+      const details = errors.filter((why) => why !== "");
+      return details.length === 0 ? message : `${message}: ${details.join("; ")}`;
+    }
   } catch {}
   return text.slice(0, 200);
 }
@@ -7172,6 +7464,41 @@ async function log(account, ports, job) {
   }
   return { kind: "browser", url: job.url, error };
 }
+async function send(http, method, url, body) {
+  const answer = await http(body === undefined ? { method, url, headers: HEADERS } : {
+    method,
+    url,
+    headers: { ...HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  if (!answer.ok)
+    return answer;
+  const text = bodyOf(answer.value);
+  return text.ok ? ok(undefined) : text;
+}
+var repoApi = (account, repo) => `${account.api}/repos/${repo.path}`;
+var HEAD_MOVED = 409;
+var NO_SUCH_REF = 422;
+async function merge2(account, http, pr, method, deleteBranch) {
+  const merged = await send(http, "PUT", `${repoApi(account, pr.repo)}/pulls/${pr.number}/merge`, {
+    merge_method: method,
+    sha: pr.head.sha
+  });
+  if (!merged.ok)
+    return merged.error.kind === "http" && merged.error.status === HEAD_MOVED ? err({ kind: "changed" }) : merged;
+  if (!deleteBranch)
+    return merged;
+  const ref = pr.head.branch.split("/").map(encodeURIComponent).join("/");
+  const deleted = await send(http, "DELETE", `${repoApi(account, pr.head.repo)}/git/refs/heads/${ref}`);
+  if (deleted.ok || deleted.error.kind === "http" && deleted.error.status === NO_SUCH_REF)
+    return ok(undefined);
+  return err({ kind: "branch_kept", error: deleted.error });
+}
+async function markRead(account, http, threads) {
+  const answers = await Promise.all(threads.map(async (thread) => send(http, "PATCH", `${account.api}/notifications/threads/${thread}`)));
+  return answers.find((answer) => !answer.ok) ?? ok(undefined);
+}
+var runApi = (account, job) => `${repoApi(account, job.control.repo)}/actions`;
 var github = {
   async list(account, http, query) {
     const [prs, items] = await Promise.all([
@@ -7188,7 +7515,27 @@ var github = {
   branchCi,
   detail,
   branchDetail,
-  log
+  log,
+  merge: merge2,
+  async approve(account, http, pr) {
+    return send(http, "POST", `${repoApi(account, pr.repo)}/pulls/${pr.number}/reviews`, {
+      event: "APPROVE",
+      commit_id: pr.head.sha
+    });
+  },
+  async comment(account, http, pr, body) {
+    return send(http, "POST", `${repoApi(account, pr.repo)}/issues/${pr.number}/comments`, {
+      body
+    });
+  },
+  markRead,
+  async retry(account, http, job, scope) {
+    const path = scope === "failed" ? `runs/${job.control.runId}/rerun-failed-jobs` : `jobs/${job.control.jobId}/rerun`;
+    return send(http, "POST", `${runApi(account, job)}/${path}`);
+  },
+  async cancel(account, http, job) {
+    return send(http, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
+  }
 };
 
 // src/core/forges/adapter.ts
@@ -7204,93 +7551,23 @@ function adapterFor(forge) {
   return adapter;
 }
 
-// src/core/store.ts
-var MINUTE = 60000;
-var MAX_DELAY = 15 * MINUTE;
-var nextRetry = (failures, now) => now + Math.min(MINUTE * 2 ** Math.max(failures - 1, 0), MAX_DELAY);
-var COPY_TIMEOUT = 3000;
-function due(state, { signature, maxAgeMs: own }, { now, maxAgeMs, force }) {
-  if (force)
-    return true;
-  switch (state.status) {
-    case "loading":
-      return true;
-    case "ok":
-      return state.signature !== signature || now - state.at >= (own ?? maxAgeMs);
-    case "error":
-      return state.signature !== signature || now >= state.retryAt;
-    default:
-      throw new Error("unknown entry state");
-  }
+// src/core/state.ts
+var STATE_KEY = "forge.state";
+var EMPTY_STATE = { version: 1, mergeMethods: {}, folds: [] };
+var StateSchema = object({
+  version: literal(1),
+  mergeMethods: record(string2(), _enum(MERGE_METHODS)).default({}),
+  folds: array(PrKeySchema).default([])
+});
+function parseState(value) {
+  const parsed = StateSchema.safeParse(value);
+  return parsed.success ? parsed.data : EMPTY_STATE;
 }
-function lastValue(state) {
-  if (state.status === "ok")
-    return state.value;
-  if (state.status === "error")
-    return state.last;
-  return null;
-}
-function createStore(now) {
-  const states = new Map;
-  const flights = new Map;
-  const seen = new WeakMap;
-  let version = 0;
-  const alive = (copy, at) => at - (seen.get(copy) ?? -Infinity) < COPY_TIMEOUT;
-  const state = (key) => states.get(key) ?? { status: "loading" };
-  const start = async (job, flight, force) => {
-    const result = await job.load();
-    if (flights.get(job.key) !== flight)
-      return;
-    flights.delete(job.key);
-    const at = now();
-    const prev = state(job.key);
-    const { signature } = job;
-    if (result.ok) {
-      states.set(job.key, { status: "ok", value: result.value, at, signature });
-    } else {
-      const failures = !force && prev.status === "error" ? prev.failures + 1 : 1;
-      states.set(job.key, {
-        status: "error",
-        error: result.error,
-        last: lastValue(prev),
-        failures,
-        retryAt: nextRetry(failures, at),
-        signature
-      });
-    }
-    version += 1;
-  };
-  return {
-    get version() {
-      return version;
-    },
-    state,
-    busy: (key) => flights.has(key),
-    tick(copy, at) {
-      seen.set(copy, at);
-    },
-    poll(copy, jobs, options) {
-      seen.set(copy, options.now);
-      const keys = new Set(jobs.map((job) => job.key));
-      for (const key of states.keys())
-        if (!keys.has(key))
-          states.delete(key);
-      for (const key of flights.keys())
-        if (!keys.has(key))
-          flights.delete(key);
-      for (const job of jobs) {
-        const flying = flights.get(job.key);
-        if (flying !== undefined && alive(flying.copy, options.now))
-          continue;
-        if (flying === undefined && !due(state(job.key), job, options))
-          continue;
-        const flight = { copy };
-        flights.set(job.key, flight);
-        version += 1;
-        start(job, flight, options.force);
-      }
-    }
-  };
+function withMergeMethod(state, repo, method) {
+  const key = repoKey(repo);
+  if (state.mergeMethods[key] === method)
+    return state;
+  return { ...state, mergeMethods: { ...state.mergeMethods, [key]: method } };
 }
 
 // src/host/forge.ts
@@ -7629,6 +7906,95 @@ function authedHttp(fetch2, tokens, account) {
   };
 }
 
+// src/core/store.ts
+var MINUTE = 60000;
+var MAX_DELAY = 15 * MINUTE;
+var nextRetry = (failures, now) => now + Math.min(MINUTE * 2 ** Math.max(failures - 1, 0), MAX_DELAY);
+var COPY_TIMEOUT = 3000;
+function due(state, { signature, maxAgeMs: own }, { now, maxAgeMs, force }) {
+  if (force)
+    return true;
+  switch (state.status) {
+    case "loading":
+      return true;
+    case "ok":
+      return state.signature !== signature || now - state.at >= (own ?? maxAgeMs);
+    case "error":
+      return state.signature !== signature || now >= state.retryAt;
+    default:
+      throw new Error("unknown entry state");
+  }
+}
+function lastValue(state) {
+  if (state.status === "ok")
+    return state.value;
+  if (state.status === "error")
+    return state.last;
+  return null;
+}
+function createStore(now) {
+  const states = new Map;
+  const flights = new Map;
+  const seen = new WeakMap;
+  let version = 0;
+  const alive = (copy, at) => at - (seen.get(copy) ?? -Infinity) < COPY_TIMEOUT;
+  const state = (key) => states.get(key) ?? { status: "loading" };
+  const start = async (job, flight, force) => {
+    const result = await job.load();
+    if (flights.get(job.key) !== flight)
+      return;
+    flights.delete(job.key);
+    const at = now();
+    const prev = state(job.key);
+    const { signature } = job;
+    if (result.ok) {
+      states.set(job.key, { status: "ok", value: result.value, at, signature });
+    } else {
+      const failures = !force && prev.status === "error" ? prev.failures + 1 : 1;
+      states.set(job.key, {
+        status: "error",
+        error: result.error,
+        last: lastValue(prev),
+        failures,
+        retryAt: nextRetry(failures, at),
+        signature
+      });
+    }
+    version += 1;
+  };
+  return {
+    get version() {
+      return version;
+    },
+    state,
+    busy: (key) => flights.has(key),
+    tick(copy, at) {
+      seen.set(copy, at);
+    },
+    poll(copy, jobs, options) {
+      seen.set(copy, options.now);
+      const keys = new Set(jobs.map((job) => job.key));
+      for (const key of states.keys())
+        if (!keys.has(key))
+          states.delete(key);
+      for (const key of flights.keys())
+        if (!keys.has(key))
+          flights.delete(key);
+      for (const job of jobs) {
+        const flying = flights.get(job.key);
+        if (flying !== undefined && alive(flying.copy, options.now))
+          continue;
+        if (flying === undefined && !due(state(job.key), job, options))
+          continue;
+        const flight = { copy };
+        flights.set(job.key, flight);
+        version += 1;
+        start(job, flight, options.force);
+      }
+    }
+  };
+}
+
 // src/host/herdr.ts
 import { exec } from "herdr";
 var message = (error) => error instanceof Error ? error.message : String(error);
@@ -7724,6 +8090,40 @@ function sharedForge() {
   return forge;
 }
 
+// src/host/actions.ts
+var readState = () => parseState(shared(STATE_KEY));
+function rememberMergeMethod(repo, method) {
+  const before = readState();
+  const after = withMergeMethod(before, repo, method);
+  if (after !== before)
+    setShared(STATE_KEY, after);
+}
+async function runAction(account, action) {
+  const adapter = adapterFor(account.forge);
+  const http = sharedForge().http(account);
+  switch (action.kind) {
+    case "merge": {
+      const { pr, method, deleteBranch } = action;
+      const merged = await adapter.merge(account, http, pr, method, deleteBranch);
+      if (merged.ok || merged.error.kind === "branch_kept")
+        rememberMergeMethod(pr.repo, method);
+      return merged;
+    }
+    case "approve":
+      return adapter.approve(account, http, action.pr);
+    case "comment":
+      return adapter.comment(account, http, action.pr, action.body);
+    case "read":
+      return adapter.markRead(account, http, action.threads);
+    case "retry":
+      return adapter.retry(account, http, action.job, action.scope);
+    case "cancel":
+      return adapter.cancel(account, http, action.job);
+    default:
+      throw new Error("unknown action");
+  }
+}
+
 // src/host/detail.ts
 var KEPT = 20;
 var logKey = (source, job) => `${source.key}\x00${job.id}`;
@@ -7770,11 +8170,12 @@ function createDetailLoader() {
   };
 }
 
-// src/ui/detail.ts
-import { div } from "gpui-kit";
-import { TextView, h_flex, v_flex } from "gpui-base";
+// src/ui/actions.ts
+import { div as div2 } from "gpui-kit";
+import { Textarea, h_flex, v_flex } from "gpui-base";
 
 // src/ui/style.ts
+import { div } from "gpui-kit";
 var GREEN = "#3fae6a";
 var AMBER = "#d9a33f";
 function ciMark(state, t) {
@@ -7798,52 +8199,97 @@ function ciMark(state, t) {
       throw new Error("unknown CI state");
   }
 }
+var button = (id, label, click, t, asking = false) => div().id(id).flex_none().px(8).py(4).rounded(6).border_1().border_color(asking ? AMBER : t.border).text_size(12).text_color(asking ? AMBER : t.foreground).cursor_pointer().hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(cx)).child(label);
+
+// src/ui/actions.ts
+function actionButton(action, key, armed, handlers, t) {
+  const id = actionId(action);
+  const asking = id === armed;
+  const label = actionLabel(action, asking);
+  return button(`forge-action:${id}`, key === null || asking ? label : `${label}  ${key}`, (cx) => handlers.press(action, cx), t, asking);
+}
+function actionBar(target, offers, deleteBranch, armed, handlers, t) {
+  const pr = target?.pr ?? null;
+  const buttons = [button("forge-open", "Open  o", handlers.open, t)];
+  if (pr !== null && offers.approve)
+    buttons.push(actionButton({ kind: "approve", pr }, "a", armed, handlers, t));
+  const { merge } = offers;
+  if (pr !== null && merge !== null) {
+    for (const method of merge.methods)
+      buttons.push(actionButton({ kind: "merge", pr, method, deleteBranch }, method === merge.method ? "m" : null, armed, handlers, t));
+    if (merge.canDeleteBranch)
+      buttons.push(button("forge-delete-branch", `${deleteBranch ? "☑" : "☐"} delete branch  d`, handlers.toggleDeleteBranch, t));
+  }
+  if (offers.read)
+    buttons.push(actionButton({ kind: "read", threads: target?.unread ?? [] }, "x", armed, handlers, t));
+  return h_flex().flex_wrap().gap(6).children(buttons);
+}
+function jobButtons(actions, armed, handlers, t) {
+  const shown = actions.flatMap((action) => action === null ? [] : [action]);
+  if (shown.length === 0)
+    return null;
+  return h_flex().gap(6).children(shown.map((action) => actionButton(action, action.kind === "retry" ? "R" : "C", armed, handlers, t)));
+}
+function statusLine(status, t) {
+  if (status === null)
+    return null;
+  const color = status.tone === "error" ? t.destructive : status.tone === "done" ? GREEN : status.tone === "prompt" ? AMBER : t.muted_foreground;
+  return div2().text_size(12).text_color(color).child(status.text);
+}
+function composer(box, focused, send, t) {
+  return v_flex().gap(6).child(div2().p(6).rounded(6).border_1().border_color(focused ? t.ring : t.border).child(Textarea.new(box).w_full().text_size(12.5))).child(h_flex().child(button("forge-comment-send", "Comment  ⌘↵", send, t)));
+}
 
 // src/ui/detail.ts
-var heading = (text, t) => div().pt(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(text);
+import { div as div3 } from "gpui-kit";
+import { TextView, h_flex as h_flex2, v_flex as v_flex2 } from "gpui-base";
+var heading = (text, t) => div3().pt(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(text);
 var markdown = (id, text) => TextView.markdown(id, text).selectable(true).text_size(12.5);
-var button = (id, label, click, t) => div().id(id).flex_none().px(8).py(4).rounded(6).border_1().border_color(t.border).text_size(12).text_color(t.foreground).cursor_pointer().hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(cx)).child(label);
 function jobRow(job, handlers, t) {
   const mark = ciMark(job.state, t);
-  return h_flex().id(`job:${job.id}`).gap(8).px(6).h(24).rounded(5).text_size(12).cursor_pointer().when(job.id === handlers.cursor, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => handlers.pickJob(job, cx)).child(div().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(job.name)).child(div().flex_none().text_size(11).text_color(t.muted_foreground).child(job.log ? "log" : "↗"));
+  return h_flex2().id(`job:${job.id}`).gap(8).px(6).h(24).rounded(5).text_size(12).cursor_pointer().when(job.id === handlers.cursor, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => handlers.pickJob(job, cx)).child(div3().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div3().flex_1().min_w(0).truncate().text_color(t.foreground).child(job.name)).child(div3().flex_none().text_size(11).text_color(t.muted_foreground).child(job.log ? "log" : "↗"));
 }
 function jobGroup2(group, handlers, t) {
   const mark = ciMark(group.state, t);
-  return v_flex().gap(1).child(h_flex().gap(8).px(6).text_size(12).font_semibold().child(div().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(group.name))).children(group.jobs.map((job) => jobRow(job, handlers, t)));
+  return v_flex2().gap(1).child(h_flex2().gap(8).px(6).text_size(12).font_semibold().child(div3().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div3().flex_1().min_w(0).truncate().text_color(t.foreground).child(group.name))).children(group.jobs.map((job) => jobRow(job, handlers, t)));
 }
 function comment(id, item, action, t) {
-  return v_flex().gap(4).child(h_flex().gap(6).text_size(11.5).child(div().font_semibold().text_color(t.foreground).child(item.author)).child(div().text_color(t.muted_foreground).child(`${action} · ${item.age}`))).child(markdown(id, item.body));
+  return v_flex2().gap(4).child(h_flex2().gap(6).text_size(11.5).child(div3().font_semibold().text_color(t.foreground).child(item.author)).child(div3().text_color(t.muted_foreground).child(`${action} · ${item.age}`))).child(markdown(id, item.body));
 }
 function discussion(item, handlers, t) {
-  const card = v_flex().gap(8).p(10).rounded(6).border_1().border_color(t.border).min_w(0);
+  const card = v_flex2().gap(8).p(10).rounded(6).border_1().border_color(t.border).min_w(0);
   if (item.kind === "comment")
     return card.child(comment(`c:${item.id}`, item.comment, item.action, t));
   const count = item.comments.length === 1 ? "1 comment" : `${item.comments.length} comments`;
-  const header = h_flex().id(`thread:${item.id}`).gap(6).text_size(11.5).text_color(t.muted_foreground).when(item.resolved, (el) => el.cursor_pointer().on_click((_event, cx) => handlers.toggleThread(item.id, cx))).child(item.resolved ? item.folded ? "▸" : "▾" : "•").child(div().flex_1().min_w(0).truncate().font_family(t.typography.mono).child(item.where)).child(item.resolved ? `resolved · ${count}` : count);
+  const header = h_flex2().id(`thread:${item.id}`).gap(6).text_size(11.5).text_color(t.muted_foreground).when(item.resolved, (el) => el.cursor_pointer().on_click((_event, cx) => handlers.toggleThread(item.id, cx))).child(item.resolved ? item.folded ? "▸" : "▾" : "•").child(div3().flex_1().min_w(0).truncate().font_family(t.typography.mono).child(item.where)).child(item.resolved ? `resolved · ${count}` : count);
   if (item.folded)
     return card.child(header);
   return card.child(header).children(item.comments.map((reply, i) => comment(`t:${item.id}:${i}`, reply, i === 0 ? "commented" : "replied", t)));
 }
-function extra(view, handlers, t) {
-  const note = (text) => div().text_size(12).text_color(t.muted_foreground).child(text);
+function extra(view, handlers, slots, t) {
+  const note = (text) => div3().text_size(12).text_color(t.muted_foreground).child(text);
   switch (view.kind) {
     case "none":
       return [];
     case "loading":
       return [note("Loading…")];
     case "error":
-      return [div().text_size(12).text_color(t.destructive).child(view.message)];
+      return [div3().text_size(12).text_color(t.destructive).child(view.message)];
     case "ok": {
       const parts = [];
       if (view.stale !== null)
-        parts.push(div().text_size(12).text_color(t.destructive).child(`Not refreshed: ${view.stale}`));
+        parts.push(div3().text_size(12).text_color(t.destructive).child(`Not refreshed: ${view.stale}`));
       parts.push(heading("Checks", t));
-      parts.push(view.groups.length === 0 ? note("No checks on the head commit.") : v_flex().gap(8).children(view.groups.map((group) => jobGroup2(group, handlers, t))));
+      parts.push(view.groups.length === 0 ? note("No checks on the head commit.") : view.checks === null ? v_flex2().gap(8).children(view.groups.map((group) => jobGroup2(group, handlers, t))) : h_flex2().id("forge-checks").gap(8).px(6).h(24).rounded(5).text_size(12).cursor_pointer().hover((style) => style.bg(t.secondary)).on_click((_event, cx) => handlers.toggleThread(CHECKS_ID, cx)).child(div3().w(12).flex_none().text_color(GREEN).child("✓")).child(div3().flex_1().text_color(t.foreground).child(view.checks)).child(div3().text_color(t.muted_foreground).child("show")));
+      if (slots.jobs !== null)
+        parts.push(slots.jobs);
       if (view.body !== null) {
         parts.push(heading("Description", t));
         parts.push(view.body.trim() === "" ? note("No description.") : markdown("forge-body", view.body));
         parts.push(heading("Conversation", t));
-        parts.push(view.discussions.length === 0 ? note("No comments.") : v_flex().gap(8).children(view.discussions.map((item) => discussion(item, handlers, t))));
+        parts.push(view.discussions.length === 0 ? note("No comments.") : v_flex2().gap(8).children(view.discussions.map((item) => discussion(item, handlers, t))));
+        if (slots.composer !== null)
+          parts.push(slots.composer);
       }
       return parts;
     }
@@ -7851,19 +8297,19 @@ function extra(view, handlers, t) {
       throw new Error("unknown detail view");
   }
 }
-function detail2(shown, fetched, handlers, t) {
+function detail2(shown, fetched, handlers, slots, t) {
   if (shown === null) {
-    return v_flex().p(16).text_color(t.muted_foreground).child("Select a pull request.");
+    return v_flex2().p(16).text_color(t.muted_foreground).child("Select a pull request.");
   }
-  return v_flex().id("forge-detail").size_full().overflow_y_scroll().p(16).gap(10).min_w(0).child(div().text_size(12).text_color(t.muted_foreground).child(shown.ref)).child(div().text_size(15).font_semibold().text_color(t.foreground).child(shown.title)).child(v_flex().gap(4).text_size(12).children(shown.facts.map((fact) => h_flex().gap(8).child(div().w(72).flex_none().text_color(t.muted_foreground).child(fact.label)).child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(fact.value))))).child(h_flex().child(button("forge-open", "Open in browser  o", (cx) => handlers.open(shown.url, cx), t))).children(extra(fetched, handlers, t));
+  return v_flex2().id("forge-detail").size_full().overflow_y_scroll().p(16).gap(10).min_w(0).child(div3().text_size(12).text_color(t.muted_foreground).child(shown.ref)).child(div3().text_size(15).font_semibold().text_color(t.foreground).child(shown.title)).child(v_flex2().gap(4).text_size(12).children(shown.facts.map((fact) => h_flex2().gap(8).child(div3().w(72).flex_none().text_color(t.muted_foreground).child(fact.label)).child(div3().flex_1().min_w(0).truncate().text_color(t.foreground).child(fact.value))))).child(slots.actions).children(slots.status === null ? [] : [slots.status]).children(extra(fetched, handlers, slots, t));
 }
 
 // src/ui/list.ts
-import { div as div2 } from "gpui-kit";
-import { h_flex as h_flex2, v_flex as v_flex2 } from "gpui-base";
+import { div as div4 } from "gpui-kit";
+import { h_flex as h_flex3, v_flex as v_flex3 } from "gpui-base";
 var ROW_HEIGHT = 30;
 function chip2(account, t) {
-  const base = h_flex2().gap(4).px(6).h(20).items_center().rounded(5).border_1().border_color(t.border).text_size(11);
+  const base = h_flex3().gap(4).px(6).h(20).items_center().rounded(5).border_1().border_color(t.border).text_size(11);
   switch (account.status) {
     case "loading":
       return base.text_color(t.muted_foreground).child(`${account.id} …`);
@@ -7878,25 +8324,25 @@ function chip2(account, t) {
   }
 }
 function chips(accounts, t) {
-  return h_flex2().gap(6).flex_wrap().children(accounts.map((account) => chip2(account, t)));
+  return h_flex3().gap(6).flex_wrap().children(accounts.map((account) => chip2(account, t)));
 }
-var tag = (text, color) => div2().flex_none().text_size(11).text_color(color).child(text);
+var tag = (text, color) => div4().flex_none().text_size(11).text_color(color).child(text);
 function ciCell(state, t) {
   const ci = state === null ? null : ciMark(state, t);
-  return div2().w(12).flex_none().text_color(ci?.color ?? t.muted_foreground).child(ci?.glyph ?? " ");
+  return div4().w(12).flex_none().text_color(ci?.color ?? t.muted_foreground).child(ci?.glyph ?? " ");
 }
-var spaceChips = (spaces, show, t) => spaces.map((space) => div2().id(`space:${space.id}`).flex_none().px(5).rounded(4).text_size(11).bg(t.secondary).text_color(t.secondary_foreground).cursor_pointer().on_click((_event, cx) => {
+var spaceChips = (spaces, show, t) => spaces.map((space) => div4().id(`space:${space.id}`).flex_none().px(5).rounded(4).text_size(11).bg(t.secondary).text_color(t.secondary_foreground).cursor_pointer().on_click((_event, cx) => {
   cx.stop_propagation();
   show(space.id);
 }).child(space.name));
 function prRow(row, show, t) {
-  return h_flex2().gap(8).child(ciCell(row.ci, t)).child(div2().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}#${row.number}`)).child(div2().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div2().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+  return h_flex3().gap(8).child(ciCell(row.ci, t)).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}#${row.number}`)).child(div4().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div4().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 function branchRow(row, show, t) {
-  return h_flex2().gap(8).child(ciCell(row.ci, t)).child(div2().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div2().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch)).children(spaceChips(row.spaces, show, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
+  return h_flex3().gap(8).child(ciCell(row.ci, t)).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div4().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch)).children(spaceChips(row.spaces, show, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
 }
 function inboxRow(row, t) {
-  return h_flex2().gap(8).child(div2().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div2().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div2().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+  return h_flex3().gap(8).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div4().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div4().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 function content(item, show, t) {
   switch (item.kind) {
@@ -7911,15 +8357,15 @@ function content(item, show, t) {
   }
 }
 function rowElement(item, { selected, click, space }, t) {
-  return div2().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content(item, space, t).w_full());
+  return div4().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content(item, space, t).w_full());
 }
 function sections(view, handlers, t) {
   const children = [];
   let selectedChild = -1;
   for (const section of view.sections) {
-    children.push(h_flex2().px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(section.title).child(String(section.rows.length)));
+    children.push(h_flex3().px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(section.title).child(String(section.rows.length)));
     if (section.rows.length === 0 && section.note !== null) {
-      children.push(div2().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(section.note));
+      children.push(div4().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(section.note));
     }
     for (const item of section.rows) {
       if (item.id === handlers.selected?.id)
@@ -7928,14 +8374,14 @@ function sections(view, handlers, t) {
     }
   }
   if (view.rows.length === 0) {
-    children.push(v_flex2().p(14).text_color(t.muted_foreground).child("Nothing here."));
+    children.push(v_flex3().p(14).text_color(t.muted_foreground).child("Nothing here."));
   }
   return { children, selectedChild };
 }
 
 // src/ui/log.ts
-import { div as div3 } from "gpui-kit";
-import { h_flex as h_flex3, v_flex as v_flex3 } from "gpui-base";
+import { div as div5 } from "gpui-kit";
+import { h_flex as h_flex4, v_flex as v_flex4 } from "gpui-base";
 function toneColor(tone, t) {
   switch (tone) {
     case "error":
@@ -7953,21 +8399,21 @@ function toneColor(tone, t) {
 function body(view, handlers, t) {
   switch (view.kind) {
     case "loading":
-      return div3().p(12).text_size(12).text_color(t.muted_foreground).child("Reading the log…");
+      return div5().p(12).text_size(12).text_color(t.muted_foreground).child("Reading the log…");
     case "browser":
-      return v_flex3().p(12).gap(8).text_size(12).child(div3().text_color(t.muted_foreground).child(view.message === null ? "The forge serves no log for this job." : `The log could not be read: ${view.message}`)).child(h_flex3().child(button("forge-log-browser", "Open in browser  o", (cx) => handlers.open(view.url, cx), t)));
+      return v_flex4().p(12).gap(8).text_size(12).child(div5().text_color(t.muted_foreground).child(view.message === null ? "The forge serves no log for this job." : `The log could not be read: ${view.message}`)).child(h_flex4().child(button("forge-log-browser", "Open in browser  o", (cx) => handlers.open(view.url, cx), t)));
     case "text":
-      return v_flex3().id("forge-log-lines").flex_1().min_h(0).overflow_y_scroll().track_scroll(handlers.scroll).p(12).font_family(t.typography.mono).text_size(11.5).children(view.lines.map((line) => div3().text_color(toneColor(line.tone, t)).when(line.tone === "group", (el) => el.font_semibold()).child(line.text === "" ? " " : line.text)));
+      return v_flex4().id("forge-log-lines").flex_1().min_h(0).overflow_y_scroll().track_scroll(handlers.scroll).p(12).font_family(t.typography.mono).text_size(11.5).children(view.lines.map((line) => div5().text_color(toneColor(line.tone, t)).when(line.tone === "group", (el) => el.font_semibold()).child(line.text === "" ? " " : line.text)));
     default:
       throw new Error("unknown log view");
   }
 }
-function log2(job, view, handlers, t) {
+function log2(job, view, handlers, actions, status, t) {
   const mark = ciMark(job.state, t);
-  return v_flex3().flex_1().min_h(0).child(h_flex3().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", "← Back  esc", handlers.back, t)).child(div3().flex_none().text_color(mark.color).child(mark.glyph)).child(div3().flex_1().min_w(0).truncate().font_semibold().child(job.name)).when(view.kind === "text", (el) => el.child(button("forge-log-copy", "Copy  c", (cx) => {
+  return v_flex4().flex_1().min_h(0).child(h_flex4().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", "← Back  esc", handlers.back, t)).child(div5().flex_none().text_color(mark.color).child(mark.glyph)).child(div5().flex_1().min_w(0).truncate().font_semibold().child(job.name)).when(view.kind === "text", (el) => el.child(button("forge-log-copy", "Copy  c", (cx) => {
     if (view.kind === "text")
       cx.write_to_clipboard(view.copy);
-  }, t))).child(button("forge-log-open", "Open  o", (cx) => handlers.open(job.url, cx), t))).child(body(view, handlers, t));
+  }, t))).children(actions === null ? [] : [actions]).child(button("forge-log-open", "Open  o", (cx) => handlers.open(job.url, cx), t))).children(status === null ? [] : [div5().px(12).pt(8).child(status)]).child(body(view, handlers, t));
 }
 
 // src/main.ts
@@ -7987,7 +8433,7 @@ var zoom = () => {
 var selectSpace = (id) => {
   run("space.select", { id });
 };
-var message2 = (text, t) => div4().p(16).text_color(t.muted_foreground).child(text);
+var message2 = (text, t) => div6().p(16).text_color(t.muted_foreground).child(text);
 
 class Forge extends View {
   handles = null;
@@ -8011,6 +8457,11 @@ class Forge extends View {
   sourceAt = 0;
   seenDetail = -1;
   scrolledLog = null;
+  actions = IDLE;
+  deleteBranch = false;
+  composing = false;
+  target = null;
+  offered = offers(null, readState());
   init(given, cx) {
     const raw = given ?? props();
     this.pending = parseProps(raw).select ?? null;
@@ -8019,7 +8470,8 @@ class Forge extends View {
       input: this.filterInput(),
       focus: cx.focus_handle(),
       scroll: ScrollHandle.new(),
-      logScroll: ScrollHandle.new()
+      logScroll: ScrollHandle.new(),
+      comment: this.commentBox()
     };
     if (checking())
       return;
@@ -8067,6 +8519,89 @@ class Forge extends View {
     });
     return input;
   }
+  commentBox() {
+    const box = TextareaState.new({ placeholder: "Comment…  ⌘/Ctrl-Enter sends", rows: 3 });
+    box.set_auto_grow(3, 12);
+    box.on("focus", (_event, cx) => {
+      this.composing = true;
+      cx.notify();
+    });
+    box.on("blur", (_event, cx) => {
+      this.composing = false;
+      cx.notify();
+    });
+    box.on("submit", (event, cx) => {
+      if (event.secondary === true)
+        this.sendComment(cx);
+    });
+    return box;
+  }
+  sendComment(cx) {
+    const { target, handles } = this;
+    const body = handles?.comment.value().trim() ?? "";
+    if (target === null || target.pr === null || body === "")
+      return;
+    this.pressAction(target, { kind: "comment", pr: target.pr, body }, cx);
+  }
+  pressAction(target, action, cx) {
+    const before = this.actions;
+    this.actions = press(before, target.key, action, Date.now());
+    if (this.actions.kind === "armed")
+      cx.timer.after(CONFIRM_MS + 50, (timer) => timer.notify());
+    if (this.actions.kind === "running" && before.kind !== "running")
+      cx.spawn(async (task) => this.runAction(task, target, action));
+    cx.notify();
+  }
+  async runAction(task, target, action) {
+    const result = await runAction(target.account, action);
+    this.actions = settle2(this.actions, result);
+    if (result.ok && action.kind === "comment")
+      this.handles?.comment.set_value("");
+    this.tick(task, true);
+    task.notify();
+  }
+  fetchedJob(id) {
+    const { source } = this;
+    if (source === null)
+      return null;
+    const state = this.loader.details.state(source.key);
+    const fetched = state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
+    return fetched?.jobs.find((job) => job.id === id) ?? null;
+  }
+  jobKey(key, job, cx) {
+    const { target } = this;
+    if (target === null || key !== "R" && key !== "C")
+      return false;
+    const { retry, cancel } = jobActions(job);
+    const action = key === "R" ? retry : cancel;
+    if (action !== null)
+      this.pressAction(target, action, cx);
+    return true;
+  }
+  actionKey(key, cx, handles) {
+    const { target, offered } = this;
+    if (target === null)
+      return false;
+    const { pr } = target;
+    const { merge } = offered;
+    if (key === "a" && pr !== null && offered.approve)
+      this.pressAction(target, { kind: "approve", pr }, cx);
+    else if (key === "m" && pr !== null && merge !== null) {
+      const { actions } = this;
+      const armedMerge = actions.kind === "armed" && actions.target === target.key && actions.action.kind === "merge" ? actions.action : null;
+      this.pressAction(target, armedMerge ?? { kind: "merge", pr, method: merge.method, deleteBranch: this.deleteBranch }, cx);
+    } else if (key === "d" && merge?.canDeleteBranch === true)
+      this.deleteBranch = !this.deleteBranch;
+    else if (key === "x" && offered.read)
+      this.pressAction(target, { kind: "read", threads: target.unread }, cx);
+    else if (key === "c" && offered.comment) {
+      if (this.narrow())
+        this.screen = { kind: "detail" };
+      handles.comment.focus();
+    } else
+      return false;
+    return true;
+  }
   tick(cx, force) {
     const forge = sharedForge();
     const now = Date.now();
@@ -8107,10 +8642,8 @@ class Forge extends View {
       cx.open_url(picked.url);
       return;
     }
-    const state = this.loader.details.state(source.key);
-    const fetched = state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
-    const job = fetched?.jobs.find((candidate) => candidate.id === picked.id);
-    if (job === undefined)
+    const job = this.fetchedJob(picked.id);
+    if (job === null)
       return;
     this.cursor = picked.id;
     this.openLog = { source, job };
@@ -8151,7 +8684,12 @@ class Forge extends View {
     cx.notify();
   }
   back(handles) {
-    if (this.openLog !== null)
+    if (this.actions.kind === "armed")
+      this.actions = disarm(this.actions);
+    else if (this.composing) {
+      handles.comment.blur();
+      handles.focus.focus();
+    } else if (this.openLog !== null)
       this.openLog = null;
     else if (this.keyFocus === "detail") {
       this.keyFocus = "list";
@@ -8170,7 +8708,7 @@ class Forge extends View {
     else if (key === "r")
       this.loader.pollLog(this, open.source, open.job, Date.now(), true);
     else
-      return false;
+      return this.jobKey(key, this.fetchedJob(open.job.id) ?? open.job, cx);
     return true;
   }
   detailKey(key, cx, view, selected) {
@@ -8189,8 +8727,10 @@ class Forge extends View {
       this.pickJob(cursor, cx);
     else if (key === "o")
       cx.open_url(cursor?.url ?? selected.url);
-    else
-      return false;
+    else {
+      const job = cursor === null ? null : this.fetchedJob(cursor.id);
+      return job !== null && this.jobKey(key, job, cx);
+    }
     return true;
   }
   clearFilter(handles) {
@@ -8199,7 +8739,8 @@ class Forge extends View {
     handles.focus.focus();
   }
   keyDown(event, cx, handles, view, selected, fetched) {
-    if (!this.handleKey(event.key, cx, handles, view, selected, fetched))
+    const key = event.modifiers.shift && event.key.length === 1 ? event.key.toUpperCase() : event.key;
+    if (!this.handleKey(key, cx, handles, view, selected, fetched))
       return;
     cx.stop_propagation();
     cx.notify();
@@ -8209,13 +8750,18 @@ class Forge extends View {
       this.back(handles);
       return true;
     }
+    const typing = this.typing || this.composing;
     if (this.openLog !== null)
-      return this.logKey(key, cx, this.openLog, fetched);
+      return !typing && this.logKey(key, cx, this.openLog, fetched);
+    if (typing)
+      return this.listKey(key, cx, handles, view, selected);
     if (this.keyFocus === "detail" && selected !== null && this.detailKey(key, cx, fetched, selected))
       return true;
-    return this.listKey(key, cx, handles, view, selected, fetched);
+    if (this.actionKey(key, cx, handles))
+      return true;
+    return this.listKey(key, cx, handles, view, selected);
   }
-  listKey(key, cx, handles, view, selected, fetched) {
+  listKey(key, cx, handles, view, selected) {
     const moveBy = (delta) => {
       this.selection = move(view.rows, this.selection, delta);
       this.cursor = null;
@@ -8226,13 +8772,14 @@ class Forge extends View {
       moveBy(-1);
     else if (key === "down")
       moveBy(1);
-    else if (this.typing)
+    else if (this.typing || this.composing)
       return false;
     else if (key === "tab" && this.keyFocus === "detail")
       this.back(handles);
     else if (key === "tab" && selected !== null && selected.kind !== "inbox") {
       this.keyFocus = "detail";
-      this.cursor = jobOrder(fetched)[0]?.id ?? null;
+      this.expanded.add(CHECKS_ID);
+      this.cursor = null;
       if (this.narrow())
         this.screen = { kind: "detail" };
     } else if (key === "k")
@@ -8262,7 +8809,7 @@ class Forge extends View {
     const forge = sharedForge();
     this.seenVersion = forge.version();
     const config = forge.config();
-    const root = v_flex4().id("forge").size_full().bg(t.background).text_color(t.foreground).text_size(13).on_size_change((size, sizeCx) => {
+    const root = v_flex5().id("forge").size_full().bg(t.background).text_color(t.foreground).text_size(13).on_size_change((size, sizeCx) => {
       const width = size.width / zoom();
       if (width === this.width)
         return;
@@ -8275,9 +8822,9 @@ class Forge extends View {
       case "loading":
         return root.child(message2("Reading forge.json…", t));
       case "missing":
-        return root.child(v_flex4().p(16).gap(8).child(`No forge.json yet. Create ${forge.configPath}, for example:`).child(div4().font_family(t.typography.mono).text_size(12).text_color(t.muted_foreground).child(EXAMPLE)));
+        return root.child(v_flex5().p(16).gap(8).child(`No forge.json yet. Create ${forge.configPath}, for example:`).child(div6().font_family(t.typography.mono).text_size(12).text_color(t.muted_foreground).child(EXAMPLE)));
       case "invalid":
-        return root.child(v_flex4().p(16).gap(8).child(`${forge.configPath} is not valid:`).child(div4().font_family(t.typography.mono).text_size(12).text_color(t.destructive).child(config.message)));
+        return root.child(v_flex5().p(16).gap(8).child(`${forge.configPath} is not valid:`).child(div6().font_family(t.typography.mono).text_size(12).text_color(t.destructive).child(config.message)));
       case "ok":
         return root.child(this.main(config.config, this.handles, cx, t, now));
       default:
@@ -8309,14 +8856,53 @@ class Forge extends View {
     const fetched = extraView(source === null ? null : this.loader.details.state(source.key), this.expanded, now);
     if (this.keyFocus === "detail" && findJob(fetched, this.cursor) === null)
       this.cursor = jobOrder(fetched)[0]?.id ?? null;
-    const pane = detail2(selected === null ? null : detailView(input.accounts, selected, now), fetched, {
-      open: (url, clickCx) => clickCx.open_url(url),
+    const target = selected === null ? null : actionTarget(input.accounts, selected);
+    if (target?.key !== this.target?.key)
+      this.deleteBranch = false;
+    this.target = target;
+    this.offered = offers(target, readState());
+    const shown = selected === null ? null : detailView(input.accounts, selected, now);
+    const cursorJob = this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
+    const pane = detail2(shown, fetched, {
       pickJob: (job, clickCx) => this.pickJob(job, clickCx),
       toggleThread: (id, clickCx) => this.toggleThread(id, clickCx),
       cursor: this.keyFocus === "detail" ? this.cursor : null
+    }, {
+      actions: actionBar(target, this.offered, this.deleteBranch, this.armed(), this.actionHandlers(shown?.url ?? null), t),
+      status: this.status(t, now),
+      jobs: cursorJob === null ? null : this.jobButtons(cursorJob, t),
+      composer: this.offered.comment ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t) : null
     }, t);
     const layout = this.layout(view, selected, pane, fetched, handles, t);
-    return v_flex4().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched)).child(h_flex4().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(chips(view.accounts, t)).child(div4().flex_1()).when(this.dev, (el) => el.child(div4().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetchCount()}`)))).child(layout);
+    return v_flex5().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched)).child(h_flex5().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(chips(view.accounts, t)).child(div6().flex_1()).when(this.dev, (el) => el.child(div6().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetchCount()}`)))).child(layout);
+  }
+  armed() {
+    const { target } = this;
+    return target === null ? null : armedFor(this.actions, target.key, Date.now());
+  }
+  actionHandlers(url) {
+    return {
+      press: (action, cx) => {
+        if (this.target !== null)
+          this.pressAction(this.target, action, cx);
+      },
+      open: (cx) => {
+        if (url !== null)
+          cx.open_url(url);
+      },
+      toggleDeleteBranch: (cx) => {
+        this.deleteBranch = !this.deleteBranch;
+        cx.notify();
+      }
+    };
+  }
+  status(t, now) {
+    const { target } = this;
+    return target === null ? null : statusLine(actionStatus(this.actions, target.key, now), t);
+  }
+  jobButtons(job, t) {
+    const { retry, cancel } = jobActions(job);
+    return jobButtons([retry, cancel], this.armed(), this.actionHandlers(null), t);
   }
   layout(view, selected, pane, fetched, handles, t) {
     const { openLog } = this;
@@ -8334,6 +8920,7 @@ class Forge extends View {
         url: openLog.job.url,
         log: true
       };
+      const fetchedJob = this.fetchedJob(openLog.job.id) ?? openLog.job;
       return log2(job, shown, {
         scroll: handles.logScroll,
         back: (clickCx) => {
@@ -8341,12 +8928,12 @@ class Forge extends View {
           clickCx.notify();
         },
         open: (url, clickCx) => clickCx.open_url(url)
-      }, t);
+      }, this.jobButtons(fetchedJob, t), this.status(t, Date.now()), t);
     }
     const body = this.narrow() && this.screen.kind === "detail" ? pane : this.listPane(view, selected, handles, t);
     if (this.narrow())
       return body;
-    return h_flex4().flex_1().min_h(0).child(body).child(div4().w(380).flex_none().h_full().border_l(1).border_color(this.keyFocus === "detail" ? t.ring : t.border).child(pane));
+    return h_flex5().flex_1().min_h(0).child(body).child(div6().w(380).flex_none().h_full().border_l(1).border_color(this.keyFocus === "detail" ? t.ring : t.border).child(pane));
   }
   listPane(view, selected, handles, t) {
     const click = (row, cx) => {
@@ -8356,7 +8943,7 @@ class Forge extends View {
     const { children, selectedChild } = sections(view, { selected, click, space: selectSpace }, t);
     if (selectedChild >= 0)
       handles.scroll.scroll_to_item(selectedChild);
-    return v_flex4().flex_1().min_w(0).h_full().child(h_flex4().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(this.typing ? t.ring : t.border).child(Input.new(handles.input).flex_1().h_full().text_size(12.5))).child(v_flex4().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(handles.scroll).pb(8).children(children));
+    return v_flex5().flex_1().min_w(0).h_full().child(h_flex5().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(this.typing ? t.ring : t.border).child(Input.new(handles.input).flex_1().h_full().text_size(12.5))).child(v_flex5().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(handles.scroll).pb(8).children(children));
   }
 }
 export {
