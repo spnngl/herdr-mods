@@ -2,8 +2,19 @@ import { View, div } from "gpui-kit";
 import type { AsyncContext, Context, Element, FocusHandle, KeyEvent } from "gpui-kit";
 import { Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
 import type { Theme } from "gpui-base";
-import { appHome, checking, nextCommand, props, settings, watchFolder, window } from "herdr";
+import {
+  appHome,
+  checking,
+  focused,
+  nextCommand,
+  props,
+  run,
+  settings,
+  watchFolder,
+  window,
+} from "herdr";
 import type { Config } from "./core/config";
+import { pipelineRefs } from "./core/listing";
 import { parseProps } from "./core/props";
 import { NO_SELECTION, current, move, select } from "./core/selection";
 import type { Selection } from "./core/selection";
@@ -44,6 +55,11 @@ const zoom = (): number => {
   return typeof value === "number" && value > 0 ? value : 1;
 };
 
+/** Shows a space: a chip click or `s` on a row checked out in one. */
+const selectSpace = (id: string): void => {
+  run("space.select", { id });
+};
+
 const message = (text: string, t: Theme): Element =>
   div().p(16).text_color(t.muted_foreground).child(text);
 
@@ -58,6 +74,7 @@ export default class Forge extends View {
   private width = Number.POSITIVE_INFINITY;
   private seenVersion = -1;
   private seenConfig = -1;
+  private seenSpace: string | null = null;
   private drawnAt = 0;
   /** The `just forge dev` window: shows the fetch counter. */
   private dev = false;
@@ -127,22 +144,20 @@ export default class Forge extends View {
   private tick(cx: Context, force: boolean): void {
     const forge = sharedForge();
     const now = Date.now();
-    forge.store.tick(this, now);
     const config = forge.config();
     const configChanged = forge.configVersion() !== this.seenConfig;
     this.seenConfig = forge.configVersion();
     if (config.kind === "ok") {
       const visible = window()?.visible ?? false;
-      const seconds = visible ? config.config.pollSeconds : config.config.pollHiddenSeconds;
-      forge.store.poll(this, config.config.accounts, {
-        now,
-        pollMs: seconds * 1000,
-        force: force || configChanged,
-      });
+      forge.poll(this, config.config, { now, visible, force: force || configChanged });
     }
+    const space = focused()?.space ?? null;
+    const spaceChanged = space !== this.seenSpace;
+    this.seenSpace = space;
     if (
       configChanged ||
-      forge.store.version !== this.seenVersion ||
+      spaceChanged ||
+      forge.version() !== this.seenVersion ||
       now - this.drawnAt >= REDRAW_MS
     ) {
       cx.notify();
@@ -150,14 +165,19 @@ export default class Forge extends View {
   }
 
   private listInput(config: Config): ListInput {
-    const { store } = sharedForge();
+    const forge = sharedForge();
+    const spaces = forge.spaces();
+    const repos = spaces.flatMap((space) => (space.repos === null ? [] : [space.repos]));
     return {
       accounts: config.accounts.map((account) => ({
         account,
-        state: store.state(account.id),
-        busy: store.busy(account.id),
+        state: forge.accounts.state(account.id),
+        busy: forge.accounts.busy(account.id),
       })),
       sections: config.sections,
+      spaces,
+      focusedSpace: focused()?.space ?? null,
+      pipelines: pipelineRefs(config, repos),
       filter: this.filter,
       now: Date.now(),
     };
@@ -199,7 +219,11 @@ export default class Forge extends View {
     else if (key === "j") moveBy(1);
     else if (key === "enter") this.openDetail(cx);
     else if (key === "o" && selected !== null) cx.open_url(selected.url);
-    else if (key === "r") this.tick(cx, true);
+    else if (key === "s" && selected !== null && selected.kind !== "inbox") {
+      const [space] = selected.spaces;
+      if (space === undefined) return;
+      selectSpace(space.id);
+    } else if (key === "r") this.tick(cx, true);
     else if (key === "/") handles.input.focus();
     else return;
     cx.stop_propagation();
@@ -211,7 +235,7 @@ export default class Forge extends View {
     const now = Date.now();
     this.drawnAt = now;
     const forge = sharedForge();
-    this.seenVersion = forge.store.version;
+    this.seenVersion = forge.version();
     const config = forge.config();
     const root = v_flex()
       .id("forge")
@@ -323,7 +347,7 @@ export default class Forge extends View {
       this.selection = select(view.rows, row);
       this.openDetail(cx);
     };
-    const { children, selectedChild } = sections(view, { selected, click }, t);
+    const { children, selectedChild } = sections(view, { selected, click, space: selectSpace }, t);
     if (selectedChild >= 0) handles.scroll.scroll_to_item(selectedChild);
     return v_flex()
       .flex_1()

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { accountFor } from "../src/core/links";
+import { accountFor, onSpaceBranch, spaceTracks } from "../src/core/links";
 import { account } from "./accounts";
 
 const gh = account("gh");
@@ -27,5 +27,45 @@ describe("accountFor", () => {
     const dotted = account("dotted", { repos: ["a.b/c+d"] });
     expect(accountFor({ host: "github.com", path: "a.b/c+d" }, [gh, dotted])).toBe(dotted);
     expect(accountFor({ host: "github.com", path: "axb/c+d" }, [gh, dotted])).toBe(gh);
+  });
+});
+
+describe("onSpaceBranch", () => {
+  const REPO = { host: "github.com", path: "org/repo" };
+  const FORK = { host: "github.com", path: "me/repo" };
+  const pr = { head: { repo: FORK, branch: "fix", sha: "a" } };
+  const on = (branch: string | null, remotes = [REPO, FORK]) =>
+    onSpaceBranch(pr, {
+      remotes,
+      branch: branch === null ? null : { name: branch, upstream: null },
+      defaults: [],
+    });
+
+  test("holds when the space has the head branch, from any of its remotes", () => {
+    expect(on("fix")).toBe(true);
+  });
+
+  test.each([
+    ["no branch", null, [REPO, FORK]],
+    ["another branch", "main", [REPO, FORK]],
+    ["the head branch of another repo", "fix", [REPO]],
+  ])("fails with %s", (_label, branch, remotes) => {
+    expect(on(branch, remotes)).toBe(false);
+  });
+});
+
+describe("spaceTracks", () => {
+  const REPO = { host: "github.com", path: "org/repo" };
+  const FORK = { host: "github.com", path: "me/repo" };
+  const ref = { repo: REPO, branch: "fix" };
+
+  test.each([
+    ["its upstream", { name: "fix", upstream: REPO }, true],
+    ["no branch", null, false],
+    ["no upstream", { name: "fix", upstream: null }, false],
+    ["another branch", { name: "main", upstream: REPO }, false],
+    ["the branch of another repo", { name: "fix", upstream: FORK }, false],
+  ])("with %s gives %p", (_label, branch, expected) => {
+    expect(spaceTracks({ remotes: [REPO, FORK], branch, defaults: [] }, ref)).toBe(expected);
   });
 });

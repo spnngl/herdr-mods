@@ -71,7 +71,7 @@ describe("parseConfig", () => {
         },
       ],
       sections: ["inbox"],
-      watch: ["github.com/Owner/Repo@Release/1.x", "gitlab.example.io:8443/a/b/c@main"],
+      watch: ["github.com/Owner/Repo@Release/1.x@rc", "gitlab.example.io:8443/a/b/c@main"],
       clones: "~/code/{path}",
       agent: { argv: ["pi", "--fast"] },
       notify: ["merged"],
@@ -90,7 +90,7 @@ describe("parseConfig", () => {
       ],
       sections: ["inbox"],
       watch: [
-        { repo: { host: "github.com", path: "owner/repo" }, branch: "Release/1.x" },
+        { repo: { host: "github.com", path: "owner/repo" }, branch: "Release/1.x@rc" },
         { repo: { host: "gitlab.example.io:8443", path: "a/b/c" }, branch: "main" },
       ],
       clones: "~/code/{path}",

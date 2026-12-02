@@ -28,14 +28,15 @@ file. The bundle is committed, so installing a mod needs no toolchain.
   `herdr`, `gpui-*`, `host/` or `ui/` (oxlint enforces it), and touches no
   runtime global. All bun tests target it.
 - `host/`: binds the ports to Herdr's `fetch` and `exec`, and creates the
-  module's one config, token cache and store. The logic of all three is in
-  `core/`.
+  module's one config, token cache and stores (accounts, spaces' git). Their
+  logic is in `core/`.
 - `ui/`: turns view models into elements and keys into intents. Holds no
   logic worth a test.
 - `main.ts`: the `View` Herdr loads. Parses props, wires host to ui.
 
-Flow: poller → adapters over `Http` → snapshot in the store → view models →
-elements. A key press → intent → host action (write, checkout, agent
+Flow: spaces' git → each account's query (roles, inbox, branches; its
+JSON is the store signature) → adapters over `Http` → listing in the store →
+view models → elements. A key press → intent → host action (write, checkout, agent
 handoff) → refresh.
 
 ## Invariants
@@ -46,8 +47,8 @@ handoff) → refresh.
 - Expected failures are `Result` values. A throw is a bug.
 - A view holds one `state` field typed as a union, switched exhaustively
   with `satisfies never`.
-- One store and one poller per module, shared by every copy of the mod
-  (window, tab, panel).
+- One poller per module, and one store per kind (accounts, spaces' git),
+  shared by every copy of the mod (window, tab, panel).
 - Persisted state lives in `shared("forge.state")`. Every mod can read it,
   and `setShared` re-renders every mod: write on change only, debounced, and
   no secret in it.

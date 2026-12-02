@@ -1,9 +1,13 @@
 import type { Section } from "./config";
-import type { ListQuery } from "./forges/adapter";
-import { ROLES } from "./model";
+import type { SpaceRepos } from "./git";
+import { onSpaceBranch, spaceTracks } from "./links";
+import { SECTION_ROLES } from "./listing";
+import { branchKey } from "./model";
 import type {
   Account,
   AccountId,
+  BranchCi,
+  BranchRef,
   CiState,
   ForgeError,
   InboxItem,
@@ -14,7 +18,13 @@ import type {
   Review,
   Role,
 } from "./model";
-import type { AccountState } from "./store";
+import type { EntryState } from "./store";
+
+/** A space a row is checked out in: a click selects it. */
+export interface SpaceChip {
+  readonly id: string;
+  readonly name: string;
+}
 
 export interface PrRow {
   readonly kind: "pr";
@@ -33,6 +43,22 @@ export interface PrRow {
   readonly age: string;
   readonly url: string;
   readonly actionable: boolean;
+  /** The spaces that have its head branch checked out. */
+  readonly spaces: readonly SpaceChip[];
+}
+
+/** A branch's head commit CI. */
+export interface BranchRow {
+  readonly kind: "branch";
+  readonly id: string;
+  /** `host/path@branch`. */
+  readonly key: string;
+  readonly repo: string;
+  readonly branch: string;
+  readonly ci: CiState | null;
+  readonly url: string;
+  /** The spaces that track it. */
+  readonly spaces: readonly SpaceChip[];
 }
 
 export interface InboxRow {
@@ -47,12 +73,14 @@ export interface InboxRow {
   readonly key: PrKey | null;
 }
 
-export type Row = PrRow | InboxRow;
+export type Row = PrRow | BranchRow | InboxRow;
 
 export interface SectionView {
   readonly id: Section;
   readonly title: string;
   readonly rows: readonly Row[];
+  /** Why it has no rows, when that needs saying. */
+  readonly note: string | null;
 }
 
 export type AccountChip =
@@ -72,31 +100,40 @@ export interface ListView {
   readonly rows: readonly Row[];
 }
 
+/** A Herdr space and what its git says; `repos` is `null` until it is read. */
+export interface SpaceInput {
+  readonly id: string;
+  readonly name: string;
+  readonly repos: SpaceRepos | null;
+}
+
+export interface AccountInput {
+  readonly account: Account;
+  readonly state: EntryState<Listing, ForgeError>;
+  readonly busy: boolean;
+}
+
 export interface ListInput {
-  readonly accounts: readonly {
-    readonly account: Account;
-    readonly state: AccountState;
-    readonly busy: boolean;
-  }[];
+  readonly accounts: readonly AccountInput[];
   readonly sections: readonly Section[];
+  readonly spaces: readonly SpaceInput[];
+  /** The focused space's id, for This space. */
+  readonly focusedSpace: string | null;
+  /** What Pipelines shows, from `pipelineRefs`. */
+  readonly pipelines: readonly BranchRef[];
   readonly filter: string;
   readonly now: number;
 }
 
-const PR_SECTIONS: Readonly<
-  Partial<Record<Section, { readonly title: string; readonly role: Role }>>
-> = {
-  review_requested: { title: "Review requested", role: "reviewer" },
-  mine: { title: "Mine", role: "author" },
-  assigned: { title: "Assigned", role: "assignee" },
-  mentioned: { title: "Mentioned", role: "mentioned" },
+const TITLES: Readonly<Record<Section, string>> = {
+  this_space: "This space",
+  review_requested: "Review requested",
+  mine: "Mine",
+  assigned: "Assigned",
+  mentioned: "Mentioned",
+  pipelines: "Pipelines",
+  inbox: "Inbox",
 };
-
-/** What to fetch for `sections`: only the searches and inbox they show. */
-export function listQuery(sections: readonly Section[]): ListQuery {
-  const roles = new Set(sections.flatMap((id) => PR_SECTIONS[id]?.role ?? []));
-  return { roles: ROLES.filter((role) => roles.has(role)), inbox: sections.includes("inbox") };
-}
 
 export function describeError(error: ForgeError): string {
   switch (error.kind) {
@@ -157,17 +194,19 @@ function sorted<T>(fresh: T[], compare: (a: T, b: T) => number): T[] {
 const byPriority = (a: PullRequest, b: PullRequest): number =>
   Number(actionable(b)) - Number(actionable(a)) || b.updatedAt.localeCompare(a.updatedAt);
 
-function prRows(
-  section: Section,
-  prs: readonly PullRequest[],
-  role: Role,
-  filter: string,
-  now: number,
-): PrRow[] {
-  const shown = prs.filter(
-    (pr) =>
-      pr.roles.includes(role) &&
-      matches(filter, pr.repo.path, pr.title, pr.author, `#${pr.number}`),
+/** What lists rows: the input's spaces with known repos, and the time. */
+interface Context {
+  readonly spaces: readonly (SpaceInput & { readonly repos: SpaceRepos })[];
+  readonly filter: string;
+  readonly now: number;
+}
+
+const chipsOf = (spaces: Context["spaces"], has: (repos: SpaceRepos) => boolean): SpaceChip[] =>
+  spaces.filter((space) => has(space.repos)).map(({ id, name }) => ({ id, name }));
+
+function prRows(section: Section, prs: readonly PullRequest[], cx: Context): PrRow[] {
+  const shown = prs.filter((pr) =>
+    matches(cx.filter, pr.repo.path, pr.title, pr.author, `#${pr.number}`),
   );
   return sorted(shown, byPriority).map((pr) => ({
     kind: "pr",
@@ -182,27 +221,43 @@ function prRows(
     review: pr.review,
     conflicts: pr.mergeable === "conflicts",
     unread: pr.unread,
-    age: age(pr.updatedAt, now),
+    age: age(pr.updatedAt, cx.now),
     url: pr.url,
     actionable: actionable(pr),
+    spaces: chipsOf(cx.spaces, (repos) => onSpaceBranch(pr, repos)),
   }));
 }
 
-function inboxRows(items: readonly InboxItem[], filter: string, now: number): InboxRow[] {
-  const shown = items.filter((item) => matches(filter, item.repo.path, item.title));
+function branchRows(section: Section, branches: readonly BranchCi[], cx: Context): BranchRow[] {
+  return branches
+    .filter(({ ref }) => matches(cx.filter, ref.repo.path, ref.branch))
+    .map(({ ref, url, ci }) => ({
+      kind: "branch",
+      id: `${section}:${branchKey(ref)}`,
+      key: branchKey(ref),
+      repo: ref.repo.path,
+      branch: ref.branch,
+      ci: ci.kind === "known" ? ci.state : null,
+      url,
+      spaces: chipsOf(cx.spaces, (repos) => spaceTracks(repos, ref)),
+    }));
+}
+
+function inboxRows(items: readonly InboxItem[], cx: Context): InboxRow[] {
+  const shown = items.filter((item) => matches(cx.filter, item.repo.path, item.title));
   return sorted(shown, (a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => ({
     kind: "inbox",
     id: `inbox:${item.account}:${item.id}`,
     repo: item.repo.path,
     title: item.title,
     reason: item.reason,
-    age: age(item.updatedAt, now),
+    age: age(item.updatedAt, cx.now),
     url: item.subject.url,
     key: item.subject.kind === "pr" ? item.subject.key : null,
   }));
 }
 
-function chip({ account, state, busy }: ListInput["accounts"][number], now: number): AccountChip {
+function chip({ account, state, busy }: AccountInput, now: number): AccountChip {
   switch (state.status) {
     case "loading":
       return { id: account.id, status: "loading" };
@@ -222,26 +277,68 @@ function chip({ account, state, busy }: ListInput["accounts"][number], now: numb
 }
 
 /** The listings on screen. A failed account keeps its last one. */
-const listings = (accounts: ListInput["accounts"]): Listing[] =>
+const listings = (accounts: readonly AccountInput[]): Listing[] =>
   accounts.flatMap(({ state }) => {
-    if (state.status === "ok") return [state.listing];
+    if (state.status === "ok") return [state.value];
     if (state.status === "error" && state.last !== null) return [state.last];
     return [];
   });
 
-/** What the list screen shows. */
-export function listView({ accounts, sections, filter, now }: ListInput): ListView {
-  const needle = filter.trim().toLowerCase();
-  const shown = listings(accounts);
-  const prs = shown.flatMap((listing) => listing.prs);
-  const inbox = shown.flatMap((listing) => listing.inbox);
+/**
+ * The focused space's PRs: those on its branch. With none, its branch's CI
+ * if it tracks one; else a note on why there is nothing.
+ */
+function thisSpace(
+  focused: SpaceInput | undefined,
+  listed: readonly Listing[],
+  cx: Context,
+): Pick<SectionView, "rows" | "note"> {
+  if (focused === undefined) return { rows: [], note: "No space is focused." };
+  const { repos } = focused;
+  if (repos === null) return { rows: [], note: "Reading git…" };
+  if (repos.remotes.length === 0) return { rows: [], note: "No forge remote here." };
+  const { branch } = repos;
+  if (branch === null) return { rows: [], note: "No branch checked out." };
+  const prs = listed.flatMap((l) => l.prs).filter((pr) => onSpaceBranch(pr, repos));
+  if (prs.length > 0) return { rows: prRows("this_space", prs, cx), note: null };
+  const ci = listed.flatMap((l) => l.branches).filter(({ ref }) => spaceTracks(repos, ref));
+  return {
+    rows: branchRows("this_space", ci, cx),
+    note: `No open PR for ${branch.name}.`,
+  };
+}
 
-  const views = sections.flatMap((id): SectionView[] => {
-    if (id === "inbox") return [{ id, title: "Inbox", rows: inboxRows(inbox, needle, now) }];
-    const pr = PR_SECTIONS[id];
-    // This space and pipelines are not built yet.
-    if (pr === undefined) return [];
-    return [{ id, title: pr.title, rows: prRows(id, prs, pr.role, needle, now) }];
+/** What the list screen shows. */
+export function listView(input: ListInput): ListView {
+  const { accounts, sections, now } = input;
+  const listed = listings(accounts);
+  const cx: Context = {
+    spaces: input.spaces.flatMap((space) =>
+      space.repos === null ? [] : [{ ...space, repos: space.repos }],
+    ),
+    filter: input.filter.trim().toLowerCase(),
+    now,
+  };
+  const prs = listed.flatMap((l) => l.prs);
+
+  const views = sections.map((id): SectionView => {
+    const title = TITLES[id];
+    if (id === "this_space") {
+      const focused = input.spaces.find((space) => space.id === input.focusedSpace);
+      return { id, title, ...thisSpace(focused, listed, cx) };
+    }
+    if (id === "inbox") {
+      const items = listed.flatMap((l) => l.inbox);
+      return { id, title, rows: inboxRows(items, cx), note: null };
+    }
+    if (id === "pipelines") {
+      const byKey = new Map(listed.flatMap((l) => l.branches).map((b) => [branchKey(b.ref), b]));
+      const shown = input.pipelines.flatMap((ref) => byKey.get(branchKey(ref)) ?? []);
+      return { id, title, rows: branchRows(id, shown, cx), note: null };
+    }
+    const role: Role | undefined = SECTION_ROLES[id];
+    const mine = role === undefined ? [] : prs.filter((pr) => pr.roles.includes(role));
+    return { id, title, rows: prRows(id, mine, cx), note: null };
   });
 
   return {
@@ -253,7 +350,7 @@ export function listView({ accounts, sections, filter, now }: ListInput): ListVi
 
 export interface Detail {
   readonly title: string;
-  /** `owner/repo#N`, or the repo for an inbox item. */
+  /** `owner/repo#N`, the repo of a branch, or the repo for an inbox item. */
   readonly ref: string;
   readonly url: string;
   readonly facts: readonly { readonly label: string; readonly value: string }[];
@@ -274,7 +371,10 @@ const MERGEABLE_TEXT: Readonly<Record<Mergeable, string>> = {
   unknown: "unknown",
 };
 
-function prDetail(pr: PullRequest, now: number): Detail {
+const spaceNames = (spaces: readonly SpaceChip[]): string =>
+  spaces.length === 0 ? "none" : spaces.map((space) => space.name).join(", ");
+
+function prDetail(pr: PullRequest, row: PrRow, now: number): Detail {
   const fork = pr.head.repo.path === pr.repo.path ? "" : `${pr.head.repo.path}:`;
   return {
     title: pr.draft ? `[draft] ${pr.title}` : pr.title,
@@ -286,7 +386,11 @@ function prDetail(pr: PullRequest, now: number): Detail {
       { label: "Review", value: REVIEW_TEXT[pr.review] },
       { label: "Merge", value: MERGEABLE_TEXT[pr.mergeable] },
       { label: "CI", value: pr.ci.kind === "known" ? pr.ci.state : "none" },
-      { label: "You are", value: pr.roles.join(", ") },
+      {
+        label: "You are",
+        value: pr.roles.length === 0 ? "not involved; a space has its branch" : pr.roles.join(", "),
+      },
+      { label: "Spaces", value: spaceNames(row.spaces) },
       { label: "Updated", value: age(pr.updatedAt, now) },
       { label: "Unread", value: String(pr.unread) },
     ],
@@ -294,20 +398,40 @@ function prDetail(pr: PullRequest, now: number): Detail {
 }
 
 /** What the detail pane shows for `row`; `null` once its PR left the listings. */
-export function detailView(accounts: ListInput["accounts"], row: Row, now: number): Detail | null {
-  if (row.kind === "inbox") {
-    return {
-      title: row.title,
-      ref: row.repo,
-      url: row.url,
-      facts: [
-        { label: "Reason", value: row.reason.replaceAll("_", " ") },
-        { label: "Updated", value: row.age },
-      ],
-    };
+export function detailView(
+  accounts: readonly AccountInput[],
+  row: Row,
+  now: number,
+): Detail | null {
+  switch (row.kind) {
+    case "inbox":
+      return {
+        title: row.title,
+        ref: row.repo,
+        url: row.url,
+        facts: [
+          { label: "Reason", value: row.reason.replaceAll("_", " ") },
+          { label: "Updated", value: row.age },
+        ],
+      };
+    case "branch":
+      return {
+        title: row.branch,
+        ref: row.repo,
+        url: row.url,
+        facts: [
+          { label: "CI", value: row.ci ?? "none" },
+          { label: "Spaces", value: spaceNames(row.spaces) },
+        ],
+      };
+    case "pr": {
+      const pr = listings(accounts)
+        .flatMap((listing) => listing.prs)
+        .find((candidate) => candidate.key === row.key);
+      return pr === undefined ? null : prDetail(pr, row, now);
+    }
+    default:
+      row satisfies never;
+      throw new Error("unknown row");
   }
-  const pr = listings(accounts)
-    .flatMap((listing) => listing.prs)
-    .find((candidate) => candidate.key === row.key);
-  return pr === undefined ? null : prDetail(pr, now);
 }
