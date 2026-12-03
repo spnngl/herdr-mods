@@ -37,6 +37,8 @@ import {
   bodyOf,
   byAlias,
   call,
+  KEPT_MS,
+  forgetOld,
   graphqlCall,
   inChunks,
   numbered,
@@ -65,11 +67,12 @@ const SEARCHES: Readonly<Record<Role, string>> = {
 };
 
 // A search answers in about 3 s, so each runs as its own request, in parallel,
-// and returns ids only; `nodes` then fetches every PR once.
+// and returns ids and update times only; `nodes` then fetches each PR that
+// may have changed, once.
 const SEARCH_QUERY = `query($q: String!, $after: String) {
   search(type: ISSUE, query: $q, first: ${SEARCH_PAGE}, after: $after) {
     pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest { id } }
+    nodes { ... on PullRequest { id updatedAt } }
   }
 }`;
 
@@ -138,7 +141,7 @@ const BRANCH_DETAIL_QUERY = `query($o: String!, $n: String!, $b: String!) {
 const SearchSchema = z.object({
   search: z.object({
     pageInfo: PageInfoSchema,
-    nodes: z.array(z.object({ id: z.string() })),
+    nodes: z.array(z.object({ id: z.string(), updatedAt: z.string() })),
   }),
 });
 
@@ -358,9 +361,12 @@ const graphql = <T>(
 ): Promise<Result<T, ForgeError>> =>
   graphqlCall(http, graphqlUrl(account.api), HEADERS, query, variables, data);
 
-/** The ids one search finds, page after page. */
-const search = (account: Account, http: Http, role: Role): Promise<Result<string[], ForgeError>> =>
-  pages<string, string>(async (after) => {
+/** What a search says of a PR: enough to know whether it changed. */
+type Hit = z.infer<typeof SearchSchema>["search"]["nodes"][number];
+
+/** The PRs one search finds, page after page. */
+const search = (account: Account, http: Http, role: Role): Promise<Result<Hit[], ForgeError>> =>
+  pages<string, Hit>(async (after) => {
     const answer = await graphql(
       account,
       http,
@@ -370,7 +376,7 @@ const search = (account: Account, http: Http, role: Role): Promise<Result<string
     );
     if (!answer.ok) return answer;
     const { nodes, pageInfo } = answer.value.search;
-    return ok({ items: nodes.map((node) => node.id), next: pageInfo });
+    return ok({ items: nodes, next: pageInfo });
   });
 
 function toCi(rollup: { readonly state: string } | null | undefined, url: string): Ci {
@@ -421,30 +427,66 @@ function toPullRequest(account: Account, node: PrNode, roles: ReadonlySet<Role>)
   };
 }
 
-/** Every open PR you are involved in, once, with each role that found it. */
+/** A PR as last read, and when. */
+interface Kept {
+  readonly at: number;
+  readonly node: PrNode;
+}
+
+/**
+ * Whether a PR read at `at` can be trusted while its `updatedAt` holds.
+ * GitHub does not move it when CI runs, nor when it has computed
+ * mergeability; and CI posts its first status a moment after a push.
+ */
+function settled(node: PrNode, at: number): boolean {
+  if (node.mergeable === "UNKNOWN") return false;
+  const rollup = node.commits.nodes[0]?.commit.statusCheckRollup;
+  if (rollup === null || rollup === undefined) return at - Date.parse(node.updatedAt) >= KEPT_MS;
+  return rollup.state !== "PENDING" && rollup.state !== "EXPECTED";
+}
+
+/**
+ * Every open PR you are involved in, once, with each role that found it.
+ * Reads again only the PRs `kept` has not, or that may have changed.
+ */
 async function pullRequests(
   account: Account,
   http: Http,
   roles: readonly Role[],
+  kept: Map<string, Kept>,
+  at: number,
 ): Promise<Result<PullRequest[], ForgeError>> {
   const found = await Promise.all(roles.map((role) => search(account, http, role)));
-  const rolesById = new Map<string, Set<Role>>();
-  for (const [i, ids] of found.entries()) {
-    if (!ids.ok) return ids;
+  const hits = new Map<string, { readonly updatedAt: string; readonly roles: Set<Role> }>();
+  for (const [i, answer] of found.entries()) {
+    if (!answer.ok) return answer;
     const role = roles[i];
     if (role === undefined) continue;
-    for (const id of ids.value) rolesById.set(id, (rolesById.get(id) ?? new Set<Role>()).add(role));
+    for (const { id, updatedAt } of answer.value)
+      hits.set(id, { updatedAt, roles: (hits.get(id)?.roles ?? new Set<Role>()).add(role) });
   }
-  const answers = await inChunks([...rolesById.keys()], NODES_CHUNK, (ids) =>
+  const keyOf = (id: string): string => `${account.id}\0${id}`;
+  const stale = [...hits]
+    .filter(([id, hit]) => {
+      const known = kept.get(keyOf(id));
+      return (
+        known === undefined || known.node.updatedAt !== hit.updatedAt || !settled(known.node, at)
+      );
+    })
+    .map(([id]) => id);
+  const answers = await inChunks(stale, NODES_CHUNK, (ids) =>
     graphql(account, http, NODES_QUERY, { ids }, NodesSchema),
   );
   if (!answers.ok) return answers;
+  // A PR gone since the search is `null`: forget it.
+  for (const id of stale) kept.delete(keyOf(id));
+  for (const [, answer] of answers.value)
+    for (const node of answer.nodes) if (node !== null) kept.set(keyOf(node.id), { at, node });
   return ok(
-    answers.value.flatMap(([, answer]) =>
-      answer.nodes.flatMap((node) =>
-        node === null ? [] : [toPullRequest(account, node, rolesById.get(node.id) ?? new Set())],
-      ),
-    ),
+    [...hits].flatMap(([id, hit]) => {
+      const known = kept.get(keyOf(id));
+      return known === undefined ? [] : [toPullRequest(account, known.node, hit.roles)];
+    }),
   );
 }
 
@@ -855,53 +897,76 @@ async function markRead(
 const runApi = (account: Account, job: ControlledJob): string =>
   `${repoApi(account, job.control.repo)}/actions`;
 
-export const github: Adapter = {
-  async list(account, http, query) {
-    const [prs, items] = await Promise.all([
-      pullRequests(account, http, query.roles),
-      query.inbox ? inbox(account, http) : Promise.resolve(ok([])),
-    ]);
-    if (!prs.ok) return prs;
-    if (!items.ok) return items;
-    return ok({ prs: prs.value, inbox: items.value });
-  },
-  branchPrs,
-  states,
-  branchCi,
-  detail,
-  branchDetail,
-  log,
-  merge,
-  async approve(account, http, pr) {
-    return send(http, HEADERS, "POST", `${repoApi(account, pr.repo)}/pulls/${pr.number}/reviews`, {
-      event: "APPROVE",
-      commit_id: pr.head.sha,
-    });
-  },
-  async comment(account, http, pr, body) {
-    return send(
-      http,
-      HEADERS,
-      "POST",
-      `${repoApi(account, pr.repo)}/issues/${pr.number}/comments`,
-      {
-        body,
-      },
-    );
-  },
-  markRead,
-  async retry(account, http, job, scope) {
-    const path =
-      scope === "failed"
-        ? `runs/${job.control.runId}/rerun-failed-jobs`
-        : `jobs/${job.control.jobId}/rerun`;
-    return send(http, HEADERS, "POST", `${runApi(account, job)}/${path}`);
-  },
-  async cancel(account, http, job) {
-    return send(http, HEADERS, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
-  },
-  // No GitHub job is playable: a waiting deployment is approved on its page.
-  play: async () =>
-    err({ kind: "http", status: 501, message: "GitHub has no manual jobs to start" }),
-  pullRef: (number) => `refs/pull/${number}/head`,
-};
+/**
+ * The GitHub adapter. It keeps the PRs it read, and reads again only those
+ * whose `updatedAt` moved, that may have changed without moving it (see
+ * `settled`), or that it read more than `KEPT_MS` ago.
+ */
+export function createGithub(now: () => number): Adapter {
+  const kept = new Map<string, Kept>();
+  return {
+    async list(account, http, query) {
+      const at = now();
+      forgetOld(kept, at);
+      const [prs, items] = await Promise.all([
+        pullRequests(account, http, query.roles, kept, at),
+        query.inbox ? inbox(account, http) : Promise.resolve(ok([])),
+      ]);
+      if (!prs.ok) return prs;
+      if (!items.ok) return items;
+      return ok({ prs: prs.value, inbox: items.value });
+    },
+    branchPrs,
+    states,
+    branchCi,
+    detail,
+    branchDetail,
+    log,
+    merge,
+    async approve(account, http, pr) {
+      return send(
+        http,
+        HEADERS,
+        "POST",
+        `${repoApi(account, pr.repo)}/pulls/${pr.number}/reviews`,
+        {
+          event: "APPROVE",
+          commit_id: pr.head.sha,
+        },
+      );
+    },
+    async comment(account, http, pr, body) {
+      return send(
+        http,
+        HEADERS,
+        "POST",
+        `${repoApi(account, pr.repo)}/issues/${pr.number}/comments`,
+        {
+          body,
+        },
+      );
+    },
+    markRead,
+    async retry(account, http, job, scope) {
+      const path =
+        scope === "failed"
+          ? `runs/${job.control.runId}/rerun-failed-jobs`
+          : `jobs/${job.control.jobId}/rerun`;
+      return send(http, HEADERS, "POST", `${runApi(account, job)}/${path}`);
+    },
+    async cancel(account, http, job) {
+      return send(
+        http,
+        HEADERS,
+        "POST",
+        `${runApi(account, job)}/runs/${job.control.runId}/cancel`,
+      );
+    },
+    // No GitHub job is playable: a waiting deployment is approved on its page.
+    play: async () =>
+      err({ kind: "http", status: 501, message: "GitHub has no manual jobs to start" }),
+    pullRef: (number) => `refs/pull/${number}/head`,
+  };
+}
+
+export const github = createGithub(Date.now);

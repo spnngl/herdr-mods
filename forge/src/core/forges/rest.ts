@@ -173,6 +173,18 @@ export const chunked = <T>(items: readonly T[], size: number): T[][] =>
 /** Pages read of one list at most: 200 items at 50 a page. */
 const MAX_PAGES = 4;
 
+/**
+ * How long an adapter keeps what it read of a PR. A push, review or comment
+ * moves the PR's update time and refetches it at once; this catches what
+ * does not, such as the base moving under it.
+ */
+export const KEPT_MS = 600_000;
+
+/** Drops what is too old to be used again: it is read afresh, and the cache does not grow. */
+export function forgetOld(cache: Map<string, { readonly at: number }>, at: number): void {
+  for (const [key, entry] of cache) if (at - entry.at >= KEPT_MS) cache.delete(key);
+}
+
 /** A page's items, and the cursor of the next page: `null` on the last. */
 export interface Page<C, T> {
   readonly items: readonly T[];

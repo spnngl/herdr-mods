@@ -15,7 +15,7 @@
       "method": "POST",
       "url": "https://api.github.com/graphql",
       "body": {
-        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id } }\n  }\n}",
+        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id updatedAt } }\n  }\n}",
         "variables": {
           "q": "is:pr is:open archived:false review-requested:@me",
           "after": null
@@ -33,31 +33,40 @@
             },
             "nodes": [
               {
-                "id": "PR_kwDOUxTCws8AAAABQmOOBw"
+                "id": "PR_kwDOUxTCws8AAAABQmOOBw",
+                "updatedAt": "2026-11-20T09:54:47Z"
               },
               {
-                "id": "PR_kwDOUxTCws8AAAABQiH9HQ"
+                "id": "PR_kwDOUxTCws8AAAABQiH9HQ",
+                "updatedAt": "2026-11-20T00:17:17Z"
               },
               {
-                "id": "PR_kwDOUxTCws8AAAABQVcziA"
+                "id": "PR_kwDOUxTCws8AAAABQVcziA",
+                "updatedAt": "2026-11-19T08:17:36Z"
               },
               {
-                "id": "PR_kwDOUxTCws8AAAABQUS8vQ"
+                "id": "PR_kwDOUxTCws8AAAABQUS8vQ",
+                "updatedAt": "2026-11-19T06:50:34Z"
               },
               {
-                "id": "PR_kwDOUxTCws8AAAABOg6leg"
+                "id": "PR_kwDOUxTCws8AAAABOg6leg",
+                "updatedAt": "2026-11-12T06:29:35Z"
               },
               {
-                "id": "PR_kwDOUxTCws8AAAABODBC-w"
+                "id": "PR_kwDOUxTCws8AAAABODBC-w",
+                "updatedAt": "2026-11-10T07:58:09Z"
               },
               {
-                "id": "PR_kwDOUxTCws8AAAABN51zyw"
+                "id": "PR_kwDOUxTCws8AAAABN51zyw",
+                "updatedAt": "2026-11-09T17:43:13Z"
               },
               {
-                "id": "PR_kwDOUxTCws8AAAABNDfcMQ"
+                "id": "PR_kwDOUxTCws8AAAABNDfcMQ",
+                "updatedAt": "2026-11-05T11:57:25Z"
               },
               {
-                "id": "PR_kwDOUxTCws8AAAABNDfTRw"
+                "id": "PR_kwDOUxTCws8AAAABNDfTRw",
+                "updatedAt": "2026-11-05T11:56:21Z"
               }
             ]
           }
@@ -70,7 +79,7 @@
       "method": "POST",
       "url": "https://api.github.com/graphql",
       "body": {
-        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id } }\n  }\n}",
+        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id updatedAt } }\n  }\n}",
         "variables": {
           "q": "is:pr is:open archived:false assignee:@me",
           "after": null
@@ -88,19 +97,24 @@
             },
             "nodes": [
               {
-                "id": "PR_kwDOPYIR5s8AAAABPxwYzQ"
+                "id": "PR_kwDOPYIR5s8AAAABPxwYzQ",
+                "updatedAt": "2026-11-26T13:32:52Z"
               },
               {
-                "id": "PR_kwDOO6keYM8AAAABPxm9bw"
+                "id": "PR_kwDOO6keYM8AAAABPxm9bw",
+                "updatedAt": "2026-11-26T13:33:37Z"
               },
               {
-                "id": "PR_kwDOO6keYM8AAAABLuX-2Q"
+                "id": "PR_kwDOO6keYM8AAAABLuX-2Q",
+                "updatedAt": "2026-12-01T07:48:29Z"
               },
               {
-                "id": "PR_kwDOO6keYM8AAAABKvjzUw"
+                "id": "PR_kwDOO6keYM8AAAABKvjzUw",
+                "updatedAt": "2026-10-26T10:30:19Z"
               },
               {
-                "id": "PR_kwDOEswmYs64E7Eh"
+                "id": "PR_kwDOEswmYs64E7Eh",
+                "updatedAt": "2026-01-13T14:55:59Z"
               }
             ]
           }
@@ -113,7 +127,7 @@
       "method": "POST",
       "url": "https://api.github.com/graphql",
       "body": {
-        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id } }\n  }\n}",
+        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id updatedAt } }\n  }\n}",
         "variables": {
           "q": "is:pr is:open archived:false mentions:@me",
           "after": null
@@ -131,16 +145,20 @@
             },
             "nodes": [
               {
-                "id": "PR_kwDOASYuYs8AAAABNSRNTQ"
+                "id": "PR_kwDOASYuYs8AAAABNSRNTQ",
+                "updatedAt": "2026-11-06T16:36:32Z"
               },
               {
-                "id": "PR_kwDOB2Z-Tc8AAAABNMIJiA"
+                "id": "PR_kwDOB2Z-Tc8AAAABNMIJiA",
+                "updatedAt": "2026-11-23T19:09:15Z"
               },
               {
-                "id": "PR_kwDOBAr5ps8AAAABKvyVIg"
+                "id": "PR_kwDOBAr5ps8AAAABKvyVIg",
+                "updatedAt": "2026-11-26T00:03:06Z"
               },
               {
-                "id": "PR_kwDOD76tIs7PjZb8"
+                "id": "PR_kwDOD76tIs7PjZb8",
+                "updatedAt": "2026-04-02T12:59:14Z"
               }
             ]
           }
@@ -153,7 +171,7 @@
       "method": "POST",
       "url": "https://api.github.com/graphql",
       "body": {
-        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id } }\n  }\n}",
+        "query": "query($q: String!, $after: String) {\n  search(type: ISSUE, query: $q, first: 50, after: $after) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ... on PullRequest { id updatedAt } }\n  }\n}",
         "variables": {
           "q": "is:pr is:open archived:false author:@me",
           "after": null
@@ -171,67 +189,88 @@
             },
             "nodes": [
               {
-                "id": "PR_kwDOVp93Vc8AAAABTlR2MQ"
+                "id": "PR_kwDOVp93Vc8AAAABTlR2MQ",
+                "updatedAt": "2026-12-02T15:04:44Z"
               },
               {
-                "id": "PR_kwDOBNQW9s8AAAABTgvwJg"
+                "id": "PR_kwDOBNQW9s8AAAABTgvwJg",
+                "updatedAt": "2026-12-02T10:15:14Z"
               },
               {
-                "id": "PR_kwDOEQ2qrM8AAAABSb3guw"
+                "id": "PR_kwDOEQ2qrM8AAAABSb3guw",
+                "updatedAt": "2026-11-27T19:37:12Z"
               },
               {
-                "id": "PR_kwDOMCpR1M8AAAABSUXvsg"
+                "id": "PR_kwDOMCpR1M8AAAABSUXvsg",
+                "updatedAt": "2026-12-02T11:33:34Z"
               },
               {
-                "id": "PR_kwDOVbFLgM8AAAABRbiFqw"
+                "id": "PR_kwDOVbFLgM8AAAABRbiFqw",
+                "updatedAt": "2026-12-02T14:29:31Z"
               },
               {
-                "id": "PR_kwDOVbFLgM8AAAABRbHHXg"
+                "id": "PR_kwDOVbFLgM8AAAABRbHHXg",
+                "updatedAt": "2026-12-02T13:49:25Z"
               },
               {
-                "id": "PR_kwDOPYIR5s8AAAABPxwYzQ"
+                "id": "PR_kwDOPYIR5s8AAAABPxwYzQ",
+                "updatedAt": "2026-11-26T13:32:52Z"
               },
               {
-                "id": "PR_kwDOO6keYM8AAAABPxm9bw"
+                "id": "PR_kwDOO6keYM8AAAABPxm9bw",
+                "updatedAt": "2026-11-26T13:33:37Z"
               },
               {
-                "id": "PR_kwDOO6keYM8AAAABOpKpjQ"
+                "id": "PR_kwDOO6keYM8AAAABOpKpjQ",
+                "updatedAt": "2026-11-16T12:12:15Z"
               },
               {
-                "id": "PR_kwDOKMfU0s8AAAABNfazyg"
+                "id": "PR_kwDOKMfU0s8AAAABNfazyg",
+                "updatedAt": "2026-11-07T16:59:23Z"
               },
               {
-                "id": "PR_kwDOKMfU0s8AAAABNemmbA"
+                "id": "PR_kwDOKMfU0s8AAAABNemmbA",
+                "updatedAt": "2026-11-13T17:21:41Z"
               },
               {
-                "id": "PR_kwDOKMfU0s8AAAABNefuIw"
+                "id": "PR_kwDOKMfU0s8AAAABNefuIw",
+                "updatedAt": "2026-11-07T14:25:23Z"
               },
               {
-                "id": "PR_kwDOASYuYs8AAAABNSRNTQ"
+                "id": "PR_kwDOASYuYs8AAAABNSRNTQ",
+                "updatedAt": "2026-11-06T16:36:32Z"
               },
               {
-                "id": "PR_kwDOB2Z-Tc8AAAABNMIJiA"
+                "id": "PR_kwDOB2Z-Tc8AAAABNMIJiA",
+                "updatedAt": "2026-11-23T19:09:15Z"
               },
               {
-                "id": "PR_kwDOO6keYM8AAAABLuX-2Q"
+                "id": "PR_kwDOO6keYM8AAAABLuX-2Q",
+                "updatedAt": "2026-12-01T07:48:29Z"
               },
               {
-                "id": "PR_kwDOBAr5ps8AAAABKvyVIg"
+                "id": "PR_kwDOBAr5ps8AAAABKvyVIg",
+                "updatedAt": "2026-11-26T00:03:06Z"
               },
               {
-                "id": "PR_kwDOO6keYM8AAAABKvjzUw"
+                "id": "PR_kwDOO6keYM8AAAABKvjzUw",
+                "updatedAt": "2026-10-26T10:30:19Z"
               },
               {
-                "id": "PR_kwDOD76tIs7PjZb8"
+                "id": "PR_kwDOD76tIs7PjZb8",
+                "updatedAt": "2026-04-02T12:59:14Z"
               },
               {
-                "id": "PR_kwDOPBnp4M7JILKq"
+                "id": "PR_kwDOPBnp4M7JILKq",
+                "updatedAt": "2026-03-11T16:42:33Z"
               },
               {
-                "id": "PR_kwDOEswmYs64E7Eh"
+                "id": "PR_kwDOEswmYs64E7Eh",
+                "updatedAt": "2026-01-13T14:55:59Z"
               },
               {
-                "id": "PR_kwDOAffZDs5NVqQl"
+                "id": "PR_kwDOAffZDs5NVqQl",
+                "updatedAt": "2023-04-13T12:32:30Z"
               }
             ]
           }

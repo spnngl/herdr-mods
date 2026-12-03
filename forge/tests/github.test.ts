@@ -1,14 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import fixture from "./fixtures/github/list.json";
-import { github, graphqlUrl } from "../src/core/forges/github";
+import { createGithub, github, graphqlUrl } from "../src/core/forges/github";
 import { ROLES } from "../src/core/model";
 import type { Role } from "../src/core/model";
 import type { Http, HttpRequest } from "../src/core/ports";
 import { err, ok } from "../src/core/result";
+import { KEPT_MS } from "../src/core/forges/rest";
 import { account } from "./accounts";
 import { pr as openPr } from "./rows";
 
 const gh = account("gh");
+/** An adapter that has read nothing yet. */
+const fresh = () => createGithub(Date.now);
 const ALL = { roles: ROLES, inbox: true };
 
 interface Sent {
@@ -103,6 +106,14 @@ const GraphqlBody = (body: unknown) => {
   return { query, variables: new Map(Object.entries(variables)) };
 };
 
+/** A PR's update time as `forge` serves it. */
+function updatedAt(forge: Forge, id: string): string {
+  const node = forge.nodes?.[id];
+  return typeof node === "object" && node !== null && "updatedAt" in node
+    ? String(node.updatedAt)
+    : "2026-12-01T10:00:00Z";
+}
+
 /** A fake github.com that serves `forge`. */
 function fakeGithub(forge: Forge) {
   return server((request) => {
@@ -121,7 +132,7 @@ function fakeGithub(forge: Forge) {
         data: {
           search: {
             pageInfo: { hasNextPage: index + 1 < pages.length, endCursor: String(index + 1) },
-            nodes: ids.map((id) => ({ id })),
+            nodes: ids.map((id) => ({ id, updatedAt: updatedAt(forge, id) })),
           },
         },
       });
@@ -168,7 +179,7 @@ async function mapped(fields: Record<string, unknown>) {
     searches: { author: [["x1"]] },
     nodes: { x1: prNode("x1", fields) },
   });
-  const listing = await github.list(gh, http, { roles: ["author"], inbox: false });
+  const listing = await fresh().list(gh, http, { roles: ["author"], inbox: false });
   const pr = listing.ok ? listing.value.prs[0] : undefined;
   if (pr === undefined) throw new Error("no PR");
   return pr;
@@ -192,7 +203,7 @@ const down: Http = async () => err({ kind: "network", message: "down" });
 
 describe("list, from the recorded fixture", () => {
   test("parses a real answer into pull requests", async () => {
-    const listing = await github.list(gh, replay().http, ALL);
+    const listing = await fresh().list(gh, replay().http, ALL);
     expect(listing).toMatchSnapshot();
   });
 });
@@ -203,7 +214,7 @@ describe("list", () => {
       searches: { author: [["a1", "b2"]], reviewer: [["b2"]], mentioned: [["b2"]] },
       nodes: { a1: prNode("a1"), b2: prNode("b2") },
     });
-    const listing = await github.list(gh, http, { roles: ROLES, inbox: false });
+    const listing = await fresh().list(gh, http, { roles: ROLES, inbox: false });
     if (!listing.ok) throw new Error("failed");
     expect(listing.value.prs.map((pr) => [pr.id, pr.roles])).toEqual([
       ["a1", ["author"]],
@@ -217,7 +228,7 @@ describe("list", () => {
 
   test("asks for JSON of a pinned API version", async () => {
     const { http, headers } = fakeGithub({ inbox: [[]] });
-    await github.list(gh, http, ALL);
+    await fresh().list(gh, http, ALL);
     const graphql = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
     expect(headers[0]).toEqual({ ...graphql, "Content-Type": "application/json" });
     expect(headers.at(-1)).toEqual(graphql);
@@ -225,7 +236,7 @@ describe("list", () => {
 
   test("searches open, unarchived PRs", async () => {
     const { http, seen } = fakeGithub({});
-    await github.list(gh, http, { roles: ["reviewer"], inbox: false });
+    await fresh().list(gh, http, { roles: ["reviewer"], inbox: false });
     expect(seen.map((request) => GraphqlBody(request.body).variables.get("q"))).toEqual([
       "is:pr is:open archived:false review-requested:@me",
     ]);
@@ -235,7 +246,7 @@ describe("list", () => {
     const pages = [["p1"], ["p2"], ["p3"], ["p4"], ["p5"]];
     const nodes = Object.fromEntries(pages.flat().map((id) => [id, prNode(id)]));
     const { http } = fakeGithub({ searches: { author: pages }, nodes });
-    const listing = await github.list(gh, http, { roles: ["author"], inbox: false });
+    const listing = await fresh().list(gh, http, { roles: ["author"], inbox: false });
     expect(listing.ok && listing.value.prs.map((pr) => pr.id)).toEqual(["p1", "p2", "p3", "p4"]);
   });
 
@@ -243,7 +254,7 @@ describe("list", () => {
     const ids = Array.from({ length: 23 }, (_, i) => `n${i + 1}`);
     const nodes = Object.fromEntries(ids.filter((id) => id !== "n5").map((id) => [id, prNode(id)]));
     const { http, seen } = fakeGithub({ searches: { author: [ids] }, nodes });
-    const listing = await github.list(gh, http, { roles: ["author"], inbox: false });
+    const listing = await fresh().list(gh, http, { roles: ["author"], inbox: false });
     const chunks = seen.flatMap((request) => {
       const asked = GraphqlBody(request.body).variables.get("ids");
       return Array.isArray(asked) ? [asked.length] : [];
@@ -254,7 +265,7 @@ describe("list", () => {
 
   test("maps a PR", async () => {
     const { http } = fakeGithub({ searches: { author: [["x7"]] }, nodes: { x7: prNode("x7") } });
-    const listing = await github.list(gh, http, { roles: ["author"], inbox: false });
+    const listing = await fresh().list(gh, http, { roles: ["author"], inbox: false });
     expect<unknown>(listing.ok && listing.value.prs[0]).toEqual({
       key: "gh:org/repo!7",
       account: "gh",
@@ -369,7 +380,7 @@ describe("list, inbox", () => {
         ],
       ],
     });
-    const listing = await github.list(gh, http, ALL);
+    const listing = await fresh().list(gh, http, ALL);
     if (!listing.ok) throw new Error("failed");
     expect(listing.value.prs.map((pr) => pr.unread)).toEqual([0]);
     expect(listing.value.inbox).toEqual([
@@ -398,7 +409,7 @@ describe("list, inbox", () => {
     const { http, seen } = fakeGithub({
       inbox: [fullPage(1), fullPage(2), fullPage(3), fullPage(4), fullPage(5)],
     });
-    const listing = await github.list(gh, http, { roles: [], inbox: true });
+    const listing = await fresh().list(gh, http, { roles: [], inbox: true });
     expect(listing.ok && listing.value.inbox).toHaveLength(200);
     expect(seen.map((request) => request.url)).toEqual(
       [1, 2, 3, 4].map((n) => `https://api.github.com/notifications?per_page=50&page=${n}`),
@@ -407,8 +418,107 @@ describe("list, inbox", () => {
 
   test("stops at the first page that is not full", async () => {
     const { http, seen } = fakeGithub({ inbox: [[notification("1", "Issue", null)], []] });
-    await github.list(gh, http, { roles: [], inbox: true });
+    await fresh().list(gh, http, { roles: [], inbox: true });
     expect(seen).toHaveLength(1);
+  });
+});
+
+/** The PR ids each `nodes` query asked, in order. */
+const asked = (seen: readonly Sent[]): string[] =>
+  seen.flatMap((request) => {
+    const ids = GraphqlBody(request.body).variables.get("ids");
+    return Array.isArray(ids) ? ids.map(String) : [];
+  });
+
+const DAY = Date.parse("2026-12-02T00:00:00Z");
+
+/** An adapter on a clock you move, and a fake github.com whose PRs you change between polls. */
+function polled(nodes: Record<string, unknown>) {
+  const clock = { now: DAY };
+  const searches: { author: string[][] } = { author: [Object.keys(nodes)] };
+  const { http, seen } = fakeGithub({ searches, nodes });
+  const adapter = createGithub(() => clock.now);
+  const poll = async () => {
+    seen.length = 0;
+    const listing = await adapter.list(gh, http, { roles: ["author"], inbox: false });
+    if (!listing.ok) throw new Error("failed");
+    return { asked: asked(seen), titles: listing.value.prs.map((pr) => pr.title) };
+  };
+  return { clock, searches, poll };
+}
+
+describe("list, polled again", () => {
+  test("reads again only the PRs whose update time moved", async () => {
+    const nodes: Record<string, unknown> = { a1: prNode("a1"), b2: prNode("b2") };
+    const { poll } = polled(nodes);
+    expect((await poll()).asked).toEqual(["a1", "b2"]);
+    expect(await poll()).toEqual({ asked: [], titles: ["PR a1", "PR b2"] });
+    nodes["b2"] = prNode("b2", { title: "New", updatedAt: "2026-12-01T11:00:00Z" });
+    expect(await poll()).toEqual({ asked: ["b2"], titles: ["PR a1", "New"] });
+  });
+
+  test.each([
+    [
+      "CI pending",
+      { commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING" } } }] } },
+    ],
+    [
+      "CI expected",
+      { commits: { nodes: [{ commit: { statusCheckRollup: { state: "EXPECTED" } } }] } },
+    ],
+    ["mergeability not computed", { mergeable: "UNKNOWN" }],
+    ["no CI yet on a young PR", { commits: { nodes: [] }, updatedAt: "2026-12-01T23:55:00Z" }],
+    [
+      "no CI status yet on a young PR",
+      {
+        commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+        updatedAt: "2026-12-01T23:55:00Z",
+      },
+    ],
+  ])("reads again a PR with %s", async (_label, fields) => {
+    const { poll } = polled({ a1: prNode("a1", fields) });
+    await poll();
+    expect((await poll()).asked).toEqual(["a1"]);
+  });
+
+  test.each([
+    ["CI done", { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } }],
+    ["no CI on an old PR", { commits: { nodes: [] }, updatedAt: "2026-12-01T23:50:00Z" }],
+  ])("keeps a PR with %s", async (_label, fields) => {
+    const { poll } = polled({ a1: prNode("a1", fields) });
+    await poll();
+    expect((await poll()).asked).toEqual([]);
+  });
+
+  test("reads everything again after 10 minutes", async () => {
+    const { poll, clock } = polled({ a1: prNode("a1") });
+    await poll();
+    clock.now += KEPT_MS - 1;
+    expect((await poll()).asked).toEqual([]);
+    clock.now += 1;
+    expect((await poll()).asked).toEqual(["a1"]);
+  });
+
+  test("drops a PR the search no longer finds, and one gone since", async () => {
+    const nodes: Record<string, unknown> = {
+      a1: prNode("a1"),
+      b2: prNode("b2", { mergeable: "UNKNOWN" }),
+    };
+    const { poll, searches } = polled(nodes);
+    await poll();
+    searches.author = [["b2"]];
+    nodes["b2"] = undefined;
+    expect(await poll()).toEqual({ asked: ["b2"], titles: [] });
+  });
+
+  test("keeps each account apart", async () => {
+    const nodes = { a1: prNode("a1") };
+    const { http, seen } = fakeGithub({ searches: { author: [["a1"]] }, nodes });
+    const adapter = createGithub(() => DAY);
+    await adapter.list(gh, http, { roles: ["author"], inbox: false });
+    seen.length = 0;
+    await adapter.list(account("work"), http, { roles: ["author"], inbox: false });
+    expect(asked(seen)).toEqual(["a1"]);
   });
 });
 
@@ -500,26 +610,26 @@ describe("list, errors", () => {
       { kind: "http", status: 200, message: "a; b" },
     ],
   ])("maps %s", async (_label, answer, error) => {
-    expect<unknown>(await github.list(gh, failing(answer), ALL)).toEqual(err(error));
+    expect<unknown>(await fresh().list(gh, failing(answer), ALL)).toEqual(err(error));
   });
 
   test("reports a missing field as a schema error, not a throw", async () => {
     const node: Record<string, unknown> = prNode("x1");
     delete node["headRefOid"];
     const { http } = fakeGithub({ searches: { author: [["x1"]] }, nodes: { x1: node } });
-    const listing = await github.list(gh, http, { roles: ["author"], inbox: false });
+    const listing = await fresh().list(gh, http, { roles: ["author"], inbox: false });
     expect(listing.ok ? null : listing.error.kind).toBe("schema");
     expect(listing.ok ? null : JSON.stringify(listing.error)).toContain("headRefOid");
   });
 
   test("reports a broken notifications page as a schema error", async () => {
     const { http } = fakeGithub({ inbox: [[{ id: 1 }]] });
-    const listing = await github.list(gh, http, { roles: [], inbox: true });
+    const listing = await fresh().list(gh, http, { roles: [], inbox: true });
     expect(listing.ok ? null : listing.error.kind).toBe("schema");
   });
 
   test("returns the http error as it is", async () => {
-    expect(await github.list(gh, down, ALL)).toEqual(err({ kind: "network", message: "down" }));
+    expect(await fresh().list(gh, down, ALL)).toEqual(err({ kind: "network", message: "down" }));
   });
 
   test("fails on an inbox error even when the PRs listed", async () => {
@@ -530,7 +640,7 @@ describe("list, errors", () => {
             data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } },
           }),
     );
-    expect(await github.list(gh, http, { roles: ["author"], inbox: true })).toEqual(
+    expect(await fresh().list(gh, http, { roles: ["author"], inbox: true })).toEqual(
       err({ kind: "http", status: 500, message: "" }),
     );
   });
@@ -541,11 +651,14 @@ describe("list, errors", () => {
         ? { status: 502, text: "" }
         : json({
             data: {
-              search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: "a" }] },
+              search: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [{ id: "a", updatedAt: "2026-12-01T10:00:00Z" }],
+              },
             },
           }),
     );
-    expect(await github.list(gh, http, { roles: ["author"], inbox: false })).toEqual(
+    expect(await fresh().list(gh, http, { roles: ["author"], inbox: false })).toEqual(
       err({ kind: "http", status: 502, message: "" }),
     );
   });
