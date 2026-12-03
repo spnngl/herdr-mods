@@ -45,6 +45,8 @@ export interface KeyState {
   readonly help: boolean;
   /** How many accounts the header lists: `1`…`9` pick one. */
   readonly accounts: number;
+  /** Esc with nothing left to step back from closes this copy: a window showing its list. */
+  readonly closes: boolean;
 }
 
 /** What Esc closes, first match wins. */
@@ -56,7 +58,8 @@ export type BackStep =
   | "close_log"
   | "leave_detail"
   | "clear_filter"
-  | "show_list";
+  | "show_list"
+  | "close";
 
 /** What a key asks the copy to do. */
 export type KeyCommand =
@@ -103,7 +106,7 @@ export const backStep = (state: KeyState): BackStep => {
   if (state.log !== null) return "close_log";
   if (state.focus === "detail") return "leave_detail";
   if (state.typing || state.filtered) return "clear_filter";
-  return "show_list";
+  return state.closes ? "close" : "show_list";
 };
 
 const UP = new Set(["up", "k"]);

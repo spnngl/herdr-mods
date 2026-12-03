@@ -4,6 +4,8 @@ const ForgePropsSchema = z
   .object({
     /** The PR to open once the store has it (a notification's `tab.new`). */
     select: z.string().min(1).optional().catch(undefined),
+    /** The overlay's id, when this copy is a window (`mod.open`). */
+    overlay: z.string().min(1).optional().catch(undefined),
   })
   .catch({});
 
