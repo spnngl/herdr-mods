@@ -65,6 +65,11 @@ export interface Job<V, E> {
   readonly commit?: (value: V) => void;
   /** Overrides `PollOptions.maxAgeMs` for this job. */
   readonly maxAgeMs?: number;
+  /**
+   * Fetched ahead, not asked for: starts only while fewer than
+   * `PollOptions.background` such loads run. Kept while it waits.
+   */
+  readonly background?: boolean;
 }
 
 export interface PollOptions {
@@ -73,6 +78,8 @@ export interface PollOptions {
   readonly maxAgeMs: number;
   /** A manual refresh: ignore the schedule and reset the backoff. */
   readonly force: boolean;
+  /** How many background jobs may load at once; no limit when absent. */
+  readonly background?: number;
 }
 
 /** Values loaded by key, shared by every copy of the mod. */
@@ -96,6 +103,7 @@ export interface Store<V, E> {
 interface Flight {
   readonly copy: Copy;
   readonly at: number;
+  readonly background: boolean;
 }
 
 function due<V, E>(
@@ -168,13 +176,19 @@ export function createStore<V, E>(now: () => number): Store<V, E> {
       for (const key of states.keys()) if (!keys.has(key)) states.delete(key);
       for (const key of flights.keys()) if (!keys.has(key)) flights.delete(key);
       for (const key of crashed.keys()) if (!keys.has(key)) crashed.delete(key);
+      let room = options.background ?? Number.POSITIVE_INFINITY;
+      for (const flight of flights.values())
+        if (flight.background && flying(flight, options.now)) room -= 1;
       for (const job of jobs) {
         const current = flights.get(job.key);
         if (current !== undefined && flying(current, options.now)) continue;
         if (current === undefined && !due(state(job.key), job, options)) continue;
         const retryAt = crashed.get(job.key) ?? -Infinity;
         if (!options.force && options.now < retryAt) continue;
-        const flight: Flight = { copy, at: options.now };
+        const background = job.background === true;
+        if (background && room <= 0) continue;
+        if (background) room -= 1;
+        const flight: Flight = { copy, at: options.now, background };
         flights.set(job.key, flight);
         crashed.delete(job.key);
         version += 1;

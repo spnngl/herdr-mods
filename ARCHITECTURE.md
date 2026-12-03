@@ -44,7 +44,9 @@ load, with what the account showed last (`core/notify.ts`, remembered in
 shared state): the changes become toasts, so two copies never post the
 same one, and a restart posts nothing old. The selected row → its target
 (`core/target.ts`: account, PR, branch or inbox item) → its detail and job
-logs, fetched on demand, and the writes it offers. A key press → an `Action` (`core/actions.ts`: armed, running,
+logs, and the writes it offers. Details are also fetched ahead, two at a
+time and only while Herdr is visible (`core/prefetch.ts`): the rows around
+each selection, and the PRs that wait on you or are assigned to you. A key press → an `Action` (`core/actions.ts`: armed, running,
 done or failed) → host runs it (a forge write, or a checkout and agent
 handoff in a space) → refresh.
 

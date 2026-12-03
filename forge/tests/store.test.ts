@@ -213,6 +213,34 @@ describe("createStore", () => {
     expect(calls).toHaveLength(1);
   });
 
+  test("starts background jobs only while there is room, and keeps those waiting", async () => {
+    const { store, calls, at, job } = harness();
+    const copy = {};
+    const ahead = (key: string) => ({ ...job(key), background: true });
+    const jobs = [ahead("a"), ahead("b"), ahead("c"), job("now")];
+    store.poll(copy, jobs, { ...at(0), background: 1 });
+    expect(calls.map((call) => call.key)).toEqual(["a", "now"]);
+    store.poll(copy, jobs, { ...at(1), background: 1 });
+    expect(calls).toHaveLength(2);
+    await calls[0]?.answer(ok("v"));
+    store.poll(copy, jobs, { ...at(2), background: 1 });
+    expect(calls.map((call) => call.key)).toEqual(["a", "now", "b"]);
+    store.poll(copy, jobs, { ...at(3), background: 0 });
+    expect([store.state("a").status, store.busy("b"), store.state("c").status]).toEqual([
+      "ok",
+      true,
+      "loading",
+    ]);
+  });
+
+  test("a background flight whose copy is gone leaves room", () => {
+    const { store, calls, at, job } = harness();
+    const ahead = (key: string) => ({ ...job(key), background: true });
+    store.poll({}, [ahead("a"), ahead("b")], { ...at(0), background: 1 });
+    store.poll({}, [ahead("a"), ahead("b")], { ...at(COPY_TIMEOUT), background: 1 });
+    expect(calls.map((call) => call.key)).toEqual(["a", "a"]);
+  });
+
   test("restarts a live copy's flight that never answers", async () => {
     const { store, calls, at, a } = harness();
     const copy = {};

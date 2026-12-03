@@ -6421,6 +6421,10 @@ function createStore(now) {
       for (const key of crashed.keys())
         if (!keys.has(key))
           crashed.delete(key);
+      let room = options.background ?? Number.POSITIVE_INFINITY;
+      for (const flight of flights.values())
+        if (flight.background && flying(flight, options.now))
+          room -= 1;
       for (const job of jobs) {
         const current = flights.get(job.key);
         if (current !== undefined && flying(current, options.now))
@@ -6430,7 +6434,12 @@ function createStore(now) {
         const retryAt = crashed.get(job.key) ?? -Infinity;
         if (!options.force && options.now < retryAt)
           continue;
-        const flight = { copy, at: options.now };
+        const background = job.background === true;
+        if (background && room <= 0)
+          continue;
+        if (background)
+          room -= 1;
+        const flight = { copy, at: options.now, background };
         flights.set(job.key, flight);
         crashed.delete(job.key);
         version += 1;
@@ -7203,34 +7212,6 @@ function targetOf(accounts, row) {
 }
 var prOf = (target) => target?.subject.kind === "pr" ? target.subject.pr : null;
 
-// src/core/props.ts
-var ForgePropsSchema = object({
-  select: string2().min(1).optional().catch(undefined)
-}).catch({});
-function parseProps(value) {
-  return ForgePropsSchema.parse(value);
-}
-
-// src/core/selection.ts
-var NO_SELECTION = { id: null, index: 0 };
-function current(rows, selection) {
-  return rows.find((row) => row.id === selection.id) ?? rows[Math.min(selection.index, rows.length - 1)] ?? null;
-}
-function select(rows, row) {
-  return {
-    id: row.id,
-    index: Math.max(rows.findIndex((candidate) => candidate.id === row.id), 0)
-  };
-}
-function move(rows, selection, delta) {
-  const from = current(rows, selection);
-  if (from === null)
-    return NO_SELECTION;
-  const index = Math.min(Math.max(rows.indexOf(from) + delta, 0), rows.length - 1);
-  const to = rows[index];
-  return to === undefined ? NO_SELECTION : { id: to.id, index };
-}
-
 // src/core/detail.ts
 var prSource = (account, pr) => ({
   key: pr.key,
@@ -7357,6 +7338,54 @@ function extraView(state, expanded, now) {
   }
 }
 var jobOrder = (view) => view.kind === "ok" && view.checks === null ? view.groups.flatMap((group) => group.jobs) : [];
+
+// src/core/prefetch.ts
+var PREFETCH_PER_ACCOUNT = 15;
+var NEARBY = 2;
+var wanted = (pr) => actionable(pr) || pr.roles.includes("assignee");
+var prefetchSources = (account, listing) => sorted(listing.prs.filter((pr) => wanted(pr)), (a, b) => byTime(b.updatedAt, a.updatedAt)).slice(0, PREFETCH_PER_ACCOUNT).map((pr) => prSource(account, pr));
+function nearbySources(accounts, rows, selected) {
+  if (selected === null)
+    return [];
+  const index = rows.indexOf(selected);
+  const found = [];
+  for (let step = 1;step <= NEARBY; step += 1)
+    for (const row of [rows[index + step], rows[index - step]]) {
+      const target = row === undefined ? null : targetOf(accounts, row);
+      const source = target === null ? null : detailSource(target);
+      if (source !== null)
+        found.push(source);
+    }
+  return found;
+}
+
+// src/core/props.ts
+var ForgePropsSchema = object({
+  select: string2().min(1).optional().catch(undefined)
+}).catch({});
+function parseProps(value) {
+  return ForgePropsSchema.parse(value);
+}
+
+// src/core/selection.ts
+var NO_SELECTION = { id: null, index: 0 };
+function current(rows, selection) {
+  return rows.find((row) => row.id === selection.id) ?? rows[Math.min(selection.index, rows.length - 1)] ?? null;
+}
+function select(rows, row) {
+  return {
+    id: row.id,
+    index: Math.max(rows.findIndex((candidate) => candidate.id === row.id), 0)
+  };
+}
+function move(rows, selection, delta) {
+  const from = current(rows, selection);
+  if (from === null)
+    return NO_SELECTION;
+  const index = Math.min(Math.max(rows.indexOf(from) + delta, 0), rows.length - 1);
+  const to = rows[index];
+  return to === undefined ? NO_SELECTION : { id: to.id, index };
+}
 
 // src/core/keys.ts
 var keyName = (key, shift) => shift && key.length === 1 ? key.toUpperCase() : key;
@@ -10122,6 +10151,7 @@ async function runAction(account, action) {
 
 // src/host/detail.ts
 var KEPT = 40;
+var AHEAD_AT_ONCE = 2;
 var logKey2 = (source, job) => `${source.key}\x00${job.id}`;
 function byKey(items) {
   const seen = new Set;
@@ -10132,6 +10162,16 @@ function byKey(items) {
     return true;
   });
 }
+function prefetched() {
+  const forge = sharedForge();
+  const config = forge.config();
+  if (config.kind !== "ok")
+    return [];
+  return config.config.accounts.flatMap((account) => {
+    const listing = shownValue(forge.accounts.state(account.id));
+    return listing === null ? [] : prefetchSources(account, listing);
+  });
+}
 function createDetailLoader() {
   const details = createStore(Date.now);
   const logs = createStore(Date.now);
@@ -10139,7 +10179,7 @@ function createDetailLoader() {
   let kept = [];
   const refreshes = new Map;
   const signed = (key, signature) => `${signature}\x00${refreshes.get(key) ?? 0}`;
-  const detailJob = (source, maxAgeMs) => {
+  const detailJob = (source, maxAgeMs, background) => {
     const { account, target } = source;
     const adapter = adapterFor(account.forge);
     const http = sharedForge().http(account);
@@ -10147,6 +10187,7 @@ function createDetailLoader() {
       key: source.key,
       signature: signed(source.key, source.signature),
       maxAgeMs,
+      background,
       load: async () => target.kind === "pr" ? adapter.detail(account, http, target.pr) : adapter.branchDetail(account, http, target.ref)
     };
   };
@@ -10163,7 +10204,7 @@ function createDetailLoader() {
   return {
     details,
     logs,
-    poll(copy, wanted, now, maxAgeMs) {
+    poll(copy, wanted, { now, maxAgeMs, visible }) {
       copies.set(copy, { wanted, at: now });
       for (const [other, { at }] of copies)
         if (now - at >= COPY_TIMEOUT)
@@ -10171,16 +10212,18 @@ function createDetailLoader() {
       const shown = [...copies.values()].map((live) => live.wanted);
       const selected = shown.flatMap((one) => one.selected ?? []);
       kept = byKey([...selected, ...kept]).slice(0, KEPT);
+      const ahead = [...shown.flatMap((one) => one.nearby), ...prefetched(), ...kept];
       const detailJobs = byKey([
-        ...selected.map((source) => detailJob(source, maxAgeMs)),
-        ...kept.map((source) => detailJob(source, Number.POSITIVE_INFINITY))
+        ...selected.map((source) => detailJob(source, maxAgeMs, false)),
+        ...ahead.map((source) => detailJob(source, Number.POSITIVE_INFINITY, true))
       ]);
       const logJobs = byKey(shown.flatMap((one) => one.log === null ? [] : [logJob(one.log)]));
       const keys = new Set([...detailJobs, ...logJobs].map((job) => job.key));
       for (const key of refreshes.keys())
         if (!keys.has(key))
           refreshes.delete(key);
-      details.poll(copy, detailJobs, { now, maxAgeMs, force: false });
+      const background = visible ? AHEAD_AT_ONCE : 0;
+      details.poll(copy, detailJobs, { now, maxAgeMs, force: false, background });
       logs.poll(copy, logJobs, { now, maxAgeMs: Number.POSITIVE_INFINITY, force: false });
     },
     refresh(key) {
@@ -10533,6 +10576,7 @@ class Forge extends View {
   openLog = null;
   source = null;
   sourceAt = 0;
+  nearby = [];
   scrolledLog = null;
   scrolledTo = null;
   actions = IDLE;
@@ -10679,7 +10723,7 @@ class Forge extends View {
     if (config.kind === "ok") {
       const visible = window()?.visible ?? false;
       forge.poll(this, config.config, { now, visible, force });
-      this.pollDetail(now, config.config.pollSeconds * 1000, force);
+      this.pollDetail(now, config.config.pollSeconds * 1000, visible, force);
     }
     if (this.drawnFrom() !== this.drawn || now - this.drawnAt >= REDRAW_MS)
       cx.notify();
@@ -10688,12 +10732,12 @@ class Forge extends View {
     const { details, logs } = this.loader;
     return [sharedForge().version(), details.version, logs.version, focused()?.space].join("\x00");
   }
-  pollDetail(now, maxAgeMs, force) {
+  pollDetail(now, maxAgeMs, visible, force) {
     const { loader, source, openLog } = this;
     if (source !== null && force)
       loader.refresh(source.key);
-    const selected = source !== null && now - this.sourceAt >= DETAIL_DELAY ? source : null;
-    loader.poll(this, { selected, log: openLog }, now, maxAgeMs);
+    const settled = source !== null && now - this.sourceAt >= DETAIL_DELAY;
+    loader.poll(this, { selected: settled ? source : null, nearby: settled ? this.nearby : [], log: openLog }, { now, maxAgeMs, visible });
   }
   pickJob(picked, cx) {
     const { source } = this;
@@ -10930,6 +10974,7 @@ class Forge extends View {
     const selected = current(view.rows, this.selection);
     const target = selected === null ? null : targetOf(input.accounts, selected);
     const source = target === null ? null : detailSource(target);
+    this.nearby = nearbySources(input.accounts, view.rows, selected);
     if (source?.key !== this.source?.key) {
       this.sourceAt = now;
       this.openLog = null;
