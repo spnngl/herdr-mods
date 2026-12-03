@@ -107,17 +107,10 @@ export function log(
         .child(button("forge-log-back", "← Back  esc", handlers.back, t))
         .child(div().flex_none().text_color(mark.color).child(mark.glyph))
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(job.name))
-        .when(view.kind === "text", (el) =>
-          el.child(
-            button(
-              "forge-log-copy",
-              "Copy  c",
-              (cx) => {
-                if (view.kind === "text") cx.write_to_clipboard(view.copy);
-              },
-              t,
-            ),
-          ),
+        .children(
+          view.kind === "text"
+            ? [button("forge-log-copy", "Copy  c", (cx) => cx.write_to_clipboard(view.copy), t)]
+            : [],
         )
         .children(actions === null ? [] : [actions])
         .child(button("forge-log-open", "Open  o", (cx) => handlers.open(job.url, cx), t)),

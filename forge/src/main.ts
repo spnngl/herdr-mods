@@ -1,5 +1,5 @@
 import { View, div } from "gpui-kit";
-import type { AsyncContext, Context, Element, FocusHandle, KeyEvent } from "gpui-kit";
+import type { AsyncContext, Color, Context, Element, FocusHandle, KeyEvent } from "gpui-kit";
 import { Input, InputState, ScrollHandle, TextareaState, h_flex, v_flex } from "gpui-base";
 import type { Theme } from "gpui-base";
 import {
@@ -104,6 +104,14 @@ const selectSpace = (id: string): void => {
 
 const message = (text: string, t: Theme): Element =>
   div().p(16).text_color(t.muted_foreground).child(text);
+
+/** What is wrong with forge.json: a line, then `mono` text. */
+const configNote = (text: string, mono: string, color: Color, t: Theme): Element =>
+  v_flex()
+    .p(16)
+    .gap(8)
+    .child(text)
+    .child(div().font_family(t.typography.mono).text_size(12).text_color(color).child(mono));
 
 export default class Forge extends View {
   private handles: Handles | null = null;
@@ -559,31 +567,16 @@ export default class Forge extends View {
         return root.child(message("Reading forge.json…", t));
       case "missing":
         return root.child(
-          v_flex()
-            .p(16)
-            .gap(8)
-            .child(`No forge.json yet. Create ${forge.configPath}, for example:`)
-            .child(
-              div()
-                .font_family(t.typography.mono)
-                .text_size(12)
-                .text_color(t.muted_foreground)
-                .child(EXAMPLE),
-            ),
+          configNote(
+            `No forge.json yet. Create ${forge.configPath}, for example:`,
+            EXAMPLE,
+            t.muted_foreground,
+            t,
+          ),
         );
       case "invalid":
         return root.child(
-          v_flex()
-            .p(16)
-            .gap(8)
-            .child(`${forge.configPath} is not valid:`)
-            .child(
-              div()
-                .font_family(t.typography.mono)
-                .text_size(12)
-                .text_color(t.destructive)
-                .child(config.message),
-            ),
+          configNote(`${forge.configPath} is not valid:`, config.message, t.destructive, t),
         );
       case "ok":
         return root.child(this.main(config.config, this.handles, cx, t, now));

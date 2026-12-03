@@ -25,12 +25,10 @@ import { all, err, ok } from "../result";
 import type { Result } from "../result";
 import type { Adapter } from "./adapter";
 import { byTime, sorted } from "../sorted";
-import { call, chunked, send } from "./rest";
+import { call, chunked, numbered, pages, send } from "./rest";
 
 /** Items per page: Forgejo's default most. */
 const PAGE = 50;
-/** Pages read at most per list: 200 items. */
-const MAX_PAGES = 4;
 /** PRs whose details are read at once, so a first poll does not flood the forge. */
 const BATCH = 10;
 /**
@@ -168,6 +166,9 @@ const repoOf = (account: Account, fullName: string): RepoRef => ({
   path: fullName.toLowerCase(),
 });
 
+const get = async <T>(http: Http, url: string, schema: z.ZodType<T>) =>
+  call(http, { method: "GET", url, headers: HEADERS }, schema);
+
 /** Every item of a paged list, until a page comes back short. */
 async function everyPage<T>(
   http: Http,
@@ -175,23 +176,13 @@ async function everyPage<T>(
   item: z.ZodType<T>,
 ): Promise<Result<T[], ForgeError>> {
   const schema = z.array(item);
-  const items: T[] = [];
   const paged = `${url}${url.includes("?") ? "&" : "?"}limit=${PAGE}&page=`;
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const answer: Result<T[], ForgeError> = await call(
-      http,
-      { method: "GET", url: `${paged}${page}`, headers: HEADERS },
-      schema,
-    );
-    if (!answer.ok) return answer;
-    items.push(...answer.value);
-    if (answer.value.length < PAGE) break;
-  }
-  return ok(items);
+  return pages<number, T>(async (cursor) => {
+    const page = cursor ?? 1;
+    const answer = await get(http, `${paged}${page}`, schema);
+    return answer.ok ? ok(numbered(page, answer.value, PAGE)) : answer;
+  });
 }
-
-const get = async <T>(http: Http, url: string, schema: z.ZodType<T>) =>
-  call(http, { method: "GET", url, headers: HEADERS }, schema);
 
 /** A 404 as `none`: a repo, branch or PR that does not exist. */
 const missingAs = <T>(answer: Result<T, ForgeError>, none: T): Result<T, ForgeError> =>

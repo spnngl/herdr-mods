@@ -2,7 +2,7 @@ import type { Section } from "./config";
 import type { SpaceRepos } from "./git";
 import { onSpaceBranch, spaceTracks } from "./links";
 import { SECTION_ROLES } from "./listing";
-import { branchKey, numberLabel, sameRepoHead } from "./model";
+import { branchKey, ciState, numberLabel, sameRepoHead } from "./model";
 import type {
   Account,
   AccountId,
@@ -284,7 +284,7 @@ function prRows(section: Section, prs: readonly PullRequest[], cx: Context): PrR
     title: pr.title,
     author: pr.author,
     draft: pr.draft,
-    ci: pr.ci.kind === "known" ? pr.ci.state : null,
+    ci: ciState(pr.ci),
     review: pr.review,
     conflicts: pr.mergeable === "conflicts",
     unread: pr.unread,
@@ -306,7 +306,7 @@ function branchRows(section: Section, branches: readonly BranchCi[], cx: Context
       key: branchKey(ref),
       repo: ref.repo.path,
       branch: ref.branch,
-      ci: ci.kind === "known" ? ci.state : null,
+      ci: ciState(ci),
       url,
       spaces: chipsOf(cx.spaces, (repos) => spaceTracks(repos, ref)),
     }));
@@ -458,7 +458,7 @@ function prDetail(pr: PullRequest, row: PrRow, now: number): DetailView {
       { label: "Branch", value: `${fork}${pr.head.branch} → ${pr.base}` },
       { label: "Review", value: REVIEW_TEXT[pr.review] },
       { label: "Merge", value: MERGEABLE_TEXT[pr.mergeable] },
-      { label: "CI", value: pr.ci.kind === "known" ? pr.ci.state : "none" },
+      { label: "CI", value: ciState(pr.ci) ?? "none" },
       {
         label: "You are",
         value: pr.roles.length === 0 ? "not involved; a space has its branch" : pr.roles.join(", "),
