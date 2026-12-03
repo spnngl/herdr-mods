@@ -38,6 +38,14 @@ export const nextRetry = (failures: number, now: number): number =>
  */
 export const COPY_TIMEOUT = 3000;
 
+/**
+ * A load running longer than this is lost, and starts again. Herdr stops a
+ * script call that overruns its time budget, and the promise it was
+ * awaiting may then never settle (crates/herdr-shell/src/engine/quickjs/sandbox.rs,
+ * deadline). No load is that slow: each fetch gives up after 30 s.
+ */
+export const FLIGHT_TIMEOUT = 120_000;
+
 /** A copy of the mod: any object, compared by identity. */
 export type Copy = object;
 
@@ -87,6 +95,7 @@ export interface Store<V, E> {
 /** A load in flight, owned by the copy that started it. */
 interface Flight {
   readonly copy: Copy;
+  readonly at: number;
 }
 
 function due<V, E>(
@@ -116,8 +125,8 @@ export function createStore<V, E>(now: () => number): Store<V, E> {
   const seen = new WeakMap<Copy, number>();
   let version = 0;
 
-  const alive = (copy: Copy, at: number): boolean =>
-    at - (seen.get(copy) ?? -Infinity) < COPY_TIMEOUT;
+  const flying = (flight: Flight, at: number): boolean =>
+    at - (seen.get(flight.copy) ?? -Infinity) < COPY_TIMEOUT && at - flight.at < FLIGHT_TIMEOUT;
   const state = (key: string): EntryState<V, E> => states.get(key) ?? { status: "loading" };
 
   const start = async (job: Job<V, E>, flight: Flight, force: boolean): Promise<void> => {
@@ -160,12 +169,12 @@ export function createStore<V, E>(now: () => number): Store<V, E> {
       for (const key of flights.keys()) if (!keys.has(key)) flights.delete(key);
       for (const key of crashed.keys()) if (!keys.has(key)) crashed.delete(key);
       for (const job of jobs) {
-        const flying = flights.get(job.key);
-        if (flying !== undefined && alive(flying.copy, options.now)) continue;
-        if (flying === undefined && !due(state(job.key), job, options)) continue;
+        const current = flights.get(job.key);
+        if (current !== undefined && flying(current, options.now)) continue;
+        if (current === undefined && !due(state(job.key), job, options)) continue;
         const retryAt = crashed.get(job.key) ?? -Infinity;
         if (!options.force && options.now < retryAt) continue;
-        const flight: Flight = { copy };
+        const flight: Flight = { copy, at: options.now };
         flights.set(job.key, flight);
         crashed.delete(job.key);
         version += 1;

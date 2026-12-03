@@ -6348,6 +6348,7 @@ var MINUTE = 60000;
 var MAX_DELAY = 15 * MINUTE;
 var nextRetry = (failures, now) => now + Math.min(MINUTE * 2 ** Math.max(failures - 1, 0), MAX_DELAY);
 var COPY_TIMEOUT = 3000;
+var FLIGHT_TIMEOUT = 120000;
 function shownValue(state) {
   if (state.status === "ok")
     return state.value;
@@ -6373,7 +6374,7 @@ function createStore(now) {
   const crashed = new Map;
   const seen = new WeakMap;
   let version = 0;
-  const alive = (copy, at) => at - (seen.get(copy) ?? -Infinity) < COPY_TIMEOUT;
+  const flying = (flight, at) => at - (seen.get(flight.copy) ?? -Infinity) < COPY_TIMEOUT && at - flight.at < FLIGHT_TIMEOUT;
   const state = (key) => states.get(key) ?? { status: "loading" };
   const start = async (job, flight, force) => {
     const result = await job.load();
@@ -6421,15 +6422,15 @@ function createStore(now) {
         if (!keys.has(key))
           crashed.delete(key);
       for (const job of jobs) {
-        const flying = flights.get(job.key);
-        if (flying !== undefined && alive(flying.copy, options.now))
+        const current = flights.get(job.key);
+        if (current !== undefined && flying(current, options.now))
           continue;
-        if (flying === undefined && !due(state(job.key), job, options))
+        if (current === undefined && !due(state(job.key), job, options))
           continue;
         const retryAt = crashed.get(job.key) ?? -Infinity;
         if (!options.force && options.now < retryAt)
           continue;
-        const flight = { copy };
+        const flight = { copy, at: options.now };
         flights.set(job.key, flight);
         crashed.delete(job.key);
         version += 1;

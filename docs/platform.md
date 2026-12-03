@@ -127,10 +127,16 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
   promise shared between copies must not wait for ever on a gone copy: forge's
   store restarts a request whose copy stopped ticking (`COPY_TIMEOUT`). Only
   `watchFolder` can be cancelled.
-- A render that runs too long is interrupted: Herdr keeps the last frame that
-  worked under "This view could not be re-rendered; showing the last version
-  that worked / interrupted". Do heavy work (parsing a 1 MB log) when the
-  data arrives, not in `render`.
+- Herdr stops a script call that overruns its wall-clock budget: 50 ms for
+  render and layout, 500 ms for an event or task step, 5 s for module
+  evaluation (`crates/herdr-shell/src/engine/quickjs/sandbox.rs`, `Budgets`).
+  A stopped render keeps the last frame that worked under "This view could
+  not be re-rendered; showing the last version that worked / interrupted".
+  Do heavy work (parsing a 1 MB log) when the data arrives, not in `render`.
+- Do not trust a promise to settle, even while its copy lives: forge's GitHub
+  listing once stayed busy for hours right after an interrupted render (cause
+  not proven). forge's store restarts any request older than
+  `FLIGHT_TIMEOUT` (2 min).
 - A copy in a window nobody looks at is not rendered: work started from
   `render` waits for the next frame (`herdr-app shot` draws one).
 
