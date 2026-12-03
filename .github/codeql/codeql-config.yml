@@ -1,0 +1,5 @@
+# CodeQL reads the sources, not what bun bundles from them: the bundle
+# holds vendored code (zod builds its validators with `new Function`),
+# whose alerts no change here can fix.
+paths-ignore:
+  - "*/mods/*/main.js"
