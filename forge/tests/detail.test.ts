@@ -325,6 +325,7 @@ describe("passedChecks", () => {
     [[], null],
     [["success", "success"], "All 2 checks passed"],
     [["success", "skipped", "neutral"], "1 check passed, 2 skipped"],
+    [["success", "success", "skipped"], "2 checks passed, 1 skipped"],
     [["success", "failure"], null],
     [["success", "running"], null],
     [["queued"], null],

@@ -247,14 +247,14 @@ describe("createStore", () => {
     const { store, calls, at, job } = harness();
     const copy = {};
     const ahead = (key: string) => ({ ...job(key), background: true });
-    const jobs = [ahead("a"), ahead("b"), ahead("c"), job("now")];
+    const jobs = [job("now"), ahead("a"), ahead("b"), ahead("c")];
     store.poll(copy, jobs, { ...at(0), background: 1 });
-    expect(calls.map((call) => call.key)).toEqual(["a", "now"]);
+    expect(calls.map((call) => call.key)).toEqual(["now", "a"]);
     store.poll(copy, jobs, { ...at(1), background: 1 });
     expect(calls).toHaveLength(2);
-    await calls[0]?.answer(ok("v"));
+    await calls[1]?.answer(ok("v"));
     store.poll(copy, jobs, { ...at(2), background: 1 });
-    expect(calls.map((call) => call.key)).toEqual(["a", "now", "b"]);
+    expect(calls.map((call) => call.key)).toEqual(["now", "a", "b"]);
     store.poll(copy, jobs, { ...at(3), background: 0 });
     expect([store.state("a").status, store.busy("b"), store.state("c").status]).toEqual([
       "ok",
@@ -274,10 +274,12 @@ describe("createStore", () => {
   test("restarts a live copy's flight that never answers", async () => {
     const { store, calls, at, a } = harness();
     const copy = {};
-    store.poll(copy, [a], at(0));
-    store.poll(copy, [a], at(FLIGHT_TIMEOUT - 1));
+    // Late in the clock: a flight's age is a difference.
+    const start = 100 * FLIGHT_TIMEOUT;
+    store.poll(copy, [a], at(start));
+    store.poll(copy, [a], at(start + FLIGHT_TIMEOUT - 1));
     expect(calls).toHaveLength(1);
-    store.poll(copy, [a], at(FLIGHT_TIMEOUT));
+    store.poll(copy, [a], at(start + FLIGHT_TIMEOUT));
     expect(calls).toHaveLength(2);
     await calls[0]?.answer(ok("late"));
     expect(store.busy("a")).toBe(true);

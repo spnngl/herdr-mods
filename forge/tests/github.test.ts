@@ -220,6 +220,7 @@ describe("list", () => {
       ["a1", ["author"]],
       ["b2", ["author", "reviewer", "mentioned"]],
     ]);
+    expect(listing.value.inbox).toEqual([]);
     expect(
       seen.filter((request) => JSON.stringify(request.body).includes("nodes(ids")),
     ).toHaveLength(1);

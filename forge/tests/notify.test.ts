@@ -8,6 +8,7 @@ import { AccountIdSchema } from "../src/core/model";
 import {
   MAX_TOASTS,
   badgeText,
+  minePrs,
   openForge,
   reported,
   seenOf,
@@ -183,6 +184,14 @@ describe("seenOf", () => {
   });
 });
 
+describe("minePrs", () => {
+  test("lists the refs of your PRs seen, none when nothing was seen", () => {
+    const seen = seenOf(listing([pr(1), pr(2, { roles: ["reviewer"] }), pr(3)]));
+    expect(minePrs(seen)).toEqual([prRef(pr(1)), prRef(pr(3))]);
+    expect(minePrs(undefined)).toEqual([]);
+  });
+});
+
 const mention = (subject: InboxItem["subject"]): Event => ({
   kind: "mentioned",
   item: item("3", "mention", subject),
@@ -215,7 +224,7 @@ describe("toasts", () => {
 
   test("a mention outside a PR opens forge on nothing", () => {
     const issue = { kind: "other", url: "https://github.com/org/repo/issues/2" } as const;
-    expect(toasts([mention(issue)])[0]?.action).toEqual(openForge(null));
+    expect(toasts([mention(issue)])[0]?.action).toStrictEqual(openForge(null));
   });
 
   test("a click opens a forge tab on the PR", () => {

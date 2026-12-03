@@ -6854,15 +6854,7 @@ function rawLines(text) {
   }
   return lines;
 }
-function shown(text) {
-  const parts = text.split("\r");
-  for (let i = parts.length - 1;i > 0; i -= 1) {
-    const part = parts[i];
-    if (part !== undefined && part.trim() !== "")
-      return part;
-  }
-  return parts[0] ?? "";
-}
+var shown = (text) => text.split("\r").filter((part) => part.trim() !== "").at(-1) ?? "";
 function toLine(raw) {
   let text = raw.replace(ANSI, "").replace(TIMESTAMP, "");
   const section = SECTION.exec(text);
@@ -8567,9 +8559,9 @@ async function states(account, http, prs) {
     return answers;
   const found = new Map;
   for (const [, answer] of answers.value) {
-    for (const node of answer.nodes) {
-      const key = node === null ? undefined : keys.get(node.id);
-      if (node !== null && key !== undefined)
+    for (const node of answer.nodes.filter((one) => one !== null)) {
+      const key = keys.get(node.id);
+      if (key !== undefined)
         found.set(key, PR_STATE[node.state]);
     }
   }
@@ -9836,9 +9828,9 @@ function prEvents(pr, before) {
   if (pr.roles.includes("reviewer") && before?.reviewer !== true)
     events.push("review_requested");
   if (pr.roles.includes("author") && before !== undefined) {
-    if (ciState(pr.ci) === "failure" && before?.ci !== "failure")
+    if (ciState(pr.ci) === "failure" && before.ci !== "failure")
       events.push("ci_failed");
-    if (pr.review !== before?.review) {
+    if (pr.review !== before.review) {
       if (pr.review === "approved")
         events.push("approved");
       if (pr.review === "changes_requested")
