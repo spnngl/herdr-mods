@@ -249,7 +249,7 @@ function toPullRequest(
     account: account.id,
     id: String(pull.id),
     number: pull.number,
-    numberLabel: `#${pull.number}`,
+    forge: "forgejo",
     title: pull.title,
     url: pull.html_url,
     author: pull.user?.login ?? "ghost",

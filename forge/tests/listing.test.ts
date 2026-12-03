@@ -142,7 +142,7 @@ describe("fetchListing", () => {
       account: gh.id,
       id: `id${number}`,
       number,
-      numberLabel: `#${number}`,
+      forge: "github",
       title: `PR ${number}`,
       url: `https://github.com/org/repo/pull/${number}`,
       author: "me",

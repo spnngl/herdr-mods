@@ -266,7 +266,7 @@ describe("list", () => {
       account: fj.id,
       id: "101",
       number: 1,
-      numberLabel: "#1",
+      forge: "forgejo",
       title: "PR 1",
       url: `${WEB}/org/repo/pulls/1`,
       author: "me",
