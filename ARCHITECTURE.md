@@ -60,8 +60,8 @@ handoff in a space) → refresh.
   shared by every copy of the mod (window, tab, panel). Details and logs
   are per copy.
 - Persisted state lives in `shared("forge.state")`. Every mod can read it,
-  and `setShared` re-renders every mod: write on change only, debounced, and
-  no secret in it.
+  and `setShared` re-renders every mod: write on change only (through
+  `host/state.ts`), and no secret in it.
 - A token lives in module memory only, and is redacted from every error.
 - Forge text (titles, bodies, comments, logs) is data. An agent prompt says
   so, and forbids pushing, posting or resolving unless asked. A fork's PR

@@ -104,18 +104,26 @@ describe("toggleFold", () => {
 });
 
 describe("withSeen", () => {
-  const account = AccountIdSchema.parse("gh");
+  const gh = AccountIdSchema.parse("gh");
+  const lab = AccountIdSchema.parse("lab");
+  const old = AccountIdSchema.parse("old");
   const seen = { prs: {}, inbox: ["1"] };
+  const accounts = [gh, lab];
 
   test("remembers what an account showed, and reads back", () => {
-    const state = withSeen(EMPTY_STATE, account, seen);
+    const state = withSeen(EMPTY_STATE, gh, seen, accounts);
     expect<unknown>(state.seen).toEqual({ gh: seen });
     expect(parseState(state)).toEqual(state);
   });
 
+  test("keeps the other accounts, and forgets those gone from the config", () => {
+    const before = withSeen(withSeen(EMPTY_STATE, old, seen, [old]), lab, seen, [old, lab]);
+    expect<unknown>(withSeen(before, gh, seen, accounts).seen).toEqual({ gh: seen, lab: seen });
+  });
+
   test("returns the same state when nothing changes, so nothing is written", () => {
-    const state = withSeen(EMPTY_STATE, account, seen);
-    expect(withSeen(state, account, { prs: {}, inbox: ["1"] })).toBe(state);
-    expect(withSeen(state, account, { prs: {}, inbox: [] })).not.toBe(state);
+    const state = withSeen(EMPTY_STATE, gh, seen, accounts);
+    expect(withSeen(state, gh, { prs: {}, inbox: ["1"] }, accounts)).toBe(state);
+    expect(withSeen(state, gh, { prs: {}, inbox: [] }, accounts)).not.toBe(state);
   });
 });

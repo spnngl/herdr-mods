@@ -222,6 +222,9 @@ herdr-app's `scripts/sandbox`. `just forge app <args>` sends `herdr-app` command
 - A fresh home opens the first-run welcome over everything. Setting the shared
   key `frame.welcomed` skips it (`src/window.rs:924`).
 - `tab.new` needs a space: run `space.new` first in a fresh home.
+- A dev window fully covered by another (your own Herdr) is not visible:
+  `window()?.visible` is false, so forge polls at `poll_hidden_seconds`.
+  `just forge app do forge.refresh '{}'` polls at once.
 
 ## Verified in the app
 

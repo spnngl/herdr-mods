@@ -59,10 +59,23 @@ export function withMergeMethod(state: State, repo: RepoRef, method: MergeMethod
   return { ...state, mergeMethods: { ...state.mergeMethods, [key]: method } };
 }
 
-/** Remembers what `account` showed. Returns `state` itself when nothing changes. */
-export function withSeen(state: State, account: AccountId, seen: SeenAccount): State {
-  if (JSON.stringify(state.seen[account]) === JSON.stringify(seen)) return state;
-  return { ...state, seen: { ...state.seen, [account]: seen } };
+/**
+ * Remembers what `account` showed, and forgets accounts no longer in
+ * `accounts`. Returns `state` itself when nothing changes.
+ */
+export function withSeen(
+  state: State,
+  account: AccountId,
+  seen: SeenAccount,
+  accounts: readonly AccountId[],
+): State {
+  const next: Partial<Record<AccountId, SeenAccount>> = {};
+  for (const id of accounts) {
+    const kept = id === account ? seen : state.seen[id];
+    if (kept !== undefined) next[id] = kept;
+  }
+  if (JSON.stringify(state.seen) === JSON.stringify(next)) return state;
+  return { ...state, seen: next };
 }
 
 /** Folds kept; the oldest go first, so stacks long merged do not pile up. */
