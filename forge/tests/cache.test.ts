@@ -6,6 +6,7 @@ import {
   cacheKey,
   cacheText,
   parseCache,
+  stored,
   utf8Bytes,
 } from "../src/core/cache";
 import type { AccountCache, Entry } from "../src/core/cache";
@@ -193,11 +194,13 @@ describe("utf8Bytes", () => {
 
 const sized = (bytes: number, when: number): Entry<string> =>
   at(`k${when}`, when, "x".repeat(bytes));
+/** What Herdr counts for a value written as `text`. */
+const storedSize = (text: string | null): number => utf8Bytes(JSON.stringify(text ?? "")) - 2;
 const kept = (cache: AccountCache, max: number): string[] =>
   parseCache(cacheText(cache, max)).logs.map((one) => one.key);
 
 describe("cacheText", () => {
-  const base = utf8Bytes(cacheText({ ...EMPTY_CACHE, listing: CACHE.listing }) ?? "");
+  const base = storedSize(cacheText({ ...EMPTY_CACHE, listing: CACHE.listing }));
 
   test("stays under Herdr's 1 MiB", () => {
     expect(CACHE_MAX_BYTES).toBeLessThan(1024 * 1024);
@@ -209,7 +212,7 @@ describe("cacheText", () => {
       listing: CACHE.listing,
       logs: [sized(100, 1), sized(100, 3), sized(100, 2)],
     };
-    const entry = utf8Bytes(JSON.stringify(sized(100, 1))) + 1;
+    const entry = stored(sized(100, 1)) + 1;
     expect(kept(cache, base + 3 * entry)).toEqual(["k3", "k2", "k1"]);
     expect(kept(cache, base + 2 * entry)).toEqual(["k3", "k2"]);
     expect(kept(cache, base + 2 * entry - 1)).toEqual(["k3"]);
@@ -217,8 +220,16 @@ describe("cacheText", () => {
   });
 
   test("keeps details before logs", () => {
-    const text = cacheText(CACHE, utf8Bytes(cacheText(CACHE) ?? "") - 1);
+    const text = cacheText(CACHE, storedSize(cacheText(CACHE)) - 1);
     expect(parseCache(text)).toEqual({ ...CACHE, logs: [] });
+  });
+
+  test("counts what Herdr counts: escapes cost twice", () => {
+    // JSON writes 6 characters; the store escapes its 2 quotes and backslash again.
+    expect(stored("a\nb")).toBe(9);
+    const lines = at("k1", 1, 'a\nb"c');
+    const text = cacheText({ ...EMPTY_CACHE, listing: CACHE.listing, logs: [lines] }) ?? "";
+    expect(stored(JSON.parse(text))).toBe(storedSize(text));
   });
 
   test("a smaller older entry still fits after a big one does not", () => {
@@ -231,7 +242,7 @@ describe("cacheText", () => {
       fc.property(fc.array(fc.nat(500)), fc.nat(5000), (sizes, max) => {
         const cache = { ...EMPTY_CACHE, logs: sizes.map((size, index) => sized(size, index)) };
         const text = cacheText(cache, max);
-        return text === null || utf8Bytes(text) <= max;
+        return text === null || storedSize(text) <= max;
       }),
     );
   });

@@ -127,6 +127,12 @@ const job = (id: string, group: string | null, state: CiState, external = false)
 });
 
 describe("jobGroups", () => {
+  test("groups the same jobs once", () => {
+    const jobs = [job("lint", "CI", "success")];
+    expect(jobGroups(jobs)).toBe(jobGroups(jobs));
+    expect(jobGroups([...jobs])).not.toBe(jobGroups(jobs));
+  });
+
   test("groups by workflow, worst group and job first, commit statuses last as Other", () => {
     const groups = jobGroups([
       job("status", null, "failure", true),

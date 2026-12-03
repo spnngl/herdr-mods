@@ -136,6 +136,11 @@ allowed and a missing `draft` or `dismissed` as false, for older servers.
   `sha: ""` and `statuses: null`; a missing repo answers `404`.
 - A status says `status`, not `state`. Forgejo Actions reports `pending`
   while queued and running alike, and names contexts `workflow / job`.
+- The combined status is paged (`limit`), and its `state` sums only the
+  page: forge asks for 50 contexts.
+- `mergeable` is `false` for every draft, and for a moment after a push
+  while Forgejo checks the new head: forge shows a draft as blocked, and
+  reads a young unmergeable PR again instead of keeping it.
 - Notifications have no reason; forge shows the subject type (`pull`,
   `issue`).
 - Reviews: `REQUEST_REVIEW` entries stand for asked reviewers; `COMMENT`
@@ -143,7 +148,8 @@ allowed and a missing `draft` or `dismissed` as false, for older servers.
   `/reviews/{id}/comments` (`path`, `position`, `original_position`,
   `resolver`).
 - A refusal answers `{message, url}`: `409 head out of date` when the head
-  moved, `422 approve your own pull is not allowed`.
+  moved, `422 approve your own pull is not allowed`. Other refusals, such as
+  a merge conflict, may also answer `409`.
 - `Authorization: Bearer` works as well as `token`.
 - Codeberg (`17.0.0+gitea-1.22.0`, 2026-12-03) answers each issue search in
   7 to 12 s, under Herdr's 30 s fetch limit; the four run at once, so a

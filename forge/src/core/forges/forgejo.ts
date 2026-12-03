@@ -25,14 +25,12 @@ import { all, err, ok } from "../result";
 import type { Result } from "../result";
 import type { Adapter } from "./adapter";
 import { byTime, sorted } from "../sorted";
-import { call, chunked, forgetOld, numbered, pages, send } from "./rest";
+import { KEPT_MS, call, chunked, forgetOld, numbered, pages, send, sendEach } from "./rest";
 
 /** Items per page: Forgejo's default most. */
 const PAGE = 50;
 /** PRs whose details are read at once, so a first poll does not flood the forge. */
 const BATCH = 10;
-/** A commit with no status yet is asked again this long: CI posts a moment after the push. */
-const STATUS_GRACE = 600_000;
 /** Open PRs of a repo looked through for a branch's PR. */
 const BRANCH_PULLS = 50;
 
@@ -250,7 +248,8 @@ function toPullRequest(
     base: pull.base.ref,
     review: toReview(pull, extra.reviews),
     // Forgejo says only whether it would merge now: conflicts, mostly.
-    mergeable: pull.mergeable ? "clean" : "conflicts",
+    // Forgejo says unmergeable for every draft, and while it checks a new head.
+    mergeable: pull.mergeable ? "clean" : pull.draft ? "blocked" : "conflicts",
     ci: extra.ci,
     roles: ROLES.filter((role) => extra.roles.has(role)),
     mergeMethods: mergeMethods(pull),
@@ -327,6 +326,13 @@ type Found =
  * no status yet while its PR is young (CI posts a moment after the push),
  * and anything older than `KEPT_MS`.
  */
+/**
+ * A commit's combined status. Forgejo pages its contexts and sums the state
+ * of the page only: ask for its largest.
+ */
+const statusApi = (account: Account, repo: string, ref: string): string =>
+  `${repoApi(account, repo)}/commits/${encodeURIComponent(ref)}/status?limit=${PAGE}`;
+
 export function createForgejo(now: () => number): Adapter {
   const pulls = new Map<string, PullEntry>();
   const statuses = new Map<string, StatusEntry>();
@@ -348,8 +354,12 @@ export function createForgejo(now: () => number): Adapter {
   ): Promise<Result<PullEntry, ForgeError>> {
     const updatedAt = found.kind === "issue" ? found.updatedAt : found.pull.updated_at;
     const cached = pulls.get(key);
-    if (cached !== undefined && cached.updatedAt === updatedAt)
-      return ok(found.kind === "pull" ? { ...cached, pull: found.pull } : cached);
+    // An unmergeable answer just after a push may only mean Forgejo was still checking.
+    const trusted =
+      cached !== undefined &&
+      cached.updatedAt === updatedAt &&
+      (cached.pull.mergeable || cached.pull.draft || at - Date.parse(updatedAt) >= KEPT_MS);
+    if (trusted) return ok(found.kind === "pull" ? { ...cached, pull: found.pull } : cached);
     const api =
       found.kind === "issue"
         ? `${repoApi(account, found.repo)}/pulls/${found.number}`
@@ -378,15 +388,11 @@ export function createForgejo(now: () => number): Adapter {
       const { combined } = cached;
       const settled =
         (combined.statuses ?? []).length === 0
-          ? at - Date.parse(pull.updated_at) >= STATUS_GRACE
+          ? at - Date.parse(pull.updated_at) >= KEPT_MS
           : combined.state !== "pending";
       if (settled) return ok(combined);
     }
-    const combined = await get(
-      http,
-      `${repoApi(account, repo)}/commits/${pull.head.sha}/status`,
-      CombinedSchema,
-    );
+    const combined = await get(http, statusApi(account, repo, pull.head.sha), CombinedSchema);
     if (combined.ok) statuses.set(key, { at, combined: combined.value });
     return combined;
   }
@@ -410,16 +416,7 @@ export function createForgejo(now: () => number): Adapter {
     );
   }
 
-  async function list(
-    account: Account,
-    http: Http,
-    query: { readonly roles: readonly Role[]; readonly inbox: boolean },
-  ): Promise<
-    Result<
-      { readonly prs: readonly PullRequest[]; readonly inbox: readonly InboxItem[] },
-      ForgeError
-    >
-  > {
+  const list: Adapter["list"] = async (account, http, query) => {
     const search = `${account.api}/repos/issues/search?type=pulls&state=open`;
     const [found, notifications] = await Promise.all([
       Promise.all(
@@ -461,7 +458,7 @@ export function createForgejo(now: () => number): Adapter {
     );
     if (!prs.ok) return prs;
     return ok({ prs: prs.value, inbox: notifications.value.map((item) => toItem(account, item)) });
-  }
+  };
 
   return {
     list,
@@ -520,7 +517,7 @@ export function createForgejo(now: () => number): Adapter {
           const answer = missingAs(
             await get(
               http,
-              `${repoApi(account, ref.repo.path)}/commits/${encodeURIComponent(ref.branch)}/status`,
+              statusApi(account, ref.repo.path, ref.branch),
               CombinedSchema.nullable(),
             ),
             null,
@@ -544,11 +541,7 @@ export function createForgejo(now: () => number): Adapter {
           z.array(CommentSchema),
         ),
         everyPage(http, `${api}/reviews`, ReviewSchema),
-        get(
-          http,
-          `${repoApi(account, pr.repo.path)}/commits/${pr.head.sha}/status`,
-          CombinedSchema,
-        ),
+        get(http, statusApi(account, pr.repo.path, pr.head.sha), CombinedSchema),
       ]);
       if (!pull.ok) return pull;
       if (!comments.ok) return comments;
@@ -595,7 +588,7 @@ export function createForgejo(now: () => number): Adapter {
     async branchDetail(account, http, ref) {
       const combined = await get(
         http,
-        `${repoApi(account, ref.repo.path)}/commits/${encodeURIComponent(ref.branch)}/status`,
+        statusApi(account, ref.repo.path, ref.branch),
         CombinedSchema,
       );
       if (!combined.ok) return combined;
@@ -618,8 +611,14 @@ export function createForgejo(now: () => number): Adapter {
           delete_branch_after_merge: deleteBranch,
         },
       );
-      // Forgejo refuses a merge whose head moved with 409 "head out of date".
-      if (!merged.ok && merged.error.kind === "http" && merged.error.status === 409)
+      // Forgejo refuses a merge whose head moved with 409 "head out of date"; other
+      // 409s (a conflict, a hook) are refusals to show.
+      if (
+        !merged.ok &&
+        merged.error.kind === "http" &&
+        merged.error.status === 409 &&
+        merged.error.message.includes("head out of date")
+      )
         return err({ kind: "changed" });
       return merged;
     },
@@ -645,14 +644,13 @@ export function createForgejo(now: () => number): Adapter {
         { body },
       );
     },
-    async markRead(account, http, threads) {
-      const answers = await Promise.all(
-        threads.map(async (id) =>
-          send(http, HEADERS, "PATCH", `${account.api}/notifications/threads/${id}?to-status=read`),
-        ),
-      );
-      return answers.find((answer) => !answer.ok) ?? ok(undefined);
-    },
+    markRead: async (account, http, threads) =>
+      sendEach(
+        http,
+        HEADERS,
+        "PATCH",
+        threads.map((id) => `${account.api}/notifications/threads/${id}?to-status=read`),
+      ),
     // Every job is external: the UI never offers these.
     retry: async () => err(UNCONTROLLED),
     cancel: async () => err(UNCONTROLLED),

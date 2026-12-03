@@ -134,8 +134,23 @@ describe("orphans", () => {
     const before = [stackPr(1), stackPr(2, "b1"), stackPr(3, "b2")];
     const moved = stackPr(2, "main", { head: { repo: REPO, branch: "b2", sha: "new" } });
     expect(orphans(before, [moved, stackPr(3, "b2")])).toEqual([
-      { child: moved, parent: stackPr(1) },
+      { child: moved, parent: stackPr(1), base: "main" },
     ]);
+  });
+
+  test("a child whose parent and grandparent left goes to the grandparent's base", () => {
+    const before = [stackPr(1, "dev"), stackPr(2, "b1"), stackPr(3, "b2"), stackPr(4, "b3")];
+    expect(orphans(before, [stackPr(3, "b2"), stackPr(4, "b3")])).toEqual([
+      { child: stackPr(3, "b2"), parent: stackPr(2, "b1"), base: "dev" },
+    ]);
+    expect(orphans(before, [stackPr(1, "dev"), stackPr(3, "b2")])).toEqual([
+      { child: stackPr(3, "b2"), parent: stackPr(2, "b1"), base: "b1" },
+    ]);
+  });
+
+  test("places a listing once", () => {
+    const prs = [stackPr(1), stackPr(2, "b1")];
+    expect(stackPlaces(prs)).toBe(stackPlaces(prs));
   });
 
   test("nothing when the parent is still listed, or the child left too", () => {
@@ -161,7 +176,7 @@ const RESTACK: Restack = {
 };
 
 describe("restackOf", () => {
-  const orphan = { child: stackPr(2, "b1"), parent: stackPr(1) };
+  const orphan = { child: stackPr(2, "b1"), parent: stackPr(1), base: "main" };
 
   test.each(["merged", "closed"] as const)("a %s parent needs a restack", (state) => {
     expect(restackOf(orphan, state)).toEqual({

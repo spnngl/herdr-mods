@@ -69,6 +69,9 @@ export function defaultApi(forge: ForgeKind, host: string): string {
   }
 }
 
+/** A forge on this machine, the only one plain http may reach. */
+const LOOPBACK = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i;
+
 const AccountSchema = z
   .strictObject({
     id: AccountIdSchema,
@@ -76,6 +79,11 @@ const AccountSchema = z
     host: HostSchema,
     api: z
       .url({ protocol: /^https?$/ })
+      .refine((api) => !/[?#@]/.test(api), "an API URL has no user, query or fragment")
+      .refine(
+        (api) => !api.startsWith("http:") || LOOPBACK.test(api),
+        "plain http sends the token in clear: use https, or a forge on this machine",
+      )
       .transform((api) => api.replace(/\/+$/, ""))
       .optional(),
     token_command: ArgvSchema,

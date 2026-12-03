@@ -237,3 +237,14 @@ export const byAlias = <T, A>(
   asked.flatMap(([chunk, answer]) =>
     chunk.map((item, i): [T, A | undefined] => [item, answer[`r${i}`]]),
   );
+
+/** One request per URL, at once; the first refusal, if any. */
+export async function sendEach(
+  http: Http,
+  headers: Readonly<Record<string, string>>,
+  method: HttpRequest["method"],
+  urls: readonly string[],
+): Promise<Result<void, ForgeError>> {
+  const answers = await Promise.all(urls.map(async (url) => send(http, headers, method, url)));
+  return answers.find((answer) => !answer.ok) ?? ok(undefined);
+}

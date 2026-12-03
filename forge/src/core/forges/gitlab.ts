@@ -28,7 +28,16 @@ import type { Http, LogPorts } from "../ports";
 import { err, ok } from "../result";
 import type { Result } from "../result";
 import type { Adapter } from "./adapter";
-import { PageInfoSchema, bodyOf, byAlias, graphqlCall, inChunks, pages, send } from "./rest";
+import {
+  PageInfoSchema,
+  bodyOf,
+  byAlias,
+  graphqlCall,
+  inChunks,
+  pages,
+  send,
+  sendEach,
+} from "./rest";
 
 /** Items per page of a list. */
 const PAGE = 50;
@@ -504,13 +513,7 @@ async function states(
   return ok(found);
 }
 
-async function list(
-  account: Account,
-  http: Http,
-  query: { readonly roles: readonly Role[]; readonly inbox: boolean },
-): Promise<
-  Result<{ readonly prs: readonly PullRequest[]; readonly inbox: readonly InboxItem[] }, ForgeError>
-> {
+const list: Adapter["list"] = async (account, http, query) => {
   const searched = query.roles.flatMap((role) => {
     const listName = ROLE_LISTS[role];
     return listName === null ? [] : [{ role, listName }];
@@ -549,7 +552,7 @@ async function list(
     prs: [...byId.values()].map(({ mr, roles }) => toPullRequest(account, mr, roles)),
     inbox: query.inbox ? items : [],
   });
-}
+};
 
 const perBranchVariables = (refs: readonly BranchRef[]): Record<string, string> =>
   perProjectVariables(
@@ -752,6 +755,16 @@ const NO_HEAD: Result<never, ForgeError> = err({
   message: "GitLab has not read this MR's head commit yet: refresh in a moment",
 });
 
+/**
+ * GitLab answers 401 to a merge or approval you may not do, as to a bad
+ * token; the reads before it proved the token, so it is a refusal.
+ */
+function refused(answer: Result<void, ForgeError>, what: string): Result<void, ForgeError> {
+  if (answer.ok || answer.error.kind !== "auth") return answer;
+  const message = `GitLab will not let you ${what} this MR, or it is done already`;
+  return err({ kind: "http", status: 401, message });
+}
+
 export const gitlab: Adapter = {
   list,
   branchPrs,
@@ -770,23 +783,23 @@ export const gitlab: Adapter = {
     });
     if (!merged.ok && merged.error.kind === "http" && merged.error.status === HEAD_MOVED)
       return err({ kind: "changed" });
-    return merged;
+    return refused(merged, "merge");
   },
   async approve(account, http, pr) {
     if (pr.head.sha === "") return NO_HEAD;
-    return send(http, HEADERS, "POST", `${mrApi(account, pr)}/approve`, { sha: pr.head.sha });
+    const url = `${mrApi(account, pr)}/approve`;
+    return refused(await send(http, HEADERS, "POST", url, { sha: pr.head.sha }), "approve");
   },
   async comment(account, http, pr, body) {
     return send(http, HEADERS, "POST", `${mrApi(account, pr)}/notes`, { body });
   },
-  async markRead(account, http, threads) {
-    const answers = await Promise.all(
-      threads.map(async (id) =>
-        send(http, HEADERS, "POST", `${account.api}/todos/${id}/mark_as_done`),
-      ),
-    );
-    return answers.find((answer) => !answer.ok) ?? ok(undefined);
-  },
+  markRead: async (account, http, threads) =>
+    sendEach(
+      http,
+      HEADERS,
+      "POST",
+      threads.map((id) => `${account.api}/todos/${id}/mark_as_done`),
+    ),
   async retry(account, http, job, scope) {
     const { repo, runId, jobId } = job.control;
     const path = scope === "failed" ? `pipelines/${runId}/retry` : `jobs/${jobId}/retry`;

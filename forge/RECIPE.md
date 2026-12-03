@@ -106,7 +106,7 @@ secondary text 11–12 px in the muted foreground.
 ## Watch out
 
 - One store per module, shared by every copy: a copy that closes leaves its
-  fetches pending for ever, so a poll whose copy stops drawing for 3 s is
+  fetches pending for ever, so a poll whose copy stops drawing for 10 s is
   started again by a live one.
 - GitHub cuts a GraphQL query at 10 s with an HTML 502: list ids per role
   search, then read PRs 10 at a time with `nodes(ids:)`.

@@ -15,6 +15,7 @@ import {
   mergeAction,
   offers,
   press,
+  runsFor,
   settle,
 } from "../src/core/actions";
 import type { Action, ActionState, OfferInput } from "../src/core/actions";
@@ -113,22 +114,27 @@ const stackIn = (found: Target | null) =>
 
 const jobIn = (state: CiState): ControlledJob => ({ ...JOB, state });
 
+const running = (action: Action, at = NOW): ActionState => ({
+  kind: "running",
+  target: KEY,
+  action,
+  until: at + runsFor(action),
+});
+
 describe("press", () => {
   test.each([MERGE, APPROVE, RETRY, CANCEL])(
     "arms $kind first, runs it on the second press",
     (action) => {
       const first = press(IDLE, KEY, action, NOW);
       expect(first).toEqual(armed(action));
-      expect(press(first, KEY, action, NOW + CONFIRM_MS - 1)).toEqual({
-        kind: "running",
-        target: KEY,
-        action,
-      });
+      expect(press(first, KEY, action, NOW + CONFIRM_MS - 1)).toEqual(
+        running(action, NOW + CONFIRM_MS - 1),
+      );
     },
   );
 
   test.each([COMMENT, READ])("runs $kind at once", (action) => {
-    expect(press(IDLE, KEY, action, NOW)).toEqual({ kind: "running", target: KEY, action });
+    expect(press(IDLE, KEY, action, NOW)).toEqual(running(action));
   });
 
   test("arms again once the first press ran out", () => {
@@ -147,8 +153,16 @@ describe("press", () => {
   });
 
   test("a running write takes no press", () => {
-    const running: ActionState = { kind: "running", target: KEY, action: MERGE };
-    expect(press(running, KEY, COMMENT, NOW)).toBe(running);
+    const busy = running(MERGE);
+    expect(press(busy, KEY, COMMENT, NOW)).toBe(busy);
+  });
+
+  test("a write that never answered takes presses again", () => {
+    const lost = running(MERGE);
+    expect(press(lost, KEY, COMMENT, NOW + runsFor(MERGE))).toEqual(
+      running(COMMENT, NOW + runsFor(MERGE)),
+    );
+    expect(runsFor(CHECKOUT)).toBeGreaterThan(10 * 60_000);
   });
 
   test("never runs a confirmed action on its first press", () => {
@@ -168,25 +182,25 @@ describe("press", () => {
 describe("disarm and settle", () => {
   test("Esc forgets only an armed action", () => {
     expect(disarm(armed(MERGE))).toEqual(IDLE);
-    const running: ActionState = { kind: "running", target: KEY, action: MERGE };
-    expect(disarm(running)).toBe(running);
+    const busy = running(MERGE);
+    expect(disarm(busy)).toBe(busy);
   });
 
   test("an arming that ran out is gone; one still asking stays", () => {
     expect(unexpired(armed(MERGE), NOW + CONFIRM_MS)).toEqual(IDLE);
     expect(unexpired(armed(MERGE), NOW + CONFIRM_MS - 1)).toEqual(armed(MERGE));
-    const running: ActionState = { kind: "running", target: KEY, action: MERGE };
-    expect(unexpired(running, Infinity)).toBe(running);
+    const busy = running(MERGE);
+    expect(unexpired(busy, Infinity)).toBe(busy);
   });
 
   test("settles the running write", () => {
-    const running: ActionState = { kind: "running", target: KEY, action: MERGE };
-    expect(settle(running, ok(undefined), NOW)).toEqual({
+    const busy = running(MERGE);
+    expect(settle(busy, MERGE, ok(undefined), NOW)).toEqual({
       kind: "done",
       target: KEY,
       action: MERGE,
     });
-    expect(settle(running, err({ kind: "changed" }), NOW)).toEqual({
+    expect(settle(busy, MERGE, err({ kind: "changed" }), NOW)).toEqual({
       kind: "failed",
       target: KEY,
       action: MERGE,
@@ -195,29 +209,29 @@ describe("disarm and settle", () => {
   });
 
   test("ignores an answer when nothing runs", () => {
-    expect(settle(IDLE, ok(undefined), NOW)).toBe(IDLE);
+    expect(settle(IDLE, MERGE, ok(undefined), NOW)).toBe(IDLE);
+  });
+
+  test("ignores the late answer of a write no longer running", () => {
+    const now = running(COMMENT);
+    expect(settle(now, MERGE, ok(undefined), NOW)).toBe(now);
   });
 
   test("a handoff without clone arms itself again to make one", () => {
-    const running: ActionState = { kind: "running", target: KEY, action: CHECKOUT };
+    const checking = running(CHECKOUT);
     const noClone = err({ kind: "no_clone", ...CLONE } as const);
-    const asking = settle(running, noClone, NOW);
+    const asking = settle(checking, CHECKOUT, noClone, NOW);
     expect(asking).toEqual(armed(CLONING));
     // The second press runs the armed action, clone included.
-    expect(press(asking, KEY, CHECKOUT, NOW + 1)).toEqual({
-      kind: "running",
-      target: KEY,
-      action: CLONING,
-    });
+    expect(press(asking, KEY, CHECKOUT, NOW + 1)).toEqual(running(CLONING, NOW + 1));
     // A clone that fails anyway is a failure, not a new question.
-    const cloning: ActionState = { kind: "running", target: KEY, action: CLONING };
-    expect(settle(cloning, noClone, NOW)).toMatchObject({ kind: "failed" });
-    const merging: ActionState = { kind: "running", target: KEY, action: MERGE };
-    expect(settle(merging, noClone, NOW)).toMatchObject({ kind: "failed" });
-    const checking: ActionState = { kind: "running", target: KEY, action: CHECKOUT };
+    const cloning = running(CLONING);
+    expect(settle(cloning, CLONING, noClone, NOW)).toMatchObject({ kind: "failed" });
+    const merging = running(MERGE);
+    expect(settle(merging, MERGE, noClone, NOW)).toMatchObject({ kind: "failed" });
     const local = err({ kind: "local", message: "no" } as const);
-    expect(settle(checking, local, NOW)).toMatchObject({ kind: "failed", message: "no" });
-    expect(settle(cloning, local, NOW)).toMatchObject({ kind: "failed", message: "no" });
+    expect(settle(checking, CHECKOUT, local, NOW)).toMatchObject({ kind: "failed", message: "no" });
+    expect(settle(cloning, CLONING, local, NOW)).toMatchObject({ kind: "failed", message: "no" });
   });
 
   test("a press that clones asks first", () => {
@@ -235,16 +249,8 @@ describe("disarm and settle", () => {
   });
 
   test("a checkout runs at once; another prompt is another press", () => {
-    expect(press(IDLE, KEY, CHECKOUT, NOW)).toEqual({
-      kind: "running",
-      target: KEY,
-      action: CHECKOUT,
-    });
-    expect(press(armed(CLONING), KEY, REVIEW, NOW)).toEqual({
-      kind: "running",
-      target: KEY,
-      action: REVIEW,
-    });
+    expect(press(IDLE, KEY, CHECKOUT, NOW)).toEqual(running(CHECKOUT));
+    expect(press(armed(CLONING), KEY, REVIEW, NOW)).toEqual(running(REVIEW));
   });
 
   test.each([
@@ -305,8 +311,10 @@ describe("labels and status", () => {
     [PLAY, "Starting…", "Started ✓"],
     [CHECKOUT, "Preparing…", "Checked out ✓"],
     [REVIEW, "Preparing…", "Agent started ✓"],
-  ] as const)("tells how write %# goes", (action, running, done) => {
-    expect(actionStatus({ kind: "running", target: KEY, action }, KEY, NOW)?.text).toBe(running);
+  ] as const)("tells how write %# goes", (action, busy, done) => {
+    expect(actionStatus(running(action), KEY, NOW)?.text).toBe(busy);
+    expect(actionStatus(running(action), OTHER, NOW)?.text).toBe("Another write is running…");
+    expect(actionStatus(running(action), OTHER, NOW + runsFor(action))).toBeNull();
     expect(actionStatus({ kind: "done", target: KEY, action }, KEY, NOW)?.text).toBe(done);
   });
 
@@ -351,10 +359,6 @@ describe("labels and status", () => {
   });
 
   test.each([
-    [
-      { kind: "running", target: KEY, action: MERGE },
-      { tone: "busy", text: "Merging…" },
-    ],
     [
       { kind: "done", target: KEY, action: MERGE },
       { tone: "done", text: "Merged ✓" },
@@ -539,8 +543,10 @@ describe("offers", () => {
     expect(offers(target({ mergeMethods: ["merge"] }), input).merge?.method).toBe("merge");
   });
 
-  test("no merge on a draft or a repo that allows none; no delete on a fork", () => {
+  test("no merge on a draft, a conflict or a repo that allows none; no delete on a fork", () => {
     expect(offers(target({ draft: true }), INPUT).merge).toBeNull();
+    expect(offers(target({ mergeable: "conflicts" }), INPUT).merge).toBeNull();
+    expect(offers(target({ mergeable: "behind" }), INPUT).merge).not.toBeNull();
     expect(offers(target({ mergeMethods: [] }), INPUT).merge).toBeNull();
     const fork = { host: "github.com", path: "me/repo" };
     const head = { repo: fork, branch: "feature", sha: "abc" };

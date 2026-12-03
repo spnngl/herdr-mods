@@ -19,9 +19,10 @@ export interface LogLine {
   readonly tone: LogTone;
 }
 
-// ESC [ parameters, intermediates, final byte: colors, cursor moves, erases.
+// ESC [ parameters, intermediates, final byte: colors, cursor moves, erases;
+// and ESC ] ... BEL or ESC \: links and window titles.
 // oxlint-disable-next-line no-control-regex -- matching ESC is the point.
-const ANSI = /\u001B\[[0-?]*[ -/]*[@-~]/g;
+const ANSI = /\u001B(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001B]*(?:\u0007|\u001B\\))/g;
 /** GitHub Actions stamps each line: `2026-11-20T06:38:42.4300812Z `. */
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?/;
 /**
@@ -30,8 +31,12 @@ const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?/;
  * line goes on from the one before.
  */
 const RUNNER_STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z [0-9a-f]{2}[EO]([ +])/;
-/** GitLab folds a log in sections: `section_start:<time>:<name>[options]\r`, then its header. */
-const SECTION = /^section_(start|end):\d+:[^\r]*\r/;
+/**
+ * GitLab folds a log in sections: `section_start:<time>:<name>[options]\r`,
+ * then its header. One section may end where the next starts: the last
+ * marker counts.
+ */
+const SECTION = /^(?:section_(?:start|end):\d+:[^\r]*\r)*section_(start|end):\d+:[^\r]*\r/;
 /** GitHub Actions workflow commands that mark a line, and the tone each gives it. */
 const MARKS: readonly (readonly [string, LogTone])[] = [
   ["##[error]", "error"],
@@ -74,6 +79,9 @@ function toLine(raw: string): LogLine | null {
   return { text, tone: "plain" };
 }
 
+/** The most of a log kept, in characters: progress bars write megabytes on one line. */
+export const LOG_CHARS = 256 * 1024;
+
 /**
  * Cuts a log read to the raw lines `logLines` can need, once, when it
  * arrives: a log runs to megabytes, and a render that works through it is
@@ -81,18 +89,26 @@ function toLine(raw: string): LogLine | null {
  */
 export function keepTail(result: LogResult, max: number = LOG_LINES): LogResult {
   if (result.kind !== "text") return result;
+  const { text } = result;
   // Twice the lines shown: group ends and trailing blank lines are dropped.
-  const lines = result.text.split("\n");
-  return lines.length <= 2 * max
-    ? result
-    : { kind: "text", text: lines.slice(-2 * max).join("\n") };
+  // The line break before the kept lines, found from the end without splitting megabytes.
+  let at = text.length;
+  for (let n = 0; n < 2 * max && at >= 0; n++) at = at === 0 ? -1 : text.lastIndexOf("\n", at - 1);
+  const start = Math.max(at + 1, text.length - LOG_CHARS);
+  return start === 0 ? result : { kind: "text", text: text.slice(start) };
 }
 
 /** The last `max` lines of a log, without colors, timestamps or group ends. */
+/** A shown line is cut here: a minified bundle on one line would be laid out every frame. */
+export const LINE_CHARS = 2000;
+
 export function logLines(text: string, max: number = LOG_LINES): LogLine[] {
   const lines = rawLines(text).flatMap((raw) => {
     const line = toLine(raw);
-    return line === null ? [] : [line];
+    if (line === null) return [];
+    return line.text.length > LINE_CHARS
+      ? [{ ...line, text: `${line.text.slice(0, LINE_CHARS)}…` }]
+      : [line];
   });
   while (lines.at(-1)?.text === "") lines.pop();
   return lines.slice(-max);
@@ -104,9 +120,20 @@ export type LogView =
   | { readonly kind: "text"; readonly lines: readonly LogLine[]; readonly copy: string }
   | { readonly kind: "browser"; readonly url: string; readonly message: string | null };
 
+/** Views already made, by the result they show: a render must not parse a log again. */
+const views = new WeakMap<LogResult, LogView>();
+
 export function logView(state: EntryState<LogResult, never>): LogView {
   if (state.status !== "ok") return { kind: "loading" };
   const result = state.value;
+  const known = views.get(result);
+  if (known !== undefined) return known;
+  const view = makeView(result);
+  views.set(result, view);
+  return view;
+}
+
+function makeView(result: LogResult): LogView {
   if (result.kind === "browser")
     return {
       kind: "browser",

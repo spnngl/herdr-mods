@@ -61,6 +61,7 @@ describe("parseKey", () => {
     ["shift-tab", "shift-tab"],
     ["alt-cmd-ctrl-shift-up", "ctrl-alt-shift-cmd-up"],
     ["ctrl-1", "ctrl-1"],
+    [" ", "space"],
   ])("%s reads %s", (text, name) => {
     expect(parseKey(text)).toEqual({ ok: true, value: name });
   });
@@ -137,6 +138,7 @@ describe("resolveKeys", () => {
     [{ copy: ["r"] }, '"r" is both refresh and copy'],
     [{ left: ["c"] }, '"c" is both left and copy,"c" is both left and comment'],
     [{ down: ["bad", "k"] }, '"bad" is not a key'],
+    [{ back: [] }, "back needs a key"],
   ])("refuses %p", (overrides, message) => {
     const resolved = resolveKeys(overrides);
     expect(resolved.ok ? "" : resolved.error.join()).toContain(message);

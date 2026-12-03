@@ -45,10 +45,14 @@ const account: Account = {
   repos: [],
 };
 
-const listing = await github.list(account, authedHttp(fetch, createTokens(exec), account), {
-  roles: ROLES,
-  inbox: true,
-});
+const listing = await github.list(
+  account,
+  authedHttp(fetch, createTokens(exec, Date.now), account),
+  {
+    roles: ROLES,
+    inbox: true,
+  },
+);
 if (!listing.ok) throw new Error(`listing failed: ${JSON.stringify(listing.error)}`);
 
 // Pass 1: every owner and repo, so URLs can be rewritten consistently.

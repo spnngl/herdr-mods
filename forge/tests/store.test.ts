@@ -328,6 +328,21 @@ describe("createStore", () => {
     expect(kept).toEqual(["v"]);
   });
 
+  test("a commit that throws still leaves the value in, and the version moved", async () => {
+    const { store, calls, at, job } = harness();
+    const a = {
+      ...job("a"),
+      commit: () => {
+        throw new Error("bug");
+      },
+    };
+    store.poll({}, [a], at(0));
+    const version = store.version;
+    await calls[0]?.answer(ok("v"));
+    expect(store.state("a")).toMatchObject({ status: "ok", value: "v" });
+    expect(store.version).toBe(version + 1);
+  });
+
   test("a load that throws frees its key, and waits a minute before it runs again", async () => {
     const { store, at } = harness();
     let runs = 0;

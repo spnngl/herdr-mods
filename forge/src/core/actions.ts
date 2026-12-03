@@ -56,6 +56,14 @@ export type ActionError = WriteError | CheckoutError;
 export const CONFIRM_MS = 4000;
 
 /**
+ * How long a write may run before another press may start: past it, its
+ * answer is taken as lost (a host call that never settles, or a step Herdr
+ * stopped). A handoff may clone, for up to ten minutes.
+ */
+export const runsFor = (action: Action): number =>
+  action.kind === "handoff" ? 11 * 60_000 : 2 * 60_000;
+
+/**
  * One copy's write. Only one runs at a time; `target` is the key of the row
  * it is for, so it shows only while that row is selected.
  */
@@ -67,7 +75,12 @@ export type ActionState =
       readonly action: Action;
       readonly until: number;
     }
-  | { readonly kind: "running"; readonly target: string; readonly action: Action }
+  | {
+      readonly kind: "running";
+      readonly target: string;
+      readonly action: Action;
+      readonly until: number;
+    }
   | { readonly kind: "done"; readonly target: string; readonly action: Action }
   | {
       readonly kind: "failed";
@@ -123,12 +136,12 @@ export function press(
   action: Action,
   now: number,
 ): ActionState {
-  if (state.kind === "running") return state;
+  if (state.kind === "running" && now < state.until) return state;
   const before = armed(state, target, now);
   // The armed action may carry more than the press, such as a clone to make.
   if (before !== null && actionId(before) === actionId(action))
-    return { kind: "running", target, action: before };
-  if (!confirms(action)) return { kind: "running", target, action };
+    return { kind: "running", target, action: before, until: now + runsFor(before) };
+  if (!confirms(action)) return { kind: "running", target, action, until: now + runsFor(action) };
   return { kind: "armed", target, action, until: now + CONFIRM_MS };
 }
 
@@ -163,15 +176,16 @@ export function describeActionError(error: ActionError): string {
 }
 
 /**
- * The answer to the running action. A handoff that found no clone arms
- * itself again, now asking to make one.
+ * The answer to `ran`. A handoff that found no clone arms itself again, now
+ * asking to make one. An answer to a write no longer running changes nothing.
  */
 export function settle(
   state: ActionState,
+  ran: Action,
   result: Result<void, ActionError>,
   now: number,
 ): ActionState {
-  if (state.kind !== "running") return state;
+  if (state.kind !== "running" || state.action !== ran) return state;
   const { target, action } = state;
   if (result.ok) return { kind: "done", target, action };
   const { error } = result;
@@ -259,6 +273,9 @@ export interface ActionStatus {
 
 /** The line under the buttons for `target`'s row, if its write has something to say. */
 export function actionStatus(state: ActionState, target: string, now: number): ActionStatus | null {
+  // A press on another row waits for the running write: say so there too.
+  if (state.kind === "running" && state.target !== target && now < state.until)
+    return { tone: "busy", text: "Another write is running…" };
   if (state.kind === "idle" || state.target !== target) return null;
   switch (state.kind) {
     case "armed":
@@ -346,7 +363,6 @@ export function offers(target: Target | null, input: OfferInput): Offers {
   if (subject.kind === "branch")
     return {
       ...NO_OFFERS,
-      read,
       handoff: handoffOffer({ kind: "branch", branch: subject.branch }, NO_STACK, input),
     };
   if (subject.kind === "inbox") return { ...NO_OFFERS, read };
@@ -357,7 +373,8 @@ export function offers(target: Target | null, input: OfferInput): Offers {
     remembered !== undefined && pr.mergeMethods.includes(remembered) ? remembered : first;
   return {
     merge:
-      pr.draft || method === undefined
+      // The forge would refuse it, two presses later.
+      pr.draft || pr.mergeable === "conflicts" || method === undefined
         ? null
         : {
             methods: pr.mergeMethods,

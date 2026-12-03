@@ -184,7 +184,7 @@ async function findClone(
   }
   const url = cloneUrl(repo);
   if (!request.clone) return err({ kind: "no_clone", url, dir: request.dir });
-  const cloned = await ports.exec("git", ["clone", url, request.dir], {
+  const cloned = await ports.exec("git", ["clone", "--", url, request.dir], {
     on: null,
     timeout: CLONE_TIMEOUT,
   });
@@ -225,7 +225,9 @@ async function fetchBranch(
   const made = await git(
     exec,
     space,
-    source.kind === "pull" ? ["branch", branch, tracking] : ["branch", "--track", branch, tracking],
+    source.kind === "pull"
+      ? ["branch", "--", branch, tracking]
+      : ["branch", "--track", "--", branch, tracking],
   );
   return made.ok ? ok({ branch, kept: false }) : made;
 }

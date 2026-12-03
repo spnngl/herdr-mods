@@ -92,11 +92,18 @@ export function tendCache(accounts: readonly Account[], now: number): void {
     if (last !== undefined && now - last.at < WRITE_EVERY) continue;
     const cache = cacheOf(account);
     const mark = stamp(cache);
+    // Checked again a minute later, not on every tick.
+    written.set(account.id, { at: now, stamp: last?.stamp ?? "" });
     if (cache.listing === null || last?.stamp === mark) continue;
-    written.set(account.id, { at: now, stamp: mark });
     const text = cacheText(cache);
-    if (text === null) localStorage.removeItem(cacheKey(account.id));
-    else localStorage.setItem(cacheKey(account.id), text);
+    try {
+      if (text === null) localStorage.removeItem(cacheKey(account.id));
+      else localStorage.setItem(cacheKey(account.id), text);
+      written.set(account.id, { at: now, stamp: mark });
+    } catch (error) {
+      // A full store: try again in a minute, and keep polling now.
+      console.warn(`forge: cannot keep ${account.id}'s cache: ${String(error)}`);
+    }
     return;
   }
 }

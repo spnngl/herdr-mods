@@ -5,10 +5,10 @@ export function aliasHosts(accounts: readonly Account[]): ReadonlyMap<string, st
   return new Map(accounts.flatMap((a) => a.sshAliases.map((alias) => [alias, a.host] as const)));
 }
 
-// scheme://[user@]host[:port]/path
-const URL_FORM = /^(ssh|git\+ssh|https?):\/\/(?:[^@/]+@)?([^@/:]+)(?::([0-9]+))?\/(.+)$/i;
+// scheme://[user@]host[:port]/path. A host never starts with `-`: ssh would read an option.
+const URL_FORM = /^(ssh|git\+ssh|https?):\/\/(?:[^@/]+@)?([^@/:-][^@/:]*)(?::([0-9]+))?\/(.+)$/i;
 // [user@]host:path, the scp-like ssh form
-const SCP_FORM = /^(?:[^@/:]+@)?([^@/:]+):(?!\/)(.+)$/;
+const SCP_FORM = /^(?:[^@/:]+@)?([^@/:-][^@/:]*):(?!\/)(.+)$/;
 
 /**
  * The repo a git remote URL points at, or `null` when it is not a forge
