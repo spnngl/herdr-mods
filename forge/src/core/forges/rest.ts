@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ForgeError } from "../model";
 import type { Http, HttpRequest } from "../ports";
-import { err, ok } from "../result";
+import { all, err, ok } from "../result";
 import type { Result } from "../result";
 
 /** Why a forge refused, in the shapes GitHub and GitLab answer. */
@@ -168,4 +168,60 @@ export async function send(
 export const chunked = <T>(items: readonly T[], size: number): T[][] =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
     items.slice(i * size, (i + 1) * size),
+  );
+
+/** Pages read of one list at most: 200 items at 50 a page. */
+const MAX_PAGES = 4;
+
+/** A page's items, and the cursor of the next page: `null` on the last. */
+export interface Page<C, T> {
+  readonly items: readonly T[];
+  readonly next: C | null;
+}
+
+/** GraphQL's `pageInfo`, read as the cursor of the next page. */
+export const PageInfoSchema = z
+  .object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() })
+  .transform((info) => (info.hasNextPage ? info.endCursor : null));
+
+/** Every item of a paged list. `read` gets `null` for the first page, then each `next`. */
+export async function pages<C, T>(
+  read: (cursor: C | null) => Promise<Result<Page<C, T>, ForgeError>>,
+): Promise<Result<T[], ForgeError>> {
+  const items: T[] = [];
+  let cursor: C | null = null;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const answer: Result<Page<C, T>, ForgeError> = await read(cursor);
+    if (!answer.ok) return answer;
+    items.push(...answer.value.items);
+    cursor = answer.value.next;
+    if (cursor === null) break;
+  }
+  return ok(items);
+}
+
+/** Page `page` (from 1) of a list read `size` items a page: a short page is the last. */
+export const numbered = <T>(page: number, items: readonly T[], size: number): Page<number, T> => ({
+  items,
+  next: items.length < size ? null : page + 1,
+});
+
+/** Asks of `items` `size` at a time, every chunk at once; each answer comes beside its chunk. */
+export async function inChunks<T, A>(
+  items: readonly T[],
+  size: number,
+  ask: (chunk: readonly T[]) => Promise<Result<A, ForgeError>>,
+): Promise<Result<[readonly T[], A][], ForgeError>> {
+  const chunks = chunked(items, size);
+  const answers = all(await Promise.all(chunks.map(ask)));
+  if (!answers.ok) return answers;
+  return ok(answers.value.map((answer, i): [readonly T[], A] => [chunks[i] ?? [], answer]));
+}
+
+/** Each item beside what alias `r<i>` of its chunk's query answered. */
+export const byAlias = <T, A>(
+  asked: readonly (readonly [readonly T[], Readonly<Record<string, A>>])[],
+): [T, A | undefined][] =>
+  asked.flatMap(([chunk, answer]) =>
+    chunk.map((item, i): [T, A | undefined] => [item, answer[`r${i}`]]),
   );

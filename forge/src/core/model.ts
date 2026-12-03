@@ -90,6 +90,9 @@ export type Ci =
   | { readonly kind: "none" }
   | { readonly kind: "known"; readonly state: CiState; readonly url: string };
 
+/** The state of `ci`, `null` when it has none. */
+export const ciState = (ci: Ci): CiState | null => (ci.kind === "known" ? ci.state : null);
+
 export const REVIEWS = ["approved", "changes_requested", "required", "none"] as const;
 export type Review = (typeof REVIEWS)[number];
 export type Mergeable = "clean" | "conflicts" | "blocked" | "behind" | "unknown";
