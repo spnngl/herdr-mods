@@ -61,7 +61,7 @@ const listed = (
   branches: readonly BranchCi[] = [],
 ): AccountState => ({
   status: "ok",
-  value: { prs, inbox, branches, restacks: [] },
+  value: { prs, inbox, branches, restacks: [], merged: [] },
   at: NOW,
   signature: "",
 });
@@ -386,7 +386,7 @@ describe("listView", () => {
   });
 
   test("keeps a failed account's last listing on screen", () => {
-    const last = { prs: [pr(1)], inbox: [item("1")], branches: [], restacks: [] };
+    const last = { prs: [pr(1)], inbox: [item("1")], branches: [], restacks: [], merged: [] };
     const failed: AccountState = {
       status: "error",
       error: { kind: "auth" },

@@ -1,0 +1,146 @@
+import type { Badge, NotifyEvent } from "./config";
+import { numberLabel } from "./model";
+import type { CiState, InboxItem, Listing, PrKey, PullRequest, Review } from "./model";
+import { actionable } from "./view";
+
+/** What forge last saw of one PR, to tell what changed since. */
+export interface SeenPr {
+  readonly ci: CiState | null;
+  readonly review: Review;
+  readonly reviewer: boolean;
+}
+
+/** What forge last saw of one account: its PRs, and the ids of its unread inbox items. */
+export interface SeenAccount {
+  readonly prs: Readonly<Partial<Record<PrKey, SeenPr>>>;
+  readonly inbox: readonly string[];
+}
+
+/** Something worth a toast. */
+export type Event =
+  | {
+      readonly kind: Exclude<NotifyEvent, "mentioned">;
+      readonly pr: PullRequest;
+    }
+  | { readonly kind: "mentioned"; readonly item: InboxItem };
+
+/** Inbox reasons that mean someone named you: GitHub's, then GitLab's to-do actions. */
+const MENTIONS: ReadonlySet<string> = new Set([
+  "mention",
+  "team_mention",
+  "mentioned",
+  "directly_addressed",
+]);
+
+const ciOf = (pr: PullRequest): CiState | null => (pr.ci.kind === "known" ? pr.ci.state : null);
+
+/** What `listing` leaves to remember. */
+export function seenOf(listing: Listing): SeenAccount {
+  return {
+    prs: Object.fromEntries(
+      listing.prs.map((pr) => [
+        pr.key,
+        { ci: ciOf(pr), review: pr.review, reviewer: pr.roles.includes("reviewer") },
+      ]),
+    ),
+    inbox: listing.inbox.map((item) => item.id),
+  };
+}
+
+/** The events of one PR against what was seen of it, `undefined` when new. */
+function prEvents(pr: PullRequest, before: SeenPr | undefined): Event[] {
+  const events: Exclude<NotifyEvent, "mentioned">[] = [];
+  if (pr.roles.includes("reviewer") && before?.reviewer !== true) events.push("review_requested");
+  if (pr.roles.includes("author")) {
+    if (ciOf(pr) === "failure" && before?.ci !== "failure") events.push("ci_failed");
+    if (pr.review !== before?.review) {
+      if (pr.review === "approved") events.push("approved");
+      if (pr.review === "changes_requested") events.push("changes_requested");
+    }
+  }
+  return events.map((kind) => ({ kind, pr }));
+}
+
+/**
+ * What changed in one account since `seen`, kept to the `wanted` kinds, and
+ * what to remember now. With nothing seen yet the listing is only the
+ * baseline: a first run, or a new account, notifies nothing.
+ */
+export function transitions(
+  seen: SeenAccount | undefined,
+  listing: Listing,
+  wanted: readonly NotifyEvent[],
+): { readonly events: readonly Event[]; readonly seen: SeenAccount } {
+  const next = seenOf(listing);
+  if (seen === undefined) return { events: [], seen: next };
+  const known = new Set(seen.inbox);
+  const events = [
+    ...listing.prs.flatMap((pr) => prEvents(pr, seen.prs[pr.key])),
+    ...listing.merged.flatMap((pr): Event[] =>
+      pr.key in seen.prs ? [{ kind: "merged", pr }] : [],
+    ),
+    ...listing.inbox.flatMap((item): Event[] =>
+      !known.has(item.id) && MENTIONS.has(item.reason) ? [{ kind: "mentioned", item }] : [],
+    ),
+  ];
+  return { events: events.filter((event) => wanted.includes(event.kind)), seen: next };
+}
+
+/** A toast to post; `select` is the PR a click opens. */
+export interface Toast {
+  readonly title: string;
+  readonly body: string;
+  readonly level: "info" | "success" | "warning" | "error";
+  readonly select: PrKey | null;
+}
+
+/** Toasts posted at most per refresh; the rest come as one more. */
+export const MAX_TOASTS = 3;
+
+const TOAST: Readonly<Record<NotifyEvent, Pick<Toast, "title" | "level">>> = {
+  review_requested: { title: "Review requested", level: "info" },
+  ci_failed: { title: "CI failed", level: "error" },
+  approved: { title: "Approved", level: "success" },
+  changes_requested: { title: "Changes requested", level: "warning" },
+  merged: { title: "Merged", level: "success" },
+  mentioned: { title: "Mentioned", level: "info" },
+};
+
+function toast(event: Event): Toast {
+  if (event.kind === "mentioned") {
+    const { item } = event;
+    return {
+      ...TOAST.mentioned,
+      body: `${item.repo.path}: ${item.title}`,
+      select: item.subject.kind === "pr" ? item.subject.key : null,
+    };
+  }
+  const { pr } = event;
+  return {
+    ...TOAST[event.kind],
+    body: `${pr.repo.path}${numberLabel(pr)} ${pr.title}`,
+    select: pr.key,
+  };
+}
+
+/** The toasts for `events`: one each up to `MAX_TOASTS`, then one that counts the rest. */
+export function toasts(events: readonly Event[]): Toast[] {
+  const shown = events.slice(0, MAX_TOASTS).map(toast);
+  const rest = events.length - shown.length;
+  if (rest <= 0) return shown;
+  return [
+    ...shown,
+    { title: `${rest} more`, body: "Open forge to see them.", level: "info", select: null },
+  ];
+}
+
+/** The dock badge for `listings`, `null` for none. */
+export function badgeText(badge: Badge, listings: readonly Listing[]): string | null {
+  if (badge === "off") return null;
+  const count =
+    badge === "unread"
+      ? listings.reduce((sum, listing) => sum + listing.inbox.length, 0)
+      : new Set(listings.flatMap((listing) => listing.prs.filter(actionable).map((pr) => pr.key)))
+          .size;
+  return count === 0 ? null : String(count);
+}

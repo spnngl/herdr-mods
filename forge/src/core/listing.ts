@@ -99,9 +99,9 @@ const none = <T>(): Promise<Result<readonly T[], ForgeError>> => Promise.resolve
 
 /**
  * One account's listing: its PRs, then the PRs only a space's branch found,
- * each with its unread inbox items counted. A PR whose stack parent left
- * since `previous` needs a restack if the forge says the parent was merged
- * or closed.
+ * each with its unread inbox items counted. Of the PRs gone since
+ * `previous`, the forge is asked once whether they were merged: a stack
+ * child of one needs a restack, and your own merged ones are reported.
  */
 export async function fetchListing(
   adapter: Adapter,
@@ -133,15 +133,27 @@ export async function fetchListing(
   const pending = pendingRestacks(previous?.restacks ?? [], now);
   const known = new Set(pending.map((restack) => restack.child));
   const orphaned = orphans(previous?.prs ?? [], now).filter(({ child }) => !known.has(child.key));
-  const parents = new Map(orphaned.map(({ parent }) => [parent.key, parent]));
+  const listedKeys = new Set(now.map((pr) => pr.key));
+  const gone = (previous?.prs ?? []).filter(
+    (pr) => pr.roles.includes("author") && !listedKeys.has(pr.key),
+  );
+  const asked = new Map(
+    [...orphaned.map(({ parent }) => parent), ...gone].map((pr) => [pr.key, pr]),
+  );
   const states =
-    parents.size > 0
-      ? await adapter.states(account, http, [...parents.values()])
+    asked.size > 0
+      ? await adapter.states(account, http, [...asked.values()])
       : ok(new Map<PrKey, PrState>());
   if (!states.ok) return states;
   const found = orphaned.flatMap(
     (orphan) => restackOf(orphan, states.value.get(orphan.parent.key)) ?? [],
   );
 
-  return ok({ prs: now, inbox, branches: branches.value, restacks: [...pending, ...found] });
+  return ok({
+    prs: now,
+    inbox,
+    branches: branches.value,
+    restacks: [...pending, ...found],
+    merged: gone.filter((pr) => states.value.get(pr.key) === "merged"),
+  });
 }

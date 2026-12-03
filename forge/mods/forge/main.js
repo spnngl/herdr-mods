@@ -5829,6 +5829,15 @@ function record(keyType, valueType, params) {
     ...normalizeParams(params)
   });
 }
+function partialRecord(keyType, valueType, params) {
+  return new ZodRecord({
+    type: "record",
+    keyType,
+    valueType,
+    ...normalizeParams(params),
+    partial: true
+  });
+}
 var ZodEnum = /* @__PURE__ */ $constructor("ZodEnum", (inst, def) => {
   $ZodEnum.init(inst, def);
   ZodType.init(inst, def);
@@ -6075,6 +6084,16 @@ var MERGE_METHODS = ["merge", "squash", "rebase"];
 var repoKey = (repo) => `${repo.host}/${repo.path}`;
 var branchKey = (ref) => `${repoKey(ref.repo)}@${ref.branch}`;
 var prKey = (account, repo, number) => PrKeySchema.parse(`${account}:${repo.path}!${number}`);
+var CI_STATES = [
+  "queued",
+  "running",
+  "success",
+  "failure",
+  "canceled",
+  "skipped",
+  "manual",
+  "neutral"
+];
 var CI_RANK = {
   failure: 0,
   canceled: 1,
@@ -6085,6 +6104,7 @@ var CI_RANK = {
   neutral: 6,
   skipped: 7
 };
+var REVIEWS = ["approved", "changes_requested", "required", "none"];
 var ROLES = ["author", "reviewer", "assignee", "mentioned"];
 var numberLabel = (pr) => `${pr.forge === "gitlab" ? "!" : "#"}${pr.number}`;
 var controlled = (job) => job.control.kind !== "external";
@@ -6283,12 +6303,20 @@ async function fetchListing(adapter, account, http, query, previous) {
   const pending = pendingRestacks(previous?.restacks ?? [], now);
   const known = new Set(pending.map((restack) => restack.child));
   const orphaned = orphans(previous?.prs ?? [], now).filter(({ child }) => !known.has(child.key));
-  const parents = new Map(orphaned.map(({ parent }) => [parent.key, parent]));
-  const states = parents.size > 0 ? await adapter.states(account, http, [...parents.values()]) : ok(new Map);
+  const listedKeys = new Set(now.map((pr) => pr.key));
+  const gone = (previous?.prs ?? []).filter((pr) => pr.roles.includes("author") && !listedKeys.has(pr.key));
+  const asked = new Map([...orphaned.map(({ parent }) => parent), ...gone].map((pr) => [pr.key, pr]));
+  const states = asked.size > 0 ? await adapter.states(account, http, [...asked.values()]) : ok(new Map);
   if (!states.ok)
     return states;
   const found = orphaned.flatMap((orphan) => restackOf(orphan, states.value.get(orphan.parent.key)) ?? []);
-  return ok({ prs: now, inbox, branches: branches.value, restacks: [...pending, ...found] });
+  return ok({
+    prs: now,
+    inbox,
+    branches: branches.value,
+    restacks: [...pending, ...found],
+    merged: gone.filter((pr) => states.value.get(pr.key) === "merged")
+  });
 }
 
 // src/core/store.ts
@@ -7453,9 +7481,6 @@ var keyCommand = (key, state) => {
   const inDetail = state.focus === "detail" && selected !== null ? detailKey(key, selected, state) : null;
   return inDetail ?? actionKey(key, state) ?? listKey(key, state);
 };
-
-// src/host/actions.ts
-import { setShared, shared } from "herdr";
 
 // src/core/forges/rest.ts
 var RefusalSchema = union([
@@ -9279,11 +9304,19 @@ var adapterFor = (forge) => ADAPTERS[forge];
 
 // src/core/state.ts
 var STATE_KEY = "forge.state";
-var EMPTY_STATE = { version: 1, mergeMethods: {}, folds: [] };
+var EMPTY_STATE = { version: 1, mergeMethods: {}, folds: [], seen: {} };
 var StateSchema = object({
   version: literal(1),
   mergeMethods: record(string2(), _enum(MERGE_METHODS)).default({}),
-  folds: array(PrKeySchema).default([])
+  folds: array(PrKeySchema).default([]),
+  seen: partialRecord(AccountIdSchema, object({
+    prs: partialRecord(PrKeySchema, object({
+      ci: _enum(CI_STATES).nullable(),
+      review: _enum(REVIEWS),
+      reviewer: boolean2()
+    })),
+    inbox: array(string2())
+  })).default({})
 });
 function parseState(value) {
   const parsed = StateSchema.safeParse(value);
@@ -9294,6 +9327,11 @@ function withMergeMethod(state, repo, method) {
   if (state.mergeMethods[key] === method)
     return state;
   return { ...state, mergeMethods: { ...state.mergeMethods, [key]: method } };
+}
+function withSeen(state, account, seen) {
+  if (JSON.stringify(state.seen[account]) === JSON.stringify(seen))
+    return state;
+  return { ...state, seen: { ...state.seen, [account]: seen } };
 }
 var MAX_FOLDS = 100;
 function toggleFold(state, root) {
@@ -9637,6 +9675,93 @@ function authedHttp(fetch2, tokens, account) {
   };
 }
 
+// src/core/notify.ts
+var MENTIONS2 = new Set([
+  "mention",
+  "team_mention",
+  "mentioned",
+  "directly_addressed"
+]);
+var ciOf = (pr) => pr.ci.kind === "known" ? pr.ci.state : null;
+function seenOf(listing) {
+  return {
+    prs: Object.fromEntries(listing.prs.map((pr) => [
+      pr.key,
+      { ci: ciOf(pr), review: pr.review, reviewer: pr.roles.includes("reviewer") }
+    ])),
+    inbox: listing.inbox.map((item) => item.id)
+  };
+}
+function prEvents(pr, before) {
+  const events = [];
+  if (pr.roles.includes("reviewer") && before?.reviewer !== true)
+    events.push("review_requested");
+  if (pr.roles.includes("author")) {
+    if (ciOf(pr) === "failure" && before?.ci !== "failure")
+      events.push("ci_failed");
+    if (pr.review !== before?.review) {
+      if (pr.review === "approved")
+        events.push("approved");
+      if (pr.review === "changes_requested")
+        events.push("changes_requested");
+    }
+  }
+  return events.map((kind) => ({ kind, pr }));
+}
+function transitions(seen, listing, wanted) {
+  const next = seenOf(listing);
+  if (seen === undefined)
+    return { events: [], seen: next };
+  const known = new Set(seen.inbox);
+  const events = [
+    ...listing.prs.flatMap((pr) => prEvents(pr, seen.prs[pr.key])),
+    ...listing.merged.flatMap((pr) => (pr.key in seen.prs) ? [{ kind: "merged", pr }] : []),
+    ...listing.inbox.flatMap((item) => !known.has(item.id) && MENTIONS2.has(item.reason) ? [{ kind: "mentioned", item }] : [])
+  ];
+  return { events: events.filter((event) => wanted.includes(event.kind)), seen: next };
+}
+var MAX_TOASTS = 3;
+var TOAST = {
+  review_requested: { title: "Review requested", level: "info" },
+  ci_failed: { title: "CI failed", level: "error" },
+  approved: { title: "Approved", level: "success" },
+  changes_requested: { title: "Changes requested", level: "warning" },
+  merged: { title: "Merged", level: "success" },
+  mentioned: { title: "Mentioned", level: "info" }
+};
+function toast(event) {
+  if (event.kind === "mentioned") {
+    const { item } = event;
+    return {
+      ...TOAST.mentioned,
+      body: `${item.repo.path}: ${item.title}`,
+      select: item.subject.kind === "pr" ? item.subject.key : null
+    };
+  }
+  const { pr } = event;
+  return {
+    ...TOAST[event.kind],
+    body: `${pr.repo.path}${numberLabel(pr)} ${pr.title}`,
+    select: pr.key
+  };
+}
+function toasts(events) {
+  const shown = events.slice(0, MAX_TOASTS).map(toast);
+  const rest = events.length - shown.length;
+  if (rest <= 0)
+    return shown;
+  return [
+    ...shown,
+    { title: `${rest} more`, body: "Open forge to see them.", level: "info", select: null }
+  ];
+}
+function badgeText(badge, listings) {
+  if (badge === "off")
+    return null;
+  const count = badge === "unread" ? listings.reduce((sum, listing) => sum + listing.inbox.length, 0) : new Set(listings.flatMap((listing) => listing.prs.filter(actionable).map((pr) => pr.key))).size;
+  return count === 0 ? null : String(count);
+}
+
 // src/host/herdr.ts
 import { exec } from "herdr";
 var message = (error) => error instanceof Error ? error.message : String(error);
@@ -9658,6 +9783,47 @@ var herdrExec = async (command, args, { on, timeout }) => {
     return err(message(error));
   }
 };
+
+// src/host/notify.ts
+import { notify, setBadge } from "herdr";
+
+// src/host/state.ts
+import { setShared, shared } from "herdr";
+var readState = () => parseState(shared(STATE_KEY));
+function updateState(change) {
+  const before = readState();
+  const after = change(before);
+  if (after !== before)
+    setShared(STATE_KEY, after);
+}
+
+// src/host/notify.ts
+function reportListing(account, listing, wanted) {
+  const { events, seen } = transitions(readState().seen[account], listing, wanted);
+  updateState((state) => withSeen(state, account, seen));
+  for (const toast of toasts(events)) {
+    notify({
+      title: toast.title,
+      body: toast.body,
+      level: toast.level,
+      action: {
+        name: "tab.new",
+        args: {
+          mod: "forge",
+          name: "Forge",
+          props: toast.select === null ? {} : { select: toast.select }
+        }
+      }
+    });
+  }
+}
+var shownBadge = null;
+function showBadge(text) {
+  if (text === shownBadge)
+    return;
+  shownBadge = text;
+  setBadge(text);
+}
 
 // src/host/forge.ts
 var SPACE_MAX_AGE = 5 * 60000;
@@ -9707,6 +9873,7 @@ function createForge() {
     },
     http: (account) => authedHttp(herdrFetch, tokens, account),
     poll(copy, current, { now, visible, force }) {
+      showBadge(badgeText(current.badge, current.accounts.flatMap((account) => shownValue(accounts.state(account.id)) ?? [])));
       const folders = new Map(herdrSpaces().filter(({ folder }) => folder !== "").map(({ folder, machine, branch }) => [
         spaceKey(folder, machine),
         { folder, machine, branch }
@@ -9729,7 +9896,12 @@ function createForge() {
           {
             key: account.id,
             signature: JSON.stringify(query),
-            load: () => fetchListing(adapterFor(account.forge), account, authedHttp(herdrFetch, tokens, account), query, shownValue(accounts.state(account.id)))
+            load: async () => {
+              const listing = await fetchListing(adapterFor(account.forge), account, authedHttp(herdrFetch, tokens, account), query, shownValue(accounts.state(account.id)));
+              if (listing.ok)
+                reportListing(account.id, listing.value, current.notify);
+              return listing;
+            }
           }
         ];
       }), { now, maxAgeMs: seconds * 1000, force });
@@ -9964,15 +10136,11 @@ async function runHandoff(account, handoff) {
 }
 
 // src/host/actions.ts
-var readState = () => parseState(shared(STATE_KEY));
 function rememberMergeMethod(repo, method) {
-  const before = readState();
-  const after = withMergeMethod(before, repo, method);
-  if (after !== before)
-    setShared(STATE_KEY, after);
+  updateState((state) => withMergeMethod(state, repo, method));
 }
 function foldStack(root) {
-  setShared(STATE_KEY, toggleFold(readState(), root));
+  updateState((state) => toggleFold(state, root));
 }
 async function runAction(account, action) {
   const adapter = adapterFor(account.forge);

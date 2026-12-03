@@ -119,7 +119,9 @@ allowed and a missing `draft` or `dismissed` as false, for older servers.
   pending, or while empty and the PR is under 10 min old (CI posts after the
   push); everything after 10 min. An unchanged account polls only the
   searches and the inbox.
-- Posting a commit status does not move the PR's `updated_at`.
+- Posting a commit status does not move the PR's `updated_at`. Neither
+  does a second review by the same reviewer (approve, then request
+  changes): forge sees it within 10 min, or at the next comment or push.
 - The combined status of a ref that does not exist answers `200` with
   `sha: ""` and `statuses: null`; a missing repo answers `404`.
 - A status says `status`, not `state`. Forgejo Actions reports `pending`

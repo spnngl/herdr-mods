@@ -57,15 +57,17 @@ export interface Account {
   readonly repos: readonly string[];
 }
 
-export type CiState =
-  | "queued"
-  | "running"
-  | "success"
-  | "failure"
-  | "canceled"
-  | "skipped"
-  | "manual"
-  | "neutral";
+export const CI_STATES = [
+  "queued",
+  "running",
+  "success",
+  "failure",
+  "canceled",
+  "skipped",
+  "manual",
+  "neutral",
+] as const;
+export type CiState = (typeof CI_STATES)[number];
 
 /** Lower wins the rollup: one failed job makes the whole CI failed. */
 const CI_RANK = {
@@ -84,7 +86,8 @@ export type Ci =
   | { readonly kind: "none" }
   | { readonly kind: "known"; readonly state: CiState; readonly url: string };
 
-export type Review = "approved" | "changes_requested" | "required" | "none";
+export const REVIEWS = ["approved", "changes_requested", "required", "none"] as const;
+export type Review = (typeof REVIEWS)[number];
 export type Mergeable = "clean" | "conflicts" | "blocked" | "behind" | "unknown";
 /** How you are involved in a PR, in display order. */
 export const ROLES = ["author", "reviewer", "assignee", "mentioned"] as const;
@@ -286,6 +289,8 @@ export interface Listing {
   /** The pipelines asked for; a branch the forge does not have is left out. */
   readonly branches: readonly BranchCi[];
   readonly restacks: readonly Restack[];
+  /** Your PRs gone since the previous listing that the forge says were merged. */
+  readonly merged: readonly PullRequest[];
 }
 
 /** Orders CI states worst first, as the rollup ranks them. */

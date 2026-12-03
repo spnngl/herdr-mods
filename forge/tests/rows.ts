@@ -46,7 +46,7 @@ export const listing = (
   prs: readonly PullRequest[],
   branches: readonly BranchCi[] = [],
   inbox: Listing["inbox"] = [],
-): Listing => ({ prs, inbox, branches, restacks: [] });
+): Listing => ({ prs, inbox, branches, restacks: [], merged: [] });
 
 export const fetched = (value: Listing): EntryState<Listing, ForgeError> => ({
   status: "ok",

@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { MERGE_METHODS, PrKeySchema, repoKey } from "./model";
-import type { MergeMethod, PrKey, RepoRef } from "./model";
+import { AccountIdSchema, CI_STATES, MERGE_METHODS, PrKeySchema, REVIEWS, repoKey } from "./model";
+import type { AccountId, MergeMethod, PrKey, RepoRef } from "./model";
+import type { SeenAccount } from "./notify";
 
 /** The `shared()` key; Herdr and other mods use unprefixed keys. */
 export const STATE_KEY = "forge.state";
@@ -12,9 +13,11 @@ export interface State {
   readonly mergeMethods: Readonly<Record<string, MergeMethod>>;
   /** The roots of folded stacks. */
   readonly folds: readonly PrKey[];
+  /** What each account showed last, so a restart notifies nothing old. */
+  readonly seen: Readonly<Partial<Record<AccountId, SeenAccount>>>;
 }
 
-export const EMPTY_STATE: State = { version: 1, mergeMethods: {}, folds: [] };
+export const EMPTY_STATE: State = { version: 1, mergeMethods: {}, folds: [], seen: {} };
 
 // Each field has a default, so a value written before a field existed still
 // parses. Unknown keys are dropped.
@@ -22,6 +25,22 @@ const StateSchema = z.object({
   version: z.literal(1),
   mergeMethods: z.record(z.string(), z.enum(MERGE_METHODS)).default({}),
   folds: z.array(PrKeySchema).default([]),
+  seen: z
+    .partialRecord(
+      AccountIdSchema,
+      z.object({
+        prs: z.partialRecord(
+          PrKeySchema,
+          z.object({
+            ci: z.enum(CI_STATES).nullable(),
+            review: z.enum(REVIEWS),
+            reviewer: z.boolean(),
+          }),
+        ),
+        inbox: z.array(z.string()),
+      }),
+    )
+    .default({}),
 });
 
 /**
@@ -38,6 +57,12 @@ export function withMergeMethod(state: State, repo: RepoRef, method: MergeMethod
   const key = repoKey(repo);
   if (state.mergeMethods[key] === method) return state;
   return { ...state, mergeMethods: { ...state.mergeMethods, [key]: method } };
+}
+
+/** Remembers what `account` showed. Returns `state` itself when nothing changes. */
+export function withSeen(state: State, account: AccountId, seen: SeenAccount): State {
+  if (JSON.stringify(state.seen[account]) === JSON.stringify(seen)) return state;
+  return { ...state, seen: { ...state.seen, [account]: seen } };
 }
 
 /** Folds kept; the oldest go first, so stacks long merged do not pile up. */
