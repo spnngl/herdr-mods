@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { NOTIFY_EVENTS } from "../src/core/config";
 import type { NotifyEvent } from "../src/core/config";
+import { prRef } from "../src/core/model";
 import type { InboxItem, Listing, PullRequest } from "../src/core/model";
 import { MAX_TOASTS, badgeText, seenOf, toasts, transitions } from "../src/core/notify";
 import type { Event } from "../src/core/notify";
@@ -100,10 +101,9 @@ describe("transitions", () => {
     expect(changes(listing([before]), listing([after]))).toEqual([]);
   });
 
-  test("tells a merge of a PR it saw, not of one it never saw", () => {
-    const before = listing([pr(1)]);
-    const after = { ...listing([]), merged: [pr(1), pr(2)] };
-    expect(changes(before, after)).toEqual(["merged 1"]);
+  test("tells each merge the listing found", () => {
+    const after = { ...listing([]), merged: [prRef(pr(1)), prRef(pr(2))] };
+    expect(changes(listing([pr(1)]), after)).toEqual(["merged 1", "merged 2"]);
   });
 
   test.each(["mention", "team_mention", "mentioned", "directly_addressed"])(
@@ -152,7 +152,7 @@ describe("transitions", () => {
 });
 
 describe("seenOf", () => {
-  test("keeps each PR's CI, review and whether you review it, and the inbox ids", () => {
+  test("keeps each PR's CI, review, whether you review it and, if yours, its ref; and the inbox ids", () => {
     const now = withInbox(
       [
         pr(1, { ci: red, review: "approved" }),
@@ -162,8 +162,8 @@ describe("seenOf", () => {
     );
     expect<unknown>(seenOf(now)).toEqual({
       prs: {
-        [pr(1).key]: { ci: "failure", review: "approved", reviewer: false },
-        [pr(2).key]: { ci: null, review: "none", reviewer: true },
+        [pr(1).key]: { ci: "failure", review: "approved", reviewer: false, mine: prRef(pr(1)) },
+        [pr(2).key]: { ci: null, review: "none", reviewer: true, mine: null },
       },
       inbox: ["7"],
     });
