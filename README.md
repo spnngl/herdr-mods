@@ -4,9 +4,9 @@ Mods for [Herdr](https://github.com/herdrdev/herdr-app). Each folder is one mod,
 shared: give your agent `Read ~/.config/herdr-app/AGENTS.md, then add this mod:
 <folder url>`, or copy its `mods/<name>/` into `~/.config/herdr-app/mods/`.
 
-| Mod             | What it does                                                                                    |
-| --------------- | ----------------------------------------------------------------------------------------------- |
-| [forge](forge/) | Pull requests, reviews, CI and notifications from GitHub, GitLab and Forgejo. Work in progress. |
+| Mod             | What it does                                                                  |
+| --------------- | ----------------------------------------------------------------------------- |
+| [forge](forge/) | Pull requests, reviews, CI and notifications from GitHub, GitLab and Forgejo. |
 
 ## Developing
 

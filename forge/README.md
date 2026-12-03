@@ -1,15 +1,103 @@
 # forge
 
-Pull requests, reviews, CI and notifications from GitHub, GitLab and Forgejo,
-in a Herdr window, tab or side panel. Work in progress.
+Your pull requests, reviews, CI and notifications from GitHub, GitLab and
+Forgejo, in a Herdr window, tab or side panel. Merge, approve, comment, re-run
+jobs, check a PR out into a worktree, or hand it to your coding agent.
+
+![forge](preview.png)
 
 ## Install
 
 Give your agent: `Read ~/.config/herdr-app/AGENTS.md, then add this mod:
-https://github.com/spnngl/herdr-mods/tree/main/forge`. Or copy `mods/forge/`
-into `~/.config/herdr-app/mods/` and merge `keys.json` into yours.
+https://github.com/spnngl/herdr-mods/tree/main/forge`.
 
-The palette then has **Forge: window** and **Forge: new tab**.
+Or by hand: copy `mods/forge/` into `~/.config/herdr-app/mods/`, merge
+`keys.json` into yours, and write `~/.config/herdr-app/forge.json` (below).
+The bundle is committed: no build, no bun.
+
+The palette then has **Forge: window**, **Forge: new tab** and **Forge:
+refresh**. Without `forge.json`, forge shows an example to start from.
+
+## What it reaches
+
+- **Network:** each account's API, and the log storage GitHub redirects job
+  logs to.
+- **Programs:** each account's `token_command`; `git` and `ssh -G` in your
+  spaces' folders (on their machine); `gh api` for a GitHub log the redirect
+  refuses, when the token comes from `gh`; your `agent`.
+- **Files:** reads `forge.json` in the app home. Clones into `clones` when
+  you ask a checkout and no clone is found.
+- **Storage:** `shared("forge.state")`: merge methods, folded stacks, and
+  what was seen per account. Never a token.
+
+## Configure: `~/.config/herdr-app/forge.json`
+
+```json
+{
+  "accounts": [
+    {
+      "id": "gh",
+      "forge": "github",
+      "host": "github.com",
+      "token_command": ["gh", "auth", "token"]
+    },
+    {
+      "id": "work",
+      "forge": "gitlab",
+      "host": "gitlab.example.com",
+      "token_command": ["glab", "config", "get", "token", "--host", "gitlab.example.com"],
+      "ssh_aliases": ["gitlab-work"]
+    },
+    {
+      "id": "cb",
+      "forge": "forgejo",
+      "host": "codeberg.org",
+      "token_command": ["security", "find-generic-password", "-s", "codeberg", "-w"]
+    }
+  ],
+  "watch": ["github.com/owner/repo@main"],
+  "agent": { "argv": ["claude"] }
+}
+```
+
+The file is read again when it changes. An invalid file shows each bad key.
+
+| Key                   | Default                 | Meaning                                                                                                                |
+| --------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `accounts`            | required                | One per forge account; see below.                                                                                      |
+| `poll_seconds`        | `60` (min 10)           | How often to poll while the window is visible.                                                                         |
+| `poll_hidden_seconds` | `300` (min 60)          | The same while it is not.                                                                                              |
+| `sections`            | all, in this order      | `this_space`, `review_requested`, `mine`, `assigned`, `mentioned`, `pipelines`, `inbox`.                               |
+| `watch`               | `[]`                    | Extra branches whose CI shows in Pipelines, as `host/path@branch`. Default branches of your spaces' repos show anyway. |
+| `clones`              | `"~/src/{host}/{path}"` | Where a checkout looks for, or makes, a clone. Must contain `{path}`.                                                  |
+| `agent`               | none                    | `{"argv": [...]}`: the program a handoff starts, the prompt as its last argument. Without it, handoffs only check out. |
+| `notify`              | all                     | Toasts: `review_requested`, `ci_failed`, `approved`, `changes_requested`, `merged`, `mentioned`.                       |
+| `badge`               | `"actionable"`          | The app badge: `actionable` PRs, `unread` inbox items, or `off`.                                                       |
+
+An account:
+
+| Key             | Default       | Meaning                                                                                           |
+| --------------- | ------------- | ------------------------------------------------------------------------------------------------- |
+| `id`            | required      | Lowercase letters, digits, `-`. Shown on its chip.                                                |
+| `forge`         | required      | `github`, `gitlab` or `forgejo`.                                                                  |
+| `host`          | required      | `github.com`, `gitlab.example.com`, `codeberg.org`; a port is allowed.                            |
+| `api`           | from the host | `https://api.github.com`, `https://<host>/api/v3` (GHE), `/api/v4` (GitLab), `/api/v1` (Forgejo). |
+| `token_command` | required      | Prints the token. It runs with no terminal, so it must not prompt.                                |
+| `ssh_aliases`   | `[]`          | SSH host aliases your remotes use for this host (`~/.ssh/config` is also read with `ssh -G`).     |
+| `repos`         | `[]`          | Globs (`owner/*`, `group/**`) that pick this account when several share a host.                   |
+
+### Token scopes
+
+| Forge   | Read only                                            | Writes too                                                                                     |
+| ------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| GitHub  | `gh auth token`, or a classic token with `repo`      | same (`repo` covers notifications, merges and Actions re-runs)                                 |
+| GitLab  | `read_api`                                           | `api`                                                                                          |
+| Forgejo | `read:issue`, `read:repository`, `read:notification` | `write:issue` (comment), `write:repository` (approve, merge), `write:notification` (mark read) |
+
+- GitHub fine-grained tokens cannot read notifications. Orgs with SAML SSO
+  hide their PRs from a token not authorized for them, without an error.
+- Forgejo 16 or later. Its CI shows from commit statuses; logs, re-runs and
+  cancels open in the browser.
 
 ## Side panel
 
@@ -40,4 +128,32 @@ beside it, in a copy of the main layout:
    your system.
 
 The panel stays open across space switches, and can show beside Files or
-Changes. `ctrl-shift-l` switches back to the main layout.
+Changes. `layout.switch` (`cmd-shift-l`, `ctrl-shift-l`) goes back to the main
+layout.
+
+## Keys
+
+| Key               | Does                                                                             |
+| ----------------- | -------------------------------------------------------------------------------- |
+| `↑` `↓` / `k` `j` | Move in the list; in the detail, move between checks                             |
+| `enter`           | Open the detail; on a check, its log                                             |
+| `tab`             | Switch between the list and the detail                                           |
+| `/`               | Filter by repo, title, author, `#N` or `!N`                                      |
+| `o`               | Open in the browser                                                              |
+| `s`               | Go to the space on this PR's branch                                              |
+| `r`               | Refresh now (in a log: read it again)                                            |
+| `z`               | Fold or unfold a stack                                                           |
+| `m` `a`           | Merge, approve: press twice within 4 s                                           |
+| `d`               | Delete the branch after the merge                                                |
+| `c`               | Comment (`⌘`/`ctrl-enter` sends); in a log, copy it                              |
+| `x`               | Mark read                                                                        |
+| `w`               | Check out into a worktree and open its space                                     |
+| `g`               | Hand to your agent: review, fix CI, address comments, resolve conflicts, restack |
+| `R` `C` `P`       | On a check: re-run, cancel, start a manual job (press twice)                     |
+| `esc`             | Step back                                                                        |
+
+## Developing
+
+From the repo root: `bun install`, then `just forge dev` (a second Herdr on a
+scratch home), `just forge watch` (rebuild on save), `just check` (the CI
+gate). See the root README and `AGENTS.md`.
