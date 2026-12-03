@@ -71,6 +71,7 @@ const STATE: KeyState = {
   fetched: [FAILED, PASSED, EXTERNAL],
   log: null,
   help: false,
+  accounts: 2,
 };
 
 const LOG: LogKeys = { job: FAILED, copy: "the log" };
@@ -247,7 +248,7 @@ describe("the agent menu", () => {
   });
 
   test("with no prompts the menu takes no key", () => {
-    expect<unknown>(keyOf("1", { menu: 0, offered: NO_OFFERS })).toBeNull();
+    expect<unknown>(keyOf("3", { menu: 0, offered: NO_OFFERS })).toBeNull();
     expect<unknown>(keyOf("up", { menu: 0, offered: NO_OFFERS })).toEqual({
       kind: "move",
       delta: -1,
@@ -383,6 +384,10 @@ describe("the list", () => {
     ["r", { kind: "refresh" }],
     ["/", { kind: "filter" }],
     ["z", null],
+    ["1", { kind: "accounts", index: 0 }],
+    ["2", { kind: "accounts", index: 1 }],
+    ["3", null],
+    ["0", { kind: "accounts", index: null }],
   ])("%s", (key, command) => {
     expect<unknown>(keyOf(key, { offered: NO_OFFERS })).toEqual(command);
   });
@@ -401,6 +406,18 @@ describe("the list", () => {
       row: `mine:${KEY}`,
     });
     expect<unknown>(keyOf("z", { selected: branchRow("b") })).toBeNull();
+  });
+
+  test("digits pick a prompt while the agent menu is open, else an account", () => {
+    const handoff = {
+      subject: { kind: "pr", pr: pr(1) },
+      prompts: ["review"],
+      stack: NO_STACK,
+    } as const;
+    const offered = { ...NO_OFFERS, handoff };
+    expect<unknown>(keyOf("1", { offered, menu: 0 })).toMatchObject({ kind: "handoff" });
+    expect<unknown>(keyOf("2", { offered, menu: 0 })).toEqual({ kind: "accounts", index: 1 });
+    expect<unknown>(keyOf("1", { typing: true })).toBeNull();
   });
 
   test("tab in the detail pane goes back to the list, even with the menu open", () => {

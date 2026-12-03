@@ -17,7 +17,8 @@ secondary text 11–12 px in the muted foreground.
 
 - **Top row:** one chip per account (its `id`), 11 px, bordered. Loading:
   `gh …` muted. Polling: `gh ↻`. Failed: destructive border and text,
-  `gh ⚠ <message> · retry in N min`, one line, truncated.
+  `gh ⚠ <message> · retry in N min`, one line, truncated. A hidden
+  account's chip is dimmed to 40%.
 - **List** (left; the whole width below 520 px): a filter input
   (`Filter: repo, title, author, #N or !N`), then sections, each with an
   11 px muted title and count: This space, Review requested, Mine, Assigned,
@@ -50,6 +51,10 @@ secondary text 11–12 px in the muted foreground.
 
 ## How it behaves
 
+- A click on an account chip shows only that account; a second click shows
+  them all. ⌘-click (ctrl-click) hides or shows just that one. `1`…`9` and
+  `0` do the same from the keyboard. Each window or tab hides its own, until
+  it closes; hidden accounts still poll, toast and count in the badge.
 - Polls every account every 60 s while the window is visible, every 300 s
   when not; `r` or **Forge: refresh** polls now. A failing account backs off
   60 s, 2, 4, 8 min, up to 15, and keeps showing its last list.

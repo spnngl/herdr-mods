@@ -7,6 +7,7 @@ export const KEYS: readonly (readonly [keys: string, does: string])[] = [
   ["enter", "Open the detail; on a check, its log"],
   ["tab", "Switch between the list and the detail"],
   ["/", "Filter by repo, title, author, #N or !N"],
+  ["1-9 / 0", "Show only one account (press again for all) / show all"],
   ["o", "Open in the browser"],
   ["s", "Go to the space on this PR's branch"],
   ["r", "Refresh now (in a log: read it again)"],

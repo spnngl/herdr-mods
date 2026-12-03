@@ -43,6 +43,8 @@ export interface KeyState {
   readonly log: LogKeys | null;
   /** The key list is shown. */
   readonly help: boolean;
+  /** How many accounts the header lists: `1`…`9` pick one. */
+  readonly accounts: number;
 }
 
 /** What Esc closes, first match wins. */
@@ -78,7 +80,9 @@ export type KeyCommand =
   /** Folds or unfolds the stack whose bottom PR is `root`; the selection moves to `row`. */
   | { readonly kind: "fold"; readonly root: PrKey; readonly row: string }
   | { readonly kind: "filter" }
-  | { readonly kind: "help" };
+  | { readonly kind: "help" }
+  /** Shows only the account at `index` in the header, or every account when `null`. */
+  | { readonly kind: "accounts"; readonly index: number | null };
 
 /**
  * The key as typed: with shift, the character it types (`?` for Shift-/),
@@ -195,6 +199,9 @@ const listKey = (key: string, state: KeyState): KeyCommand | null => {
   if (key === "z" && selected?.kind === "pr" && selected.stack !== null)
     return { kind: "fold", root: selected.stack.root, row: selected.stack.rootRow };
   if (key === "/") return { kind: "filter" };
+  if (key === "0") return { kind: "accounts", index: null };
+  const index = /^[1-9]$/.test(key) ? Number(key) - 1 : -1;
+  if (index >= 0 && index < state.accounts) return { kind: "accounts", index };
   return null;
 };
 

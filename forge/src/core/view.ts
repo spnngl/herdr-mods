@@ -109,15 +109,12 @@ export interface SectionView {
   readonly note: string | null;
 }
 
-export type AccountChip =
-  | { readonly id: AccountId; readonly status: "loading" }
-  | { readonly id: AccountId; readonly status: "ok"; readonly busy: boolean }
-  | {
-      readonly id: AccountId;
-      readonly status: "error";
-      readonly message: string;
-      readonly retryInMin: number;
-    };
+/** An account in the header; a hidden one shows none of its rows. */
+export type AccountChip = { readonly id: AccountId; readonly hidden: boolean } & (
+  | { readonly status: "loading" }
+  | { readonly status: "ok"; readonly busy: boolean }
+  | { readonly status: "error"; readonly message: string; readonly retryInMin: number }
+);
 
 export interface ListView {
   readonly accounts: readonly AccountChip[];
@@ -141,6 +138,8 @@ export interface AccountInput {
 
 export interface ListInput {
   readonly accounts: readonly AccountInput[];
+  /** Accounts whose rows this copy leaves out; their chips stay. */
+  readonly hidden: ReadonlySet<AccountId>;
   readonly sections: readonly Section[];
   readonly spaces: readonly SpaceInput[];
   /** The focused space's id, for This space. */
@@ -328,15 +327,17 @@ function inboxRows(items: readonly InboxItem[], cx: Context): InboxRow[] {
   }));
 }
 
-function chip({ account, state, busy }: AccountInput, now: number): AccountChip {
+function chip({ account, state, busy }: AccountInput, hidden: boolean, now: number): AccountChip {
+  const { id } = account;
   switch (state.status) {
     case "loading":
-      return { id: account.id, status: "loading" };
+      return { id, hidden, status: "loading" };
     case "ok":
-      return { id: account.id, status: "ok", busy };
+      return { id, hidden, status: "ok", busy };
     case "error":
       return {
-        id: account.id,
+        id,
+        hidden,
         status: "error",
         // A chip has one line; a token command's stderr may have many.
         message: describeError(state.error).replaceAll(/\s+/g, " ").trim(),
@@ -378,8 +379,8 @@ function thisSpace(
 
 /** What the list screen shows. */
 export function listView(input: ListInput): ListView {
-  const { accounts, sections, now } = input;
-  const listed = listings(accounts);
+  const { accounts, sections, hidden, now } = input;
+  const listed = listings(accounts.filter(({ account }) => !hidden.has(account.id)));
   const prs = listed.flatMap((l) => l.prs);
   const cx: Context = {
     spaces: input.spaces.flatMap((space) =>
@@ -413,7 +414,7 @@ export function listView(input: ListInput): ListView {
   });
 
   return {
-    accounts: accounts.map((entry) => chip(entry, now)),
+    accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
     sections: views,
     rows: views.flatMap((section) => section.rows),
   };

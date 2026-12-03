@@ -6685,15 +6685,17 @@ function inboxRows(items, cx) {
     key: item.subject.kind === "pr" ? item.subject.key : null
   }));
 }
-function chip({ account, state, busy }, now) {
+function chip({ account, state, busy }, hidden, now) {
+  const { id } = account;
   switch (state.status) {
     case "loading":
-      return { id: account.id, status: "loading" };
+      return { id, hidden, status: "loading" };
     case "ok":
-      return { id: account.id, status: "ok", busy };
+      return { id, hidden, status: "ok", busy };
     case "error":
       return {
-        id: account.id,
+        id,
+        hidden,
         status: "error",
         message: describeError(state.error).replaceAll(/\s+/g, " ").trim(),
         retryInMin: Math.max(Math.ceil((state.retryAt - now) / 60000), 0)
@@ -6724,8 +6726,8 @@ function thisSpace(focused, listed, cx) {
   };
 }
 function listView(input) {
-  const { accounts, sections, now } = input;
-  const listed = listings(accounts);
+  const { accounts, sections, hidden, now } = input;
+  const listed = listings(accounts.filter(({ account }) => !hidden.has(account.id)));
   const prs = listed.flatMap((l) => l.prs);
   const cx = {
     spaces: input.spaces.flatMap((space) => space.repos === null ? [] : [{ ...space, repos: space.repos }]),
@@ -6755,7 +6757,7 @@ function listView(input) {
     return { id, title, rows: prRows(id, mine, cx), note: null };
   });
   return {
-    accounts: accounts.map((entry) => chip(entry, now)),
+    accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
     sections: views,
     rows: views.flatMap((section) => section.rows)
   };
@@ -7622,6 +7624,11 @@ var listKey = (key, state) => {
     return { kind: "fold", root: selected.stack.root, row: selected.stack.rootRow };
   if (key === "/")
     return { kind: "filter" };
+  if (key === "0")
+    return { kind: "accounts", index: null };
+  const index = /^[1-9]$/.test(key) ? Number(key) - 1 : -1;
+  if (index >= 0 && index < state.accounts)
+    return { kind: "accounts", index };
   return null;
 };
 var keyCommand = (key, state) => {
@@ -7643,6 +7650,19 @@ var keyCommand = (key, state) => {
   const inDetail = state.focus === "detail" && selected !== null ? detailKey(key, selected, state) : null;
   return inDetail ?? actionKey(key, state) ?? listKey(key, state);
 };
+
+// src/core/hidden.ts
+function showOnly(all, hidden, id) {
+  const others = all.filter((one) => one !== id);
+  const alone = !hidden.has(id) && others.every((one) => hidden.has(one));
+  return new Set(alone ? [] : others);
+}
+function toggleHidden(hidden, id) {
+  const next = new Set(hidden);
+  if (!next.delete(id))
+    next.add(id);
+  return next;
+}
 
 // src/core/forges/rest.ts
 var RefusalSchema = union([
@@ -10827,6 +10847,7 @@ var KEYS = [
   ["enter", "Open the detail; on a check, its log"],
   ["tab", "Switch between the list and the detail"],
   ["/", "Filter by repo, title, author, #N or !N"],
+  ["1-9 / 0", "Show only one account (press again for all) / show all"],
   ["o", "Open in the browser"],
   ["s", "Go to the space on this PR's branch"],
   ["r", "Refresh now (in a log: read it again)"],
@@ -10851,8 +10872,8 @@ import { h_flex as h_flex4, v_flex as v_flex4 } from "gpui-base";
 var STACK_INDENT = 14;
 var FOLD_WIDTH = 12;
 var ROW_HEIGHT = 30;
-function chip2(account, t) {
-  const base = h_flex4().gap(4).px(6).h(20).items_center().rounded(5).border_1().max_w_full().overflow_hidden().border_color(t.border).text_size(11);
+function chip2(account, pick, t) {
+  const base = h_flex4().id(`account:${account.id}`).cursor_pointer().on_click((event, cx) => pick(account.id, event.modifiers.platform || event.modifiers.control, cx)).opacity(account.hidden ? 0.4 : 1).gap(4).px(6).h(20).items_center().rounded(5).border_1().max_w_full().overflow_hidden().border_color(t.border).text_size(11);
   switch (account.status) {
     case "loading":
       return base.text_color(t.muted_foreground).child(`${account.id} …`);
@@ -10866,8 +10887,8 @@ function chip2(account, t) {
       throw new Error("unknown account chip");
   }
 }
-function chips(accounts, t) {
-  return h_flex4().gap(6).flex_wrap().children(accounts.map((account) => chip2(account, t)));
+function chips(accounts, pick, t) {
+  return h_flex4().gap(6).flex_wrap().children(accounts.map((account) => chip2(account, pick, t)));
 }
 var tag = (text, color) => div5().flex_none().text_size(11).text_color(color).child(text);
 function ciCell(state, t) {
@@ -10995,7 +11016,7 @@ function configScreen(config, path, t) {
       throw new Error("unknown config state");
   }
 }
-var header = (accounts, fetches, t) => h_flex6().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(chips(accounts, t)).child(div7().flex_1()).children(fetches === null ? [] : [div7().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)]);
+var header = (accounts, pick, fetches, t) => h_flex6().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(chips(accounts, pick, t)).child(div7().flex_1()).children(fetches === null ? [] : [div7().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)]);
 var listColumn = (filter, typing, scroll, rows, t) => v_flex6().flex_1().min_w(0).h_full().child(h_flex6().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(typing ? t.ring : t.border).child(Input.new(filter).flex_1().h_full().text_size(12.5))).child(v_flex6().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(scroll).pb(8).children(rows));
 var besides = (list, pane, paneFocused, t) => h_flex6().flex_1().min_h(0).child(list).child(div7().w(380).flex_none().h_full().border_l(1).border_color(paneFocused ? t.ring : t.border).child(pane));
 
@@ -11110,6 +11131,7 @@ class Forge extends View {
   selection = NO_SELECTION;
   pending = null;
   filter = "";
+  hidden = new Set;
   typing = false;
   width = Number.POSITIVE_INFINITY;
   drawn = "";
@@ -11279,6 +11301,7 @@ class Forge extends View {
       sharedForge().version(),
       focused()?.space,
       this.filter,
+      [...this.hidden].join(" "),
       readState().folds.join(" "),
       Math.floor(now / REDRAW_MS)
     ].join("\x00");
@@ -11299,6 +11322,7 @@ class Forge extends View {
         busy: forge.accounts.busy(account.id)
       })),
       sections: config.sections,
+      hidden: this.hidden,
       spaces,
       focusedSpace: focused()?.space ?? null,
       pipelines: pipelineRefs(config, repos),
@@ -11378,8 +11402,13 @@ class Forge extends View {
       cursor: this.cursor,
       fetched: this.fetchedDetail()?.jobs ?? [],
       log: logKeys,
-      help: this.help
+      help: this.help,
+      accounts: this.listed?.view.accounts.length ?? 0
     };
+  }
+  pickAccount(view, id, one) {
+    const all = view.accounts.map((account) => account.id);
+    this.hidden = one ? toggleHidden(this.hidden, id) : showOnly(all, this.hidden, id);
   }
   keyDown(event, cx, handles, view, selected, fetched) {
     const key = keyName(event.key, event.modifiers.shift, event.key_char);
@@ -11465,6 +11494,14 @@ class Forge extends View {
       case "help":
         this.help = !this.help;
         return;
+      case "accounts": {
+        const id = command.index === null ? undefined : view.accounts[command.index]?.id;
+        if (id === undefined)
+          this.hidden = new Set;
+        else
+          this.pickAccount(view, id, false);
+        return;
+      }
       default:
     }
   }
@@ -11533,7 +11570,10 @@ class Forge extends View {
       composer: writes.offered.comment ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t) : null
     }, t);
     const layout = this.layout(view, selected, pane, fetched, handles, t);
-    return v_flex7().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched)).child(header(view.accounts, this.dev ? fetchCount() : null, t)).child(layout);
+    return v_flex7().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched)).child(header(view.accounts, (id, one, clickCx) => {
+      this.pickAccount(view, id, one);
+      clickCx.notify();
+    }, this.dev ? fetchCount() : null, t)).child(layout);
   }
   layout(view, selected, pane, fetched, handles, t) {
     const { openLog } = this;

@@ -74,6 +74,7 @@ const INPUT = {
   pipelines: [],
   filter: "",
   folds: [],
+  hidden: new Set(),
   now: NOW,
 } as const satisfies Omit<ListInput, "accounts">;
 
@@ -366,10 +367,34 @@ describe("listView", () => {
       ],
     });
     expect(result.accounts).toEqual([
-      { id: gh.id, status: "loading" },
-      { id: other.id, status: "error", message: "rate limited", retryInMin: 2 },
-      { id: account("ok").id, status: "ok", busy: true },
-      { id: account("late").id, status: "error", message: "rate limited", retryInMin: 0 },
+      { id: gh.id, hidden: false, status: "loading" },
+      { id: other.id, hidden: false, status: "error", message: "rate limited", retryInMin: 2 },
+      { id: account("ok").id, hidden: false, status: "ok", busy: true },
+      {
+        id: account("late").id,
+        hidden: false,
+        status: "error",
+        message: "rate limited",
+        retryInMin: 0,
+      },
+    ]);
+  });
+
+  test("leaves out the rows of hidden accounts, and keeps their chips", () => {
+    const other = account("other");
+    const theirs = pr(2, { account: other.id, key: prKey(other.id, REPO, 2) });
+    const result = listView({
+      ...INPUT,
+      accounts: [
+        { account: gh, state: listed([pr(1)]), busy: false },
+        { account: other, state: listed([theirs]), busy: false },
+      ],
+      hidden: new Set([gh.id]),
+    });
+    expect(result.rows.map((row) => row.key)).toEqual([theirs.key]);
+    expect(result.accounts.map((chip) => [chip.id, chip.hidden])).toEqual([
+      [gh.id, true],
+      [other.id, false],
     ]);
   });
 

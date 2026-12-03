@@ -26,7 +26,8 @@ import type { DetailSource, ExtraView, JobView } from "./core/detail";
 import { keyCommand, keyName } from "./core/keys";
 import type { BackStep, KeyCommand, KeyFocus, KeyState, LogKeys } from "./core/keys";
 import { logView } from "./core/log";
-import type { Detail, Job, PrKey } from "./core/model";
+import { showOnly, toggleHidden } from "./core/hidden";
+import type { AccountId, Detail, Job, PrKey } from "./core/model";
 import { detailView, listView } from "./core/view";
 import type { ListInput, ListView, Row } from "./core/view";
 import { foldStack } from "./host/actions";
@@ -78,6 +79,8 @@ export default class Forge extends View {
   /** A PR to select once the store lists it, from the `select` prop. */
   private pending: string | null = null;
   private filter = "";
+  /** Accounts this copy hides, until it closes. */
+  private hidden: ReadonlySet<AccountId> = new Set();
   private typing = false;
   private width = Number.POSITIVE_INFINITY;
   /** What the last render drew from, and when. */
@@ -287,6 +290,7 @@ export default class Forge extends View {
       sharedForge().version(),
       focused()?.space,
       this.filter,
+      [...this.hidden].join(" "),
       readState().folds.join(" "),
       Math.floor(now / REDRAW_MS),
     ].join("\0");
@@ -308,6 +312,7 @@ export default class Forge extends View {
         busy: forge.accounts.busy(account.id),
       })),
       sections: config.sections,
+      hidden: this.hidden,
       spaces,
       focusedSpace: focused()?.space ?? null,
       pipelines: pipelineRefs(config, repos),
@@ -396,7 +401,14 @@ export default class Forge extends View {
       fetched: this.fetchedDetail()?.jobs ?? [],
       log: logKeys,
       help: this.help,
+      accounts: this.listed?.view.accounts.length ?? 0,
     };
+  }
+
+  /** Shows only `id`, or with `one` hides or shows just it. */
+  private pickAccount(view: ListView, id: AccountId, one: boolean): void {
+    const all = view.accounts.map((account) => account.id);
+    this.hidden = one ? toggleHidden(this.hidden, id) : showOnly(all, this.hidden, id);
   }
 
   private keyDown(
@@ -487,6 +499,12 @@ export default class Forge extends View {
       case "help":
         this.help = !this.help;
         return;
+      case "accounts": {
+        const id = command.index === null ? undefined : view.accounts[command.index]?.id;
+        if (id === undefined) this.hidden = new Set();
+        else this.pickAccount(view, id, false);
+        return;
+      }
       default:
         command satisfies never;
     }
@@ -583,7 +601,17 @@ export default class Forge extends View {
       .min_h(0)
       .track_focus(handles.focus)
       .on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched))
-      .child(header(view.accounts, this.dev ? fetchCount() : null, t))
+      .child(
+        header(
+          view.accounts,
+          (id, one, clickCx) => {
+            this.pickAccount(view, id, one);
+            clickCx.notify();
+          },
+          this.dev ? fetchCount() : null,
+          t,
+        ),
+      )
       .child(layout);
   }
 
