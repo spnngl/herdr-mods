@@ -1,6 +1,7 @@
 import { detailSource, prSource } from "./detail";
 import type { DetailSource } from "./detail";
-import type { Account, Listing, PullRequest } from "./model";
+import { controlled } from "./model";
+import type { Account, Detail, Job, Listing, PullRequest } from "./model";
 import { byTime, sorted } from "./sorted";
 import { targetOf } from "./target";
 import { actionable } from "./view";
@@ -10,6 +11,8 @@ import type { AccountInput, Row } from "./view";
 export const PREFETCH_PER_ACCOUNT = 15;
 /** Rows above and below the selection whose details are fetched ahead. */
 export const NEARBY = 2;
+/** Failing job logs read ahead per PR of yours. */
+export const PREFETCH_LOGS = 3;
 
 const wanted = (pr: PullRequest): boolean => actionable(pr) || pr.roles.includes("assignee");
 
@@ -41,4 +44,16 @@ export function nearbySources(
       if (source !== null) found.push(source);
     }
   return found;
+}
+
+/**
+ * The logs worth reading before they are opened: the failing jobs of your
+ * PR, those the forge serves a log for.
+ */
+export function logsAhead(source: DetailSource, detail: Detail): Job[] {
+  const { target } = source;
+  if (target.kind !== "pr" || !target.pr.roles.includes("author")) return [];
+  return detail.jobs
+    .filter((job) => job.state === "failure" && controlled(job))
+    .slice(0, PREFETCH_LOGS);
 }

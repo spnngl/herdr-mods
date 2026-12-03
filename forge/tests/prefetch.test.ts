@@ -1,8 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import type { PullRequest, Role } from "../src/core/model";
-import { NEARBY, PREFETCH_PER_ACCOUNT, nearbySources, prefetchSources } from "../src/core/prefetch";
+import { prSource } from "../src/core/detail";
+import type { CiState, Detail, Job, JobControl, PullRequest, Role } from "../src/core/model";
+import {
+  NEARBY,
+  PREFETCH_LOGS,
+  PREFETCH_PER_ACCOUNT,
+  logsAhead,
+  nearbySources,
+  prefetchSources,
+} from "../src/core/prefetch";
 import type { AccountInput } from "../src/core/view";
-import { MAIN, branchRow, fetched, gh, inboxRow, listing, pr, prRow } from "./rows";
+import { MAIN, REPO, branchRow, fetched, gh, inboxRow, listing, pr, prRow } from "./rows";
 
 const keysOf = (prs: readonly PullRequest[]): string[] =>
   prefetchSources(gh, listing(prs)).map((source) => source.key);
@@ -87,5 +95,44 @@ describe("nearbySources", () => {
     expect(nearbySources(accounts, mixed, mixed[2] ?? null).map((source) => source.key)).toEqual([
       "github.com/org/repo@main",
     ]);
+  });
+});
+
+const run = { kind: "run", repo: REPO, runId: 1, jobId: 1, playable: false } as const;
+const job = (id: string, state: CiState, control: JobControl = run): Job => ({
+  id,
+  name: id,
+  group: null,
+  state,
+  url: "",
+  control,
+});
+const detailWith = (jobs: readonly Job[]): Detail => ({ body: null, discussions: [], jobs });
+const logIds = (one: PullRequest, jobs: readonly Job[]): string[] =>
+  logsAhead(prSource(gh, one), detailWith(jobs)).map((found) => found.id);
+
+describe("logsAhead", () => {
+  const failing = ["a", "b", "c", "d"].map((id) => job(id, "failure"));
+
+  test("reads the failing jobs of your PR, up to the cap", () => {
+    expect(PREFETCH_LOGS).toBe(3);
+    expect(logIds(pr(1), [job("ok", "success"), ...failing])).toEqual(["a", "b", "c"]);
+  });
+
+  test("skips jobs whose log the forge does not serve", () => {
+    expect(logIds(pr(1), [job("x", "failure", { kind: "external" }), job("y", "failure")])).toEqual(
+      ["y"],
+    );
+  });
+
+  test("reads nothing for a PR that is not yours, nor for a branch", () => {
+    expect(logIds(pr(1, { roles: ["reviewer"] }), failing)).toEqual([]);
+    const branch = {
+      key: "b",
+      signature: "",
+      account: gh,
+      target: { kind: "branch", ref: MAIN.ref },
+    } as const;
+    expect(logsAhead(branch, detailWith(failing))).toEqual([]);
   });
 });

@@ -46,7 +46,8 @@ same one, and a restart posts nothing old. The selected row → its target
 (`core/target.ts`: account, PR, branch or inbox item) → its detail and job
 logs, and the writes it offers. Details are also fetched ahead, two at a
 time and only while Herdr is visible (`core/prefetch.ts`): the rows around
-each selection, and the PRs that wait on you or are assigned to you. A key press → an `Action` (`core/actions.ts`: armed, running,
+each selection, the PRs that wait on you or are assigned to you, and the
+failing job logs of your PRs (which the Fix CI prompt then reuses). A key press → an `Action` (`core/actions.ts`: armed, running,
 done or failed) → host runs it (a forge write, or a checkout and agent
 handoff in a space) → refresh.
 
