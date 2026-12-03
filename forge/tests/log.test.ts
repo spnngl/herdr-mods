@@ -1,11 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { LOG_LINES, keepTail, logLines, logView } from "../src/core/log";
+import { LOG_LINES, keepTail, logLines, logView, writing } from "../src/core/log";
+import { CI_STATES } from "../src/core/model";
 import type { ForgeError, LogResult } from "../src/core/model";
 
 const ESC = "\u001B";
 /** A GitLab runner's stamp of a line, for stream O (stdout) or E (stderr). */
 const stamp = (stream: string) => `2026-12-02T21:13:03.641558Z 00${stream}`;
+
+describe("writing", () => {
+  test.each(CI_STATES)("a %s job", (state) => {
+    const still: readonly string[] = ["queued", "running"];
+    expect(writing({ state })).toBe(still.includes(state));
+  });
+});
 
 describe("logLines", () => {
   test("drops colors, timestamps, the byte order mark and group ends", () => {

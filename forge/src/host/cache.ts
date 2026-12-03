@@ -1,4 +1,5 @@
 import { CACHE_PREFIX, cacheKey, cacheText, parseCache } from "../core/cache";
+import { cachedSources } from "../core/prefetch";
 import type { AccountCache, Entry } from "../core/cache";
 import type { Account, AccountId } from "../core/model";
 import type { EntryState } from "../core/store";
@@ -45,11 +46,17 @@ const stamp = ({ listing, details, logs }: AccountCache): string =>
 
 function restore(account: Account, now: number): void {
   const cache = parseCache(localStorage.getItem(cacheKey(account.id)));
-  const { details, logs } = sharedDetails();
+  const loader = sharedDetails();
+  const { details, logs } = loader;
   const { listing } = cache;
   // Signed by no query: shown at once, and loaded again at once.
   if (listing !== null) sharedForge().accounts.seed(account.id, listing.value, listing.at, "");
   for (const one of cache.details) details.seed(one.key, one.value, one.at, one.signature);
+  // Else the loader's first poll forgets what it was not asked for.
+  if (listing !== null) {
+    const keys = new Set(cache.details.map((one) => one.key));
+    loader.keep(cachedSources(account, listing.value, keys));
+  }
   for (const one of cache.logs)
     logs.seed(one.key, { kind: "text", text: one.value }, one.at, one.signature);
   written.set(account.id, { at: now, stamp: stamp(cache) });

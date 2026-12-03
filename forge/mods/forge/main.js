@@ -6830,6 +6830,8 @@ function detailView(row, pr, now) {
 
 // src/core/log.ts
 var LOG_LINES = 300;
+var LIVE_LOG_MS = 15000;
+var writing = (job) => job.state === "running" || job.state === "queued";
 var ANSI = /\u001B\[[0-?]*[ -/]*[@-~]/g;
 var TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?/;
 var RUNNER_STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z [0-9a-f]{2}[EO]([ +])/;
@@ -7446,6 +7448,7 @@ var NEARBY = 2;
 var PREFETCH_LOGS = 3;
 var wanted = (pr) => actionable(pr) || pr.roles.includes("assignee");
 var prefetchSources = (account, listing) => sorted(listing.prs.filter((pr) => wanted(pr)), (a, b) => byTime(b.updatedAt, a.updatedAt)).slice(0, PREFETCH_PER_ACCOUNT).map((pr) => prSource(account, pr));
+var cachedSources = (account, listing, keys) => listing.prs.filter((pr) => keys.has(pr.key)).map((pr) => prSource(account, pr));
 function nearbySources(accounts, rows, selected) {
   if (selected === null)
     return [];
@@ -10244,9 +10247,12 @@ function createDetailLoader() {
     const { account } = source;
     const key = logKey2(source.key, job);
     const ports = { http: sharedForge().http(account), fetch: herdrFetch, exec: herdrExec };
+    const now = shownValue(details.state(source.key))?.jobs.find((one) => one.id === job.id) ?? job;
+    const live = writing(now);
     return {
       key,
-      signature: signed(key, ""),
+      signature: signed(key, live ? "writing" : ""),
+      ...live ? { maxAgeMs: LIVE_LOG_MS } : {},
       background,
       load: async () => ok(keepTail(await adapterFor(account.forge).log(account, ports, job)))
     };
@@ -10288,6 +10294,9 @@ function createDetailLoader() {
     },
     refresh(key) {
       refreshes.set(key, (refreshes.get(key) ?? 0) + 1);
+    },
+    keep(sources) {
+      kept = byKey([...kept, ...sources]).slice(0, KEPT);
     },
     held: () => held
   };
@@ -10606,12 +10615,17 @@ var stamp = ({ listing, details, logs }) => [listing, ...details, ...logs].map((
 `);
 function restore(account, now) {
   const cache = parseCache(localStorage.getItem(cacheKey(account.id)));
-  const { details, logs } = sharedDetails();
+  const loader = sharedDetails();
+  const { details, logs } = loader;
   const { listing } = cache;
   if (listing !== null)
     sharedForge().accounts.seed(account.id, listing.value, listing.at, "");
   for (const one of cache.details)
     details.seed(one.key, one.value, one.at, one.signature);
+  if (listing !== null) {
+    const keys = new Set(cache.details.map((one) => one.key));
+    loader.keep(cachedSources(account, listing.value, keys));
+  }
   for (const one of cache.logs)
     logs.seed(one.key, { kind: "text", text: one.value }, one.at, one.signature);
   written.set(account.id, { at: now, stamp: stamp(cache) });
