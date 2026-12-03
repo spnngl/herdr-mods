@@ -9885,6 +9885,10 @@ function toasts(events) {
     }
   ];
 }
+function reported(state, account, listing, wanted, accounts) {
+  const { events, seen } = transitions(state.seen[account], listing, wanted);
+  return { state: withSeen(state, account, seen, accounts), toasts: toasts(events) };
+}
 function badgeText(badge, listings) {
   if (badge === "off")
     return null;
@@ -9932,9 +9936,9 @@ function updateState(change) {
 
 // src/host/notify.ts
 function reportListing(account, listing, wanted, accounts) {
-  const { events, seen } = transitions(readState().seen[account], listing, wanted);
-  updateState((state) => withSeen(state, account, seen, accounts));
-  for (const toast of toasts(events))
+  const report = reported(readState(), account, listing, wanted, accounts);
+  updateState(() => report.state);
+  for (const toast of report.toasts)
     notify(toast);
 }
 var shownBadge = null;
