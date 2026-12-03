@@ -25,18 +25,12 @@ import { all, err, ok } from "../result";
 import type { Result } from "../result";
 import type { Adapter } from "./adapter";
 import { byTime, sorted } from "../sorted";
-import { call, chunked, numbered, pages, send } from "./rest";
+import { call, chunked, forgetOld, numbered, pages, send } from "./rest";
 
 /** Items per page: Forgejo's default most. */
 const PAGE = 50;
 /** PRs whose details are read at once, so a first poll does not flood the forge. */
 const BATCH = 10;
-/**
- * How long a PR's details and a commit's statuses are kept. A new commit,
- * review or comment bumps the PR's `updated_at` and refetches it at once;
- * this catches what does not, such as the base moving under it.
- */
-const MAX_AGE = 600_000;
 /** A commit with no status yet is asked again this long: CI posts a moment after the push. */
 const STATUS_GRACE = 600_000;
 /** Open PRs of a repo looked through for a branch's PR. */
@@ -315,11 +309,6 @@ async function inBatches<T, U>(
   return ok(done);
 }
 
-/** Drops what is too old to be used again: it is read afresh, and the cache does not grow. */
-function prune(cache: Map<string, { readonly at: number }>, at: number): void {
-  for (const [key, entry] of cache) if (at - entry.at >= MAX_AGE) cache.delete(key);
-}
-
 /** What `complete` starts from: a search hit, or a PR already read. */
 type Found =
   | {
@@ -336,7 +325,7 @@ type Found =
  * again only for what may have changed: a PR whose `updated_at` moved (a
  * push, review or comment does that), statuses still pending, a commit with
  * no status yet while its PR is young (CI posts a moment after the push),
- * and anything older than `MAX_AGE`.
+ * and anything older than `KEPT_MS`.
  */
 export function createForgejo(now: () => number): Adapter {
   const pulls = new Map<string, PullEntry>();
@@ -345,8 +334,8 @@ export function createForgejo(now: () => number): Adapter {
   /** The time of a poll, once what is too old is forgotten. */
   function pollAt(): number {
     const at = now();
-    prune(pulls, at);
-    prune(statuses, at);
+    forgetOld(pulls, at);
+    forgetOld(statuses, at);
     return at;
   }
 

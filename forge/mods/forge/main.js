@@ -7728,6 +7728,12 @@ async function send(http, headers, method, url, body) {
 }
 var chunked = (items, size) => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
 var MAX_PAGES = 4;
+var KEPT_MS = 600000;
+function forgetOld(cache, at) {
+  for (const [key, entry] of cache)
+    if (at - entry.at >= KEPT_MS)
+      cache.delete(key);
+}
 var PageInfoSchema = object({ hasNextPage: boolean2(), endCursor: string2().nullable() }).transform((info) => info.hasNextPage ? info.endCursor : null);
 async function pages(read) {
   const items = [];
@@ -7759,7 +7765,6 @@ var byAlias = (asked) => asked.flatMap(([chunk, answer]) => chunk.map((item, i) 
 // src/core/forges/forgejo.ts
 var PAGE = 50;
 var BATCH = 10;
-var MAX_AGE = 600000;
 var STATUS_GRACE = 600000;
 var BRANCH_PULLS = 50;
 var ROLE_FLAGS = {
@@ -7951,18 +7956,13 @@ async function inBatches(items, work) {
   }
   return ok(done);
 }
-function prune(cache, at) {
-  for (const [key, entry] of cache)
-    if (at - entry.at >= MAX_AGE)
-      cache.delete(key);
-}
 function createForgejo(now) {
   const pulls = new Map;
   const statuses = new Map;
   function pollAt() {
     const at = now();
-    prune(pulls, at);
-    prune(statuses, at);
+    forgetOld(pulls, at);
+    forgetOld(statuses, at);
     return at;
   }
   async function pullOf(account, http, key, found, at) {
@@ -8243,7 +8243,7 @@ var SEARCHES = {
 var SEARCH_QUERY = `query($q: String!, $after: String) {
   search(type: ISSUE, query: $q, first: ${SEARCH_PAGE}, after: $after) {
     pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest { id } }
+    nodes { ... on PullRequest { id updatedAt } }
   }
 }`;
 var PR_FIELDS = `      id number title url isDraft updatedAt
@@ -8299,7 +8299,7 @@ var BRANCH_DETAIL_QUERY = `query($o: String!, $n: String!, $b: String!) {
 var SearchSchema = object({
   search: object({
     pageInfo: PageInfoSchema,
-    nodes: array(object({ id: string2() }))
+    nodes: array(object({ id: string2(), updatedAt: string2() }))
   })
 });
 var PrNodeSchema = object({
@@ -8455,7 +8455,7 @@ var search = (account, http, role) => pages(async (after) => {
   if (!answer.ok)
     return answer;
   const { nodes, pageInfo } = answer.value.search;
-  return ok({ items: nodes.map((node) => node.id), next: pageInfo });
+  return ok({ items: nodes, next: pageInfo });
 });
 function toCi2(rollup, url) {
   if (rollup === null || rollup === undefined)
@@ -8501,22 +8501,44 @@ function toPullRequest2(account, node, roles) {
     unread: 0
   };
 }
-async function pullRequests(account, http, roles) {
+function settled(node, at) {
+  if (node.mergeable === "UNKNOWN")
+    return false;
+  const rollup = node.commits.nodes[0]?.commit.statusCheckRollup;
+  if (rollup === null || rollup === undefined)
+    return at - Date.parse(node.updatedAt) >= KEPT_MS;
+  return rollup.state !== "PENDING" && rollup.state !== "EXPECTED";
+}
+async function pullRequests(account, http, roles, kept, at) {
   const found = await Promise.all(roles.map((role) => search(account, http, role)));
-  const rolesById = new Map;
-  for (const [i, ids] of found.entries()) {
-    if (!ids.ok)
-      return ids;
+  const hits = new Map;
+  for (const [i, answer] of found.entries()) {
+    if (!answer.ok)
+      return answer;
     const role = roles[i];
     if (role === undefined)
       continue;
-    for (const id of ids.value)
-      rolesById.set(id, (rolesById.get(id) ?? new Set).add(role));
+    for (const { id, updatedAt } of answer.value)
+      hits.set(id, { updatedAt, roles: (hits.get(id)?.roles ?? new Set).add(role) });
   }
-  const answers = await inChunks([...rolesById.keys()], NODES_CHUNK, (ids) => graphql(account, http, NODES_QUERY, { ids }, NodesSchema));
+  const keyOf = (id) => `${account.id}\x00${id}`;
+  const stale = [...hits].filter(([id, hit]) => {
+    const known = kept.get(keyOf(id));
+    return known === undefined || known.node.updatedAt !== hit.updatedAt || !settled(known.node, at);
+  }).map(([id]) => id);
+  const answers = await inChunks(stale, NODES_CHUNK, (ids) => graphql(account, http, NODES_QUERY, { ids }, NodesSchema));
   if (!answers.ok)
     return answers;
-  return ok(answers.value.flatMap(([, answer]) => answer.nodes.flatMap((node) => node === null ? [] : [toPullRequest2(account, node, rolesById.get(node.id) ?? new Set)])));
+  for (const id of stale)
+    kept.delete(keyOf(id));
+  for (const [, answer] of answers.value)
+    for (const node of answer.nodes)
+      if (node !== null)
+        kept.set(keyOf(node.id), { at, node });
+  return ok([...hits].flatMap(([id, hit]) => {
+    const known = kept.get(keyOf(id));
+    return known === undefined ? [] : [toPullRequest2(account, known.node, hit.roles)];
+  }));
 }
 var PR_STATE = { OPEN: "open", MERGED: "merged", CLOSED: "closed" };
 async function states(account, http, prs) {
@@ -8793,47 +8815,53 @@ async function markRead(account, http, threads) {
   return answers.find((answer) => !answer.ok) ?? ok(undefined);
 }
 var runApi = (account, job) => `${repoApi2(account, job.control.repo)}/actions`;
-var github = {
-  async list(account, http, query) {
-    const [prs, items] = await Promise.all([
-      pullRequests(account, http, query.roles),
-      query.inbox ? inbox(account, http) : Promise.resolve(ok([]))
-    ]);
-    if (!prs.ok)
-      return prs;
-    if (!items.ok)
-      return items;
-    return ok({ prs: prs.value, inbox: items.value });
-  },
-  branchPrs,
-  states,
-  branchCi,
-  detail,
-  branchDetail,
-  log,
-  merge: merge2,
-  async approve(account, http, pr) {
-    return send(http, HEADERS2, "POST", `${repoApi2(account, pr.repo)}/pulls/${pr.number}/reviews`, {
-      event: "APPROVE",
-      commit_id: pr.head.sha
-    });
-  },
-  async comment(account, http, pr, body) {
-    return send(http, HEADERS2, "POST", `${repoApi2(account, pr.repo)}/issues/${pr.number}/comments`, {
-      body
-    });
-  },
-  markRead,
-  async retry(account, http, job, scope) {
-    const path = scope === "failed" ? `runs/${job.control.runId}/rerun-failed-jobs` : `jobs/${job.control.jobId}/rerun`;
-    return send(http, HEADERS2, "POST", `${runApi(account, job)}/${path}`);
-  },
-  async cancel(account, http, job) {
-    return send(http, HEADERS2, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
-  },
-  play: async () => err({ kind: "http", status: 501, message: "GitHub has no manual jobs to start" }),
-  pullRef: (number) => `refs/pull/${number}/head`
-};
+function createGithub(now) {
+  const kept = new Map;
+  return {
+    async list(account, http, query) {
+      const at = now();
+      forgetOld(kept, at);
+      const [prs, items] = await Promise.all([
+        pullRequests(account, http, query.roles, kept, at),
+        query.inbox ? inbox(account, http) : Promise.resolve(ok([]))
+      ]);
+      if (!prs.ok)
+        return prs;
+      if (!items.ok)
+        return items;
+      return ok({ prs: prs.value, inbox: items.value });
+    },
+    branchPrs,
+    states,
+    branchCi,
+    detail,
+    branchDetail,
+    log,
+    merge: merge2,
+    async approve(account, http, pr) {
+      return send(http, HEADERS2, "POST", `${repoApi2(account, pr.repo)}/pulls/${pr.number}/reviews`, {
+        event: "APPROVE",
+        commit_id: pr.head.sha
+      });
+    },
+    async comment(account, http, pr, body) {
+      return send(http, HEADERS2, "POST", `${repoApi2(account, pr.repo)}/issues/${pr.number}/comments`, {
+        body
+      });
+    },
+    markRead,
+    async retry(account, http, job, scope) {
+      const path = scope === "failed" ? `runs/${job.control.runId}/rerun-failed-jobs` : `jobs/${job.control.jobId}/rerun`;
+      return send(http, HEADERS2, "POST", `${runApi(account, job)}/${path}`);
+    },
+    async cancel(account, http, job) {
+      return send(http, HEADERS2, "POST", `${runApi(account, job)}/runs/${job.control.runId}/cancel`);
+    },
+    play: async () => err({ kind: "http", status: 501, message: "GitHub has no manual jobs to start" }),
+    pullRef: (number) => `refs/pull/${number}/head`
+  };
+}
+var github = createGithub(Date.now);
 
 // src/core/forges/gitlab.ts
 var PAGE2 = 50;

@@ -116,11 +116,12 @@ Each with the reason it holds. Change one only with the user.
   success or `r` resets it. `fetch` returns no headers (no ETag, no
   rate-limit headers), so backoff is the only protection. Polls run only
   while a copy lives: a closed overlay stops them, a tab or panel keeps them.
-- **Listing per forge** (`forge/docs/api-map.md`): GitHub searches ids per
-  role, then reads PRs 10 at a time, because GitHub cuts a query at 10 s.
-  GitLab lists per role in GraphQL plus to-dos, under its complexity limit.
-  Forgejo searches per role in REST and rereads a PR only when its
-  `updated_at` moves.
+- **Listing per forge** (`forge/docs/api-map.md`): GitHub searches ids and
+  update times per role, then reads PRs 10 at a time, because GitHub cuts a
+  query at 10 s. GitLab lists per role in GraphQL plus to-dos, under its
+  complexity limit. Forgejo searches per role in REST. GitHub and Forgejo
+  reread a PR only when its update time moves, its CI is still running, or
+  they read it over 10 minutes ago (`KEPT_MS`).
 - **Inbox is the forge's own:** GitHub notifications, GitLab to-dos, Forgejo
   notifications.
 - **Stacks are derived** from bases and heads, not from a forge feature, so
