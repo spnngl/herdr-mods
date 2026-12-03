@@ -1,13 +1,29 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { PrKeySchema } from "../src/core/model";
-import { EMPTY_STATE, MAX_FOLDS, parseState, toggleFold, withMergeMethod } from "../src/core/state";
+import { AccountIdSchema, PrKeySchema } from "../src/core/model";
+import {
+  EMPTY_STATE,
+  MAX_FOLDS,
+  parseState,
+  toggleFold,
+  withMergeMethod,
+  withSeen,
+} from "../src/core/state";
 
 const valid = {
   version: 1,
   mergeMethods: { "github.com/a/b": "merge", "github.com/o/r": "squash", "ghe.io/x/y": "rebase" },
   folds: ["gh:o/r!12", "gh-oss:a/b/c!7"],
+  seen: {
+    gh: {
+      prs: { "gh:o/r!12": { ci: "failure", review: "approved", reviewer: false } },
+      inbox: ["1", "2"],
+    },
+    lab: { prs: { "lab:g/p!3": { ci: null, review: "none", reviewer: true } }, inbox: [] },
+  },
 };
+
+const SEEN_PR = { ci: "success", review: "none", reviewer: false };
 
 describe("parseState", () => {
   test("reads a valid value", () => {
@@ -24,6 +40,17 @@ describe("parseState", () => {
     ["a fold key with a capital", { ...valid, folds: ["Gh:o/r!1"] }],
     ["a fold key with a suffix", { ...valid, folds: ["gh:o/r!1x"] }],
     ["a fold key with number 0", { ...valid, folds: ["gh:o/r!0"] }],
+    ["a bad account id", { ...valid, seen: { Gh: { prs: {}, inbox: [] } } }],
+    ["a bad seen PR key", { ...valid, seen: { gh: { prs: { "o/r#1": SEEN_PR }, inbox: [] } } }],
+    [
+      "an unknown CI state",
+      { ...valid, seen: { gh: { prs: { "gh:o/r!1": { ...SEEN_PR, ci: "red" } }, inbox: [] } } },
+    ],
+    [
+      "an unknown review",
+      { ...valid, seen: { gh: { prs: { "gh:o/r!1": { ...SEEN_PR, review: "ok" } }, inbox: [] } } },
+    ],
+    ["seen without its inbox", { ...valid, seen: { gh: { prs: {} } } }],
   ])("gives the empty state when %s", (_name, value) => {
     expect(parseState(value)).toEqual(EMPTY_STATE);
   });
@@ -73,5 +100,22 @@ describe("toggleFold", () => {
     expect(state.folds).toHaveLength(MAX_FOLDS);
     expect(state.folds[0]).toBe(foldKey(3));
     expect(state.folds.at(-1)).toBe(foldKey(MAX_FOLDS + 2));
+  });
+});
+
+describe("withSeen", () => {
+  const account = AccountIdSchema.parse("gh");
+  const seen = { prs: {}, inbox: ["1"] };
+
+  test("remembers what an account showed, and reads back", () => {
+    const state = withSeen(EMPTY_STATE, account, seen);
+    expect<unknown>(state.seen).toEqual({ gh: seen });
+    expect(parseState(state)).toEqual(state);
+  });
+
+  test("returns the same state when nothing changes, so nothing is written", () => {
+    const state = withSeen(EMPTY_STATE, account, seen);
+    expect(withSeen(state, account, { prs: {}, inbox: ["1"] })).toBe(state);
+    expect(withSeen(state, account, { prs: {}, inbox: [] })).not.toBe(state);
   });
 });

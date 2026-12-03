@@ -331,6 +331,42 @@ describe("fetchListing", () => {
       expect(gone.ok && gone.value.restacks).toEqual([]);
     });
 
+    test("reports your PRs gone since that the forge says were merged", async () => {
+      const others = stackPr(4, "main", { roles: ["reviewer"] });
+      const states = new Map<PrKey, PrState>([
+        [stackPr(1, "main").key, "merged"],
+        [stackPr(2, "main").key, "closed"],
+        [others.key, "merged"],
+      ]);
+      const { fake, asked } = stacked([stackPr(3, "main")], states);
+      const found = await fetchListing(
+        fake,
+        gh,
+        http,
+        quiet,
+        listingOf([stackPr(1, "main"), stackPr(2, "main"), stackPr(3, "main"), others]),
+      );
+      expect(asked).toEqual([[1, 2]]);
+      expect(found.ok && found.value.merged).toEqual([stackPr(1, "main")]);
+    });
+
+    test("asks once about a gone PR that is both a parent and yours", async () => {
+      const parent = stackPr(1, "main", { roles: ["author"] });
+      const { fake, asked } = stacked(
+        [stackPr(2, "b1")],
+        new Map<PrKey, PrState>([[parent.key, "merged"]]),
+      );
+      const found = await fetchListing(
+        fake,
+        gh,
+        http,
+        quiet,
+        listingOf([parent, stackPr(2, "b1")]),
+      );
+      expect(asked).toEqual([[1]]);
+      expect(found.ok && found.value.merged).toEqual([parent]);
+    });
+
     test("fails when the states fail", async () => {
       const { fake } = adapter({
         list: async () => ok({ prs: [stackPr(2, "b1")], inbox: [] }),

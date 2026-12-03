@@ -139,8 +139,14 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
 - `notify({title, body, level, timeout, icon, action: {name, args}})` posts an
   in-app toast (the replaceable `toast` mod). Clicking it runs
   `run(action.name, action.args ?? {})` (`mods/toast/main.js:31` in the app
-  home). It is not a system notification.
+  home). It is not a system notification. Toasts stack, newest at the
+  bottom, and leave after a few seconds unless `timeout` says otherwise.
 - While the window is hidden only the macOS dock badge (`setBadge`) is seen.
+  The last `setBadge` call wins, whichever mod made it, so a mod with
+  nothing to count should not call it; `null` or `""` clears it. It does not
+  outlive the app (`herdr.d.ts`).
+- A host call made from a store's load (not from a render) posts toasts
+  fine: forge notifies from the listing's fetch.
 
 ## Storage
 

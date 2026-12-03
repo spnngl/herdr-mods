@@ -14,7 +14,9 @@ import type { Http } from "../core/ports";
 import { createStore, shownValue } from "../core/store";
 import type { Copy, Store } from "../core/store";
 import type { SpaceInput } from "../core/view";
+import { badgeText } from "../core/notify";
 import { herdrExec, herdrFetch } from "./herdr";
+import { reportListing, showBadge } from "./notify";
 
 /** A space's git is read again this often, and when its branch changes. */
 const SPACE_MAX_AGE = 5 * 60_000;
@@ -97,6 +99,12 @@ function createForge(): Forge {
     },
     http: (account) => authedHttp(herdrFetch, tokens, account),
     poll(copy, current, { now, visible, force }) {
+      showBadge(
+        badgeText(
+          current.badge,
+          current.accounts.flatMap((account) => shownValue(accounts.state(account.id)) ?? []),
+        ),
+      );
       const folders = new Map(
         herdrSpaces()
           .filter(({ folder }) => folder !== "")
@@ -129,14 +137,17 @@ function createForge(): Forge {
             {
               key: account.id,
               signature: JSON.stringify(query),
-              load: () =>
-                fetchListing(
+              load: async () => {
+                const listing = await fetchListing(
                   adapterFor(account.forge),
                   account,
                   authedHttp(herdrFetch, tokens, account),
                   query,
                   shownValue(accounts.state(account.id)),
-                ),
+                );
+                if (listing.ok) reportListing(account.id, listing.value, current.notify);
+                return listing;
+              },
             },
           ];
         }),
