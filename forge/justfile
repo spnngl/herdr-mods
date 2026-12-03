@@ -43,6 +43,16 @@ app *args:
 fixture:
     bun scripts/fixture.ts
 
+# Run an account of the config (forge.dev.json by default) against its live
+# forge, read-only: list, first detail, first job log, and every request.
+live account config="forge.dev.json":
+    bun scripts/live.ts {{ account }} {{ config }}
+
+# Start a throwaway Forgejo on localhost:3300, seeded with PRs, reviews and
+# statuses; tokens in .dev/forgejo-token*. Replaces the container each time.
+forgejo:
+    sh scripts/forgejo.sh
+
 # Install the mod into your real setup. Use it once M1 works. Herdr loads a
 # symlinked mod at start only: restart Herdr after `just forge build`.
 link:

@@ -10,20 +10,9 @@ import { github } from "../src/core/forges/github";
 import { authedHttp } from "../src/core/http";
 import { AccountIdSchema, ROLES } from "../src/core/model";
 import type { Account } from "../src/core/model";
-import type { Exec, Fetch } from "../src/core/ports";
-import { err, ok } from "../src/core/result";
+import { exec, fetchThen } from "./ports";
 
 const OUT = new URL("../tests/fixtures/github/list.json", import.meta.url);
-
-const exec: Exec = async (command, args, { timeout }) => {
-  const child = Bun.spawn([command, ...args], { stdout: "pipe", stderr: "pipe", timeout });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  return ok({ code, stdout, stderr });
-};
 
 interface Exchange {
   readonly request: { readonly method: string; readonly url: string; readonly body: unknown };
@@ -32,32 +21,19 @@ interface Exchange {
 const exchanges: Exchange[] = [];
 
 // Records below the auth layer, without the headers: they carry the token.
-const fetch: Fetch = async (request) => {
-  try {
-    const response = await globalThis.fetch(request.url, {
-      method: request.method,
-      headers: request.headers,
-      ...(request.body === undefined ? {} : { body: request.body }),
-    });
-    const text = await response.text();
-    if (!text.startsWith("{") && !text.startsWith("[")) {
-      throw new Error(
-        `${request.method} ${request.url} answered ${response.status}: ${text.slice(0, 300)}`,
-      );
-    }
-    exchanges.push({
-      request: {
-        method: request.method,
-        url: request.url,
-        body: request.body === undefined ? null : JSON.parse(request.body),
-      },
-      response: { status: response.status, body: JSON.parse(text) },
-    });
-    return ok({ status: response.status, text });
-  } catch (error) {
-    return err(String(error));
+const fetch = fetchThen((request, status, text) => {
+  if (!text.startsWith("{") && !text.startsWith("[")) {
+    throw new Error(`${request.method} ${request.url} answered ${status}: ${text.slice(0, 300)}`);
   }
-};
+  exchanges.push({
+    request: {
+      method: request.method,
+      url: request.url,
+      body: request.body === undefined ? null : JSON.parse(request.body),
+    },
+    response: { status, body: JSON.parse(text) },
+  });
+});
 
 const account: Account = {
   id: AccountIdSchema.parse("gh"),
