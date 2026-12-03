@@ -9,8 +9,6 @@ Herdr mods, one share folder per mod (`forge/` so far).
 - `docs/platform.md`: what Herdr gives a mod (exec, fetch, props, storage,
   timers, layout), with sources. Read before using a Herdr API.
 - `forge/docs/api-map.md`: endpoints per forge. Read before calling a forge.
-- `PLAN.mod.md`, when present (local, gitignored): the forge plan. Its steps
-  are the work queue; its Decisions change only through the user.
 
 Herdr's source is the truth: `~/src/github.com/herdrdev/herdr-app` and
 `herdr-core` beside it. Cite `file:line`. Record each behaviour you verify in
@@ -32,7 +30,10 @@ the app in `docs/platform.md`.
 ## Rules
 
 - `forge/mods/forge/main.js` is generated: edit `forge/src`, run
-  `just forge build`, commit both.
+  `just forge build`, commit both. Bump `.bun-version` and rebuild in one
+  commit.
+- Keep the bundle's top level free of side effects: hot reload runs it
+  again.
 - Code follows the `ts-coding` skill (spnngl/agent-skills): strict types, no
   `any`, casts or `!`.
 - Every parser of outside data gets table tests and a `fast-check` property:
@@ -40,7 +41,8 @@ the app in `docs/platform.md`.
   90% or more.
 - `just mutate` (nightly in CI) stays at 90% or more: a surviving mutant is
   a missing test, unless it is equivalent.
-- `types/` is Herdr's, copied by `just types` after a Herdr update.
+- `types/` is Herdr's, copied by `just types` after a Herdr update. A type
+  error there is an API change to read, not one to cast away.
 - Dependencies are pinned exactly. `typescript` and `oxlint-tsgolint` move
   together: the linter embeds the compiler.
 - A CLI run only from a justfile goes in `knip.jsonc` `ignoreDependencies`:

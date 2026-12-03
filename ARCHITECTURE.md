@@ -20,7 +20,7 @@ file. The bundle is committed, so installing a mod needs no toolchain.
 
 ## forge layers
 
-`forge/src/`, filled in step by step; the rules hold from the first file.
+`forge/src/`:
 
 - `core/`: pure. Domain types, Zod parsers, forge adapters, view models
   (what each row and detail pane shows, sorted and filtered). Reaches the
@@ -68,3 +68,59 @@ handoff in a space) → refresh.
   lands in a local `pr/N` branch, never pushed.
 - The bundle imports only what Herdr provides and uses no Node
   (`forge/tests/bundle.test.ts`). A rebuild equals the committed bytes.
+
+## Decisions
+
+Each with the reason it holds. Change one only with the user.
+
+- **TypeScript, bundled with Zod into one `main.js`.** Herdr loads only
+  `mods/<name>/main.js` (herdr-app `src/mods.rs:421`) and QuickJS strips no
+  types. The bundle is committed unminified: installing needs no toolchain,
+  and diffs stay readable. `.bun-version` pins bun so CI's rebuild matches
+  the bytes.
+- **`strictNullChecks` on**, though Herdr's own `jsconfig.json` turns it off
+  for views that fill loose fields in `init()`. A forge view holds one
+  union-typed `state` field instead.
+- **Three ways to show forge:** an overlay window (`mod.open`), a tab
+  (`tab.new`), a side column in a cloned layout. Not inside Herdr's `panel`:
+  the tab row hides a child it does not know on a space switch, and a hidden
+  node gets no mod command. Herdr never updates a cloned layout: an accepted
+  cost.
+- **Accounts:** several per forge and per host. Every item carries its
+  account, and every action uses it. A repo no listed PR names (a space's,
+  a `watch` entry) goes to the first account on its host whose `repos` globs
+  match, else the first on the host (`core/links.ts`).
+- **Auth: `token_command`, run locally**, without a terminal, 10 s timeout.
+  The token is cached in memory and asked again once after a 401. A failed
+  command is `auth_command`, apart from the forge rejecting the token, so
+  "gh is logged out" reads differently. `exec` has no env or stdin: a token
+  never goes into an argv.
+- **Config: `forge.json` in the app home**, read again on change
+  (`watchFolder(appHome())`). An invalid file shows `z.prettifyError`'s text,
+  never a crash.
+- **State in `shared("forge.state")`, not `localStorage`.** `localStorage` is
+  kept per mod and props, so window, tab and panel would each remember and
+  each toast. An invalid value reads as empty state.
+- **Polling:** `poll_seconds` while the window is visible,
+  `poll_hidden_seconds` when not, same query (toasts and badge stay right).
+  An account in error retries after 60 s, then 2, 4, 8 min, at most 15; a
+  success or `r` resets it. `fetch` returns no headers (no ETag, no
+  rate-limit headers), so backoff is the only protection. Polls run only
+  while a copy lives: a closed overlay stops them, a tab or panel keeps them.
+- **Listing per forge** (`forge/docs/api-map.md`): GitHub searches ids per
+  role, then reads PRs 10 at a time, because GitHub cuts a query at 10 s.
+  GitLab lists per role in GraphQL plus to-dos, under its complexity limit.
+  Forgejo searches per role in REST and rereads a PR only when its
+  `updated_at` moves.
+- **Inbox is the forge's own:** GitHub notifications, GitLab to-dos, Forgejo
+  notifications.
+- **Stacks are derived** from bases and heads, not from a forge feature, so
+  they work the same on all three.
+- **Writes that cannot be taken back ask twice** (merge, approve, re-run,
+  cancel, start: a second press within 4 s); comment and mark read do not.
+  A merge sends the head SHA: a PR that moved is refused, not merged.
+- **Handoff goes through Herdr's shipped `worktree` mod**, so worktrees land
+  where the user's Herdr puts them. The agent gets the prompt as its last
+  argument.
+- **Remote spaces:** git runs on the space's machine. `token_command`,
+  `ssh -G`, every forge request and `clones` stay local.
