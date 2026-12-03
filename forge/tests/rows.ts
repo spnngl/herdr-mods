@@ -16,7 +16,7 @@ export function pr(number: number, fields: Partial<PullRequest> = {}): PullReque
     account: gh.id,
     id: `id${number}`,
     number,
-    numberLabel: `#${number}`,
+    forge: "github",
     title: `Title ${number}`,
     url: `https://github.com/org/repo/pull/${number}`,
     author: "me",
