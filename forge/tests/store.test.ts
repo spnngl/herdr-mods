@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { err, ok } from "../src/core/result";
 import type { Result } from "../src/core/result";
-import { COPY_TIMEOUT, createStore, nextRetry } from "../src/core/store";
+import { COPY_TIMEOUT, FLIGHT_TIMEOUT, createStore, nextRetry } from "../src/core/store";
 import type { Job } from "../src/core/store";
 
 type Answer = Result<string, string>;
@@ -211,6 +211,20 @@ describe("createStore", () => {
     store.tick(first, COPY_TIMEOUT);
     store.poll({}, [a], at(COPY_TIMEOUT + 1));
     expect(calls).toHaveLength(1);
+  });
+
+  test("restarts a live copy's flight that never answers", async () => {
+    const { store, calls, at, a } = harness();
+    const copy = {};
+    store.poll(copy, [a], at(0));
+    store.poll(copy, [a], at(FLIGHT_TIMEOUT - 1));
+    expect(calls).toHaveLength(1);
+    store.poll(copy, [a], at(FLIGHT_TIMEOUT));
+    expect(calls).toHaveLength(2);
+    await calls[0]?.answer(ok("late"));
+    expect(store.busy("a")).toBe(true);
+    await calls[1]?.answer(ok("v"));
+    expect(store.state("a")).toMatchObject({ status: "ok", value: "v" });
   });
 
   test("restarts a gone copy's flight and ignores its late answer", async () => {
