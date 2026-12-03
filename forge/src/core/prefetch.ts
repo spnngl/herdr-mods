@@ -1,6 +1,6 @@
-import { detailSource, prSource } from "./detail";
+import { branchSource, detailSource, prSource } from "./detail";
 import type { DetailSource } from "./detail";
-import { controlled } from "./model";
+import { branchKey, controlled } from "./model";
 import type { Account, Detail, Job, Listing, PullRequest } from "./model";
 import { byTime, sorted } from "./sorted";
 import { targetOf } from "./target";
@@ -28,13 +28,20 @@ export const prefetchSources = (account: Account, listing: Listing): DetailSourc
     .slice(0, PREFETCH_PER_ACCOUNT)
     .map((pr) => prSource(account, pr));
 
-/** The details cached under `keys` of PRs `listing` still lists: kept after a restart. */
+/**
+ * The details cached under `keys` of PRs and branches `listing` still lists:
+ * kept after a restart.
+ */
 export const cachedSources = (
   account: Account,
   listing: Listing,
   keys: ReadonlySet<string>,
-): DetailSource[] =>
-  listing.prs.filter((pr) => keys.has(pr.key)).map((pr) => prSource(account, pr));
+): DetailSource[] => [
+  ...listing.prs.filter((pr) => keys.has(pr.key)).map((pr) => prSource(account, pr)),
+  ...listing.branches
+    .filter((branch) => keys.has(branchKey(branch.ref)))
+    .map((branch) => branchSource(account, branch)),
+];
 
 /** The details of the rows up to `NEARBY` places from `selected`, nearest first. */
 export function nearbySources(

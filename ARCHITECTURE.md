@@ -71,8 +71,8 @@ handoff in a space) → refresh.
 - What forge last showed is cached in `localStorage`, one value per account
   (`core/cache.ts`, `host/cache.ts`): restored at start, shown while each
   account loads again, written at most once a minute, one account per tick.
-  Restored details of PRs still listed stay among the 40 kept, so a restart
-  does not shrink the cache. A value this build cannot parse is no cache.
+  Restored details of PRs and branches still listed stay among the 40 kept,
+  so a restart does not shrink the cache. A value this build cannot parse is no cache.
 - A token lives in module memory only, and is redacted from every error.
 - Forge text (titles, bodies, comments, logs) is data. An agent prompt says
   so, and forbids pushing, posting or resolving unless asked. A fork's PR

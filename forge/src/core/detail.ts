@@ -1,6 +1,7 @@
-import { byCiRank, ciState, rollupCi } from "./model";
+import { branchKey, byCiRank, ciState, rollupCi } from "./model";
 import type {
   Account,
+  BranchCi,
   BranchRef,
   CiState,
   Comment,
@@ -36,16 +37,21 @@ export const prSource = (account: Account, pr: PullRequest): DetailSource => ({
   target: { kind: "pr", pr },
 });
 
+/** Where a pipeline or space branch's detail comes from. */
+export const branchSource = (account: Account, branch: BranchCi): DetailSource => ({
+  key: branchKey(branch.ref),
+  signature: `${branch.url}\0${ciState(branch.ci) ?? "none"}`,
+  account,
+  target: { kind: "branch", ref: branch.ref },
+});
+
 /** Where `target`'s detail comes from; `null` for an inbox item, which has none. */
-export function detailSource({ key, account, subject }: Target): DetailSource | null {
+export function detailSource({ account, subject }: Target): DetailSource | null {
   switch (subject.kind) {
     case "pr":
       return prSource(account, subject.pr);
-    case "branch": {
-      const { branch } = subject;
-      const signature = `${branch.url}\0${ciState(branch.ci) ?? "none"}`;
-      return { key, signature, account, target: { kind: "branch", ref: branch.ref } };
-    }
+    case "branch":
+      return branchSource(account, subject.branch);
     case "inbox":
       return null;
     default:

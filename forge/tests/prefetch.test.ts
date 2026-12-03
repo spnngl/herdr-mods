@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { prSource } from "../src/core/detail";
+import { branchSource, prSource } from "../src/core/detail";
+import { branchKey } from "../src/core/model";
 import type { CiState, Detail, Job, JobControl, PullRequest, Role } from "../src/core/model";
 import {
   NEARBY,
@@ -67,6 +68,13 @@ describe("cachedSources", () => {
     const listed = listing([pr(1), pr(2), pr(3)]);
     const keys = new Set([pr(3).key, pr(1).key, pr(9).key]);
     expect(cachedSources(gh, listed, keys)).toEqual([prSource(gh, pr(1)), prSource(gh, pr(3))]);
+  });
+
+  test("keeps the cached details of branches still listed", () => {
+    const dev = { ...MAIN, ref: { repo: REPO, branch: "dev" } };
+    const listed = listing([pr(1)], [MAIN, dev]);
+    const keys = new Set([branchKey(dev.ref), "github.com/org/gone@main"]);
+    expect(cachedSources(gh, listed, keys)).toEqual([branchSource(gh, dev)]);
   });
 });
 
