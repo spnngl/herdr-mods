@@ -9,6 +9,7 @@
 #   me/app#1   mine, review asked of you, CI pending
 #   me/app#2   mine, CI failed, changes requested with a line comment
 #   me/app#3   from you's fork, you:fix-d
+#   me/app#4-6 a stack: stack-1 on main, stack-2 on stack-1, stack-3 on stack-2
 #   you/lib#1  yours, asks my review, assigns me, mentions me
 set -eu
 
@@ -87,6 +88,14 @@ sleep 1
 file "$YOU" you app d.txt main fix-d "d"
 api "$YOU" POST /repos/me/app/pulls \
   '{"title":"Fix d from a fork","head":"you:fix-d","base":"main","body":"From my fork."}' >/dev/null
+
+base=main
+for n in 1 2 3; do
+  file "$ME" me app "s$n.txt" "$base" "stack-$n" "s$n"
+  api "$ME" POST /repos/me/app/pulls \
+    "{\"title\":\"Stack $n\",\"head\":\"stack-$n\",\"base\":\"$base\",\"body\":\"Part $n of 3.\"}" >/dev/null
+  base=stack-$n
+done
 
 A=$(sha "$ME" me app feat-a)
 BEE=$(sha "$ME" me app feat-b)

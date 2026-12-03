@@ -90,7 +90,7 @@ export async function runHandoff(
   );
   if (!landing.ok) return landing;
   const logs = await reading;
-  const { prompt, subject, detail } = handoff;
+  const { prompt, subject, detail, stack } = handoff;
   const argv =
     prompt === null || agent === null
       ? null
@@ -99,6 +99,7 @@ export async function runHandoff(
           buildPrompt(prompt, {
             subject,
             detail,
+            stack,
             logs,
             branch: plan.source.branch,
             readOnly: plan.source.kind === "pull",

@@ -41,6 +41,12 @@ export const COPY_TIMEOUT = 3000;
 /** A copy of the mod: any object, compared by identity. */
 export type Copy = object;
 
+/** The value to show: the loaded one, or the last good one under an error. */
+export function shownValue<V, E>(state: EntryState<V, E>): V | null {
+  if (state.status === "ok") return state.value;
+  return state.status === "error" ? state.last : null;
+}
+
 /** One thing to keep loaded. */
 export interface Job<V, E> {
   readonly key: string;

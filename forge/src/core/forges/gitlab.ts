@@ -15,6 +15,8 @@ import type {
   LogResult,
   Mergeable,
   MergeMethod,
+  PrKey,
+  PrState,
   PullRequest,
   RepoRef,
   Review,
@@ -176,6 +178,10 @@ const perProject = <T extends z.ZodType>(project: T) =>
 
 const BranchMrsSchema = perProject(
   z.object({ mergeRequests: z.object({ nodes: z.array(MrSchema) }) }),
+);
+
+const StatesSchema = perProject(
+  z.object({ mergeRequest: z.object({ state: z.string() }).nullable() }),
 );
 
 const MentionedSchema = perProject(z.object({ mergeRequest: MrSchema.nullable() }));
@@ -525,6 +531,42 @@ async function mentioned(
   return ok(mrs);
 }
 
+// `locked` is a merge in progress: still open until it ends.
+const MR_STATE: Readonly<Record<string, PrState>> = { merged: "merged", closed: "closed" };
+
+async function states(
+  account: Account,
+  http: Http,
+  prs: readonly PullRequest[],
+): Promise<Result<ReadonlyMap<PrKey, PrState>, ForgeError>> {
+  const chunks = chunked(prs, CHUNK);
+  const answers = await Promise.all(
+    chunks.map((chunk) =>
+      graphql(
+        account,
+        http,
+        perProjectQuery(chunk.length, (i) => `mergeRequest(iid: $i${i}) { state }`, "$i#: String!"),
+        Object.fromEntries(
+          chunk.flatMap((pr, i) => [
+            [`p${i}`, pr.repo.path],
+            [`i${i}`, String(pr.number)],
+          ]),
+        ),
+        StatesSchema,
+      ),
+    ),
+  );
+  const found = new Map<PrKey, PrState>();
+  for (const [c, answer] of answers.entries()) {
+    if (!answer.ok) return answer;
+    for (const [i, pr] of (chunks[c] ?? []).entries()) {
+      const mr = answer.value[`r${i}`]?.mergeRequest ?? null;
+      if (mr !== null) found.set(pr.key, MR_STATE[mr.state] ?? "open");
+    }
+  }
+  return ok(found);
+}
+
 async function list(
   account: Account,
   http: Http,
@@ -781,6 +823,7 @@ const HEAD_MOVED = 409;
 export const gitlab: Adapter = {
   list,
   branchPrs,
+  states,
   branchCi,
   detail,
   branchDetail,

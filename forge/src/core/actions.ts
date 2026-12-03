@@ -6,7 +6,6 @@ import type {
   ControlledJob,
   Detail,
   Job,
-  Listing,
   MergeMethod,
   PullRequest,
   RetryScope,
@@ -16,6 +15,9 @@ import { PROMPT_LABEL, promptKinds } from "./prompts";
 import type { PromptKind } from "./prompts";
 import type { Result } from "./result";
 import type { State } from "./state";
+import { NO_STACK, stackFacts } from "./stacks";
+import type { StackFacts } from "./stacks";
+import { shownValue } from "./store";
 import { describeError } from "./view";
 import type { AccountInput, Row } from "./view";
 
@@ -26,6 +28,8 @@ export type Action =
       readonly pr: PullRequest;
       readonly method: MergeMethod;
       readonly deleteBranch: boolean;
+      /** The open PR it is stacked on, as `#11`: its question names it. */
+      readonly parent: string | null;
     }
   | { readonly kind: "approve"; readonly pr: PullRequest }
   | { readonly kind: "comment"; readonly pr: PullRequest; readonly body: string }
@@ -36,14 +40,15 @@ export type Action =
   | { readonly kind: "play"; readonly job: ControlledJob }
   /**
    * Checks the subject out in a worktree, and starts the agent on `prompt`
-   * there. `detail` is what the prompt quotes; `clone` is set once asked to
-   * make a clone where none was found.
+   * there. `detail` and `stack` are what the prompt quotes; `clone` is set
+   * once asked to make a clone where none was found.
    */
   | {
       readonly kind: "handoff";
       readonly subject: HandoffSubject;
       readonly prompt: PromptKind | null;
       readonly detail: Detail | null;
+      readonly stack: StackFacts;
       readonly clone: { readonly url: string; readonly dir: string } | null;
     };
 
@@ -195,7 +200,8 @@ export function actionLabel(action: Action, asking: boolean): string {
       const verb = METHOD_VERB[action.method];
       if (!asking) return verb;
       const into = `${verb} into ${action.pr.base}`;
-      return action.deleteBranch ? `${into} and delete ${action.pr.head.branch}?` : `${into}?`;
+      const what = action.deleteBranch ? `${into} and delete ${action.pr.head.branch}` : into;
+      return action.parent === null ? `${what}?` : `${what} while ${action.parent} is still open?`;
     }
     case "approve":
       return asking ? `Approve ${numberLabel(action.pr)}?` : "Approve";
@@ -281,21 +287,27 @@ export interface ActionTarget {
   readonly branch: BranchCi | null;
   /** The unread notification threads about it. */
   readonly unread: readonly string[];
+  /** A PR's stack; `NO_STACK` for other rows. */
+  readonly stack: StackFacts;
 }
-
-const shownListing = ({ state }: AccountInput): Listing | null =>
-  state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
 
 /** `row`'s target; `null` for a row its listing dropped. */
 export function actionTarget(accounts: readonly AccountInput[], row: Row): ActionTarget | null {
   for (const input of accounts) {
-    const listing = shownListing(input);
+    const listing = shownValue(input.state);
     if (listing === null) continue;
     const { account } = input;
     switch (row.kind) {
       case "inbox":
         if (account.id === row.account)
-          return { key: row.id, account, pr: null, branch: null, unread: [row.thread] };
+          return {
+            key: row.id,
+            account,
+            pr: null,
+            branch: null,
+            unread: [row.thread],
+            stack: NO_STACK,
+          };
         break;
       case "pr": {
         const pr = listing.prs.find((candidate) => candidate.key === row.key);
@@ -303,13 +315,21 @@ export function actionTarget(accounts: readonly AccountInput[], row: Row): Actio
           const unread = listing.inbox
             .filter((item) => item.subject.kind === "pr" && item.subject.key === row.key)
             .map((item) => item.id);
-          return { key: row.key, account, pr, branch: null, unread };
+          return {
+            key: row.key,
+            account,
+            pr,
+            branch: null,
+            unread,
+            stack: stackFacts(listing, pr),
+          };
         }
         break;
       }
       case "branch": {
         const branch = listing.branches.find((candidate) => branchKey(candidate.ref) === row.key);
-        if (branch !== undefined) return { key: row.key, account, pr: null, branch, unread: [] };
+        if (branch !== undefined)
+          return { key: row.key, account, pr: null, branch, unread: [], stack: NO_STACK };
         break;
       }
       default:
@@ -326,11 +346,22 @@ export interface MergeOffer {
   readonly method: MergeMethod;
   /** Its branch lives in its repo, not a fork, so the mod may delete it. */
   readonly canDeleteBranch: boolean;
+  /** The open PR it is stacked on, as `#11`. */
+  readonly parent: string | null;
 }
+
+/** The merge `offer` makes with `method`. */
+export const mergeAction = (
+  pr: PullRequest,
+  offer: MergeOffer,
+  method: MergeMethod,
+  deleteBranch: boolean,
+): Action => ({ kind: "merge", pr, method, deleteBranch, parent: offer.parent });
 
 /** A checkout, and the prompts an agent can start on. */
 export interface HandoffOffer {
   readonly subject: HandoffSubject;
+  readonly stack: StackFacts;
   /** Empty when forge.json names no agent. */
   readonly prompts: readonly PromptKind[];
 }
@@ -361,9 +392,14 @@ export interface OfferInput {
   readonly agent: boolean;
 }
 
-const handoffOffer = (subject: HandoffSubject, { detail, agent }: OfferInput): HandoffOffer => ({
+const handoffOffer = (
+  subject: HandoffSubject,
+  stack: StackFacts,
+  { detail, agent }: OfferInput,
+): HandoffOffer => ({
   subject,
-  prompts: agent ? promptKinds(subject, detail) : [],
+  stack,
+  prompts: agent ? promptKinds(subject, detail, stack) : [],
 });
 
 export function offers(target: ActionTarget | null, input: OfferInput): Offers {
@@ -371,7 +407,11 @@ export function offers(target: ActionTarget | null, input: OfferInput): Offers {
   const { pr, branch } = target;
   const read = target.unread.length > 0;
   if (branch !== null)
-    return { ...NO_OFFERS, read, handoff: handoffOffer({ kind: "branch", branch }, input) };
+    return {
+      ...NO_OFFERS,
+      read,
+      handoff: handoffOffer({ kind: "branch", branch }, NO_STACK, input),
+    };
   if (pr === null) return { ...NO_OFFERS, read };
   const remembered = input.state.mergeMethods[repoKey(pr.repo)];
   const [first] = pr.mergeMethods;
@@ -385,11 +425,12 @@ export function offers(target: ActionTarget | null, input: OfferInput): Offers {
             methods: pr.mergeMethods,
             method,
             canDeleteBranch: repoKey(pr.head.repo) === repoKey(pr.repo),
+            parent: target.stack.parent === null ? null : numberLabel(target.stack.parent),
           },
     approve: !pr.roles.includes("author"),
     comment: true,
     read,
-    handoff: handoffOffer({ kind: "pr", pr }, input),
+    handoff: handoffOffer({ kind: "pr", pr }, target.stack, input),
   };
 }
 

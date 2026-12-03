@@ -10,8 +10,13 @@ import type {
   PrRow,
   Row,
   SpaceChip,
+  StackCell,
 } from "../core/view";
-import { GREEN, ciMark } from "./style";
+import { AMBER, GREEN, ciMark } from "./style";
+
+/** Indent per stack level, after the fold toggle's room. */
+const STACK_INDENT = 14;
+const FOLD_WIDTH = 12;
 
 const ROW_HEIGHT = 30;
 
@@ -20,6 +25,8 @@ export interface ListHandlers {
   readonly click: (row: Row, cx: Context) => void;
   /** Shows a space. */
   readonly space: (id: string) => void;
+  /** Folds or unfolds the stack under a bottom PR. */
+  readonly fold: (stack: StackCell, cx: Context) => void;
 }
 
 function chip(account: AccountChip, t: Theme): Element {
@@ -94,10 +101,40 @@ const spaceChips = (
       .child(space.name),
   );
 
-function prRow(row: PrRow, show: ListHandlers["space"], t: Theme): Element {
+/** The indent and, on a stack's bottom PR, its fold toggle; a click on it does not select the row. */
+function stackCell(stack: StackCell | null, fold: ListHandlers["fold"], t: Theme): Element[] {
+  if (stack === null) return [];
+  if (stack.fold === null)
+    return [
+      div()
+        .flex_none()
+        .w(FOLD_WIDTH + stack.depth * STACK_INDENT)
+        .text_right()
+        .text_color(t.muted_foreground)
+        .child("└"),
+    ];
+  return [
+    div()
+      .id(`fold:${stack.root}`)
+      .flex_none()
+      .w(FOLD_WIDTH)
+      .text_color(t.muted_foreground)
+      .cursor_pointer()
+      .on_click((_event, cx) => {
+        cx.stop_propagation();
+        fold(stack, cx);
+      })
+      .child(stack.fold.folded ? "▸" : "▾"),
+  ];
+}
+
+function prRow(row: PrRow, { space: show, fold }: ListHandlers, t: Theme): Element {
+  const { stack } = row;
+  const hidden = stack?.fold?.hidden ?? 0;
   return h_flex()
     .gap(8)
     .child(ciCell(row.ci, t))
+    .children(stackCell(stack, fold, t))
     .child(
       div()
         .flex_none()
@@ -105,6 +142,7 @@ function prRow(row: PrRow, show: ListHandlers["space"], t: Theme): Element {
         .text_color(t.muted_foreground)
         .child(`${row.repo}${row.numberLabel}`),
     )
+    .children(stack === null ? [] : [tag(stack.position, t.muted_foreground)])
     .child(
       div()
         .flex_1()
@@ -117,6 +155,8 @@ function prRow(row: PrRow, show: ListHandlers["space"], t: Theme): Element {
     .when(row.review === "approved", (el) => el.child(tag("approved", GREEN)))
     .when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive)))
     .when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive)))
+    .when(row.restack !== null, (el) => el.child(tag("restack", AMBER)))
+    .when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground)))
     .when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary)))
     .children(spaceChips(row.spaces, show, t))
     .child(tag(row.author, t.muted_foreground))
@@ -142,12 +182,12 @@ function inboxRow(row: InboxRow, t: Theme): Element {
     .child(div().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 
-function content(item: Row, show: ListHandlers["space"], t: Theme): Element {
+function content(item: Row, handlers: ListHandlers, t: Theme): Element {
   switch (item.kind) {
     case "pr":
-      return prRow(item, show, t);
+      return prRow(item, handlers, t);
     case "branch":
-      return branchRow(item, show, t);
+      return branchRow(item, handlers.space, t);
     case "inbox":
       return inboxRow(item, t);
     default:
@@ -156,7 +196,8 @@ function content(item: Row, show: ListHandlers["space"], t: Theme): Element {
   }
 }
 
-function rowElement(item: Row, { selected, click, space }: ListHandlers, t: Theme): Element {
+function rowElement(item: Row, handlers: ListHandlers, t: Theme): Element {
+  const { selected, click } = handlers;
   return div()
     .id(item.id)
     .h(ROW_HEIGHT)
@@ -170,7 +211,7 @@ function rowElement(item: Row, { selected, click, space }: ListHandlers, t: Them
     .when(item.id === selected?.id, (el) => el.bg(t.selection))
     .hover((style) => style.bg(t.secondary))
     .on_click((_event, cx) => click(item, cx))
-    .child(content(item, space, t).w_full());
+    .child(content(item, handlers, t).w_full());
 }
 
 /**

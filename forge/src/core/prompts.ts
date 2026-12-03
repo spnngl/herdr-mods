@@ -1,10 +1,11 @@
 import type { HandoffSubject } from "./checkout";
 import { logLines } from "./log";
 import { numberLabel, repoKey } from "./model";
-import type { Comment, Detail, Discussion, Job } from "./model";
+import type { Comment, Detail, Discussion, Job, PullRequest } from "./model";
+import type { StackFacts } from "./stacks";
 
 /** What an agent is asked to do, in menu order. */
-export const PROMPT_KINDS = ["review", "fix_ci", "comments", "conflicts"] as const;
+export const PROMPT_KINDS = ["review", "fix_ci", "comments", "conflicts", "restack"] as const;
 export type PromptKind = (typeof PROMPT_KINDS)[number];
 
 export const PROMPT_LABEL: Readonly<Record<PromptKind, string>> = {
@@ -12,6 +13,7 @@ export const PROMPT_LABEL: Readonly<Record<PromptKind, string>> = {
   fix_ci: "Fix CI",
   comments: "Address comments",
   conflicts: "Resolve conflicts",
+  restack: "Restack",
 };
 
 /** At most this many jobs, and this many threads, go into a prompt. */
@@ -35,13 +37,26 @@ const ciFailed = (subject: HandoffSubject): boolean => {
   return ci.kind === "known" && ci.state === "failure";
 };
 
+/**
+ * A PR to move onto its new base: its parent went, or moved on. Only a
+ * branch of the repo, which the agent can push.
+ */
+const restackable = (pr: PullRequest, stack: StackFacts): boolean =>
+  repoKey(pr.head.repo) === repoKey(pr.repo) &&
+  (stack.restack !== null || (stack.parent !== null && pr.mergeable === "behind"));
+
 /** The prompts that make sense now. A branch with no PR can only have its CI fixed. */
-export function promptKinds(subject: HandoffSubject, detail: Detail | null): PromptKind[] {
+export function promptKinds(
+  subject: HandoffSubject,
+  detail: Detail | null,
+  stack: StackFacts,
+): PromptKind[] {
   const offered: Readonly<Record<PromptKind, boolean>> = {
     review: subject.kind === "pr",
     fix_ci: ciFailed(subject),
     comments: subject.kind === "pr" && unresolved(detail).length > 0,
     conflicts: subject.kind === "pr" && subject.pr.mergeable === "conflicts",
+    restack: subject.kind === "pr" && restackable(subject.pr, stack),
   };
   return PROMPT_KINDS.filter((kind) => offered[kind]);
 }
@@ -49,6 +64,7 @@ export function promptKinds(subject: HandoffSubject, detail: Detail | null): Pro
 export interface PromptInput {
   readonly subject: HandoffSubject;
   readonly detail: Detail | null;
+  readonly stack: StackFacts;
   /** Read logs by job id; a job missing here is shown by name and URL only. */
   readonly logs: ReadonlyMap<string, string>;
   /** The local branch the agent starts on. */
@@ -107,6 +123,44 @@ function jobText(job: Job, logs: ReadonlyMap<string, string>): string {
   return `${head}\n\`\`\`\n${tail}\n\`\`\``;
 }
 
+const branchOf = (pr: PullRequest): string => `\`${pr.head.branch}\` (${numberLabel(pr)})`;
+
+const REMOTE = "`<remote>` is this repo's remote.";
+
+/** Where the branch goes, and how: onto its parent's base, or onto its parent's new head. */
+function restackText({ stack }: PromptInput): string {
+  const { restack, parent } = stack;
+  if (restack !== null) {
+    const { branch, sha, base, state } = restack.parent;
+    const went =
+      state === "merged"
+        ? `was merged into \`${base}\``
+        : "was closed without merging: its commits leave this branch, so check this one still stands alone";
+    return [
+      `It was stacked on ${numberLabel(restack.parent)} (\`${branch}\`), which ${went}. ` +
+        `This branch still holds that PR's commits, up to ${sha}.`,
+      `Fetch, then move this branch's own commits onto \`${base}\`. ${REMOTE}`,
+      `\`git rebase --update-refs --onto <remote>/${base} ${sha}\``,
+      `If the PR still merges into \`${branch}\`, tell me: its base must change to \`${base}\`.`,
+    ].join("\n");
+  }
+  if (parent === null) return "";
+  return [
+    `It is stacked on ${branchOf(parent)}, which moved on. Fetch, then rebase onto it. ${REMOTE}`,
+    `\`git rebase --update-refs <remote>/${parent.head.branch}\``,
+    `If that branch was rewritten, use \`--onto <remote>/${parent.head.branch} <old base>\` ` +
+      "instead, with the commit this branch was built on.",
+  ].join("\n");
+}
+
+function aboveText({ stack }: PromptInput): string {
+  if (stack.above.length === 0) return "";
+  return [
+    "These PRs are stacked on it. `--update-refs` moves their branches too when they are local:",
+    ...stack.above.map((pr) => `- ${branchOf(pr)}`),
+  ].join("\n");
+}
+
 /** A prompt's paragraphs; empty ones are dropped. */
 type Builder = (input: PromptInput) => readonly string[];
 
@@ -133,6 +187,13 @@ const BUILDERS: Readonly<Record<PromptKind, Builder>> = {
     about(input),
     "It conflicts with its base branch. Fetch the base, then rebase or merge it in, " +
       "whichever the branch's history uses, and resolve the conflicts. Run the tests.",
+  ],
+  restack: (input) => [
+    about(input),
+    restackText(input),
+    aboveText(input),
+    "Resolve any conflicts and run the tests. Then I ask you to push: this branch, and each " +
+      "branch the rebase moved, with `git push --force-with-lease`.",
   ],
 };
 

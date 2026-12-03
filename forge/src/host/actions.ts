@@ -1,9 +1,9 @@
 import { setShared, shared } from "herdr";
 import type { Action, ActionError } from "../core/actions";
 import { adapterFor } from "../core/forges/adapter";
-import type { Account, MergeMethod, RepoRef } from "../core/model";
+import type { Account, MergeMethod, PrKey, RepoRef } from "../core/model";
 import type { Result } from "../core/result";
-import { STATE_KEY, parseState, withMergeMethod } from "../core/state";
+import { STATE_KEY, parseState, toggleFold, withMergeMethod } from "../core/state";
 import type { State } from "../core/state";
 import { sharedForge } from "./forge";
 import { runHandoff } from "./handoff";
@@ -15,6 +15,11 @@ function rememberMergeMethod(repo: RepoRef, method: MergeMethod): void {
   const before = readState();
   const after = withMergeMethod(before, repo, method);
   if (after !== before) setShared(STATE_KEY, after);
+}
+
+/** Folds or unfolds the stack whose bottom PR is `root`. */
+export function foldStack(root: PrKey): void {
+  setShared(STATE_KEY, toggleFold(readState(), root));
 }
 
 /** Runs `action` as `account`. A merge that went through is remembered by its method. */

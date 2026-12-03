@@ -11,7 +11,9 @@ import {
   promptKinds,
 } from "../src/core/prompts";
 import type { PromptInput } from "../src/core/prompts";
-import { MAIN, pr } from "./rows";
+import { NO_STACK } from "../src/core/stacks";
+import type { StackFacts } from "../src/core/stacks";
+import { MAIN, pr, stackPr } from "./rows";
 
 const RED = { kind: "known", state: "failure", url: "https://ci" } as const;
 
@@ -56,12 +58,13 @@ const input = (fields: Partial<PromptInput> = {}): PromptInput => ({
   logs: new Map(),
   branch: "feature",
   readOnly: false,
+  stack: NO_STACK,
   ...fields,
 });
 
 describe("promptKinds", () => {
   test("a green PR can only be reviewed", () => {
-    expect(promptKinds(PR, null)).toEqual(["review"]);
+    expect(promptKinds(PR, null, NO_STACK)).toEqual(["review"]);
   });
 
   test("a PR offers what it needs, in menu order", () => {
@@ -70,8 +73,13 @@ describe("promptKinds", () => {
       pr: pr(4, { ci: RED, mergeable: "conflicts" }),
     };
     const open = detail({ discussions: [thread(1, true), thread(2)] });
-    expect(promptKinds(broken, open)).toEqual([...PROMPT_KINDS]);
-    expect(promptKinds(broken, detail({ discussions: [thread(1, true)] }))).toEqual([
+    expect(promptKinds(broken, open, NO_STACK)).toEqual([
+      "review",
+      "fix_ci",
+      "comments",
+      "conflicts",
+    ]);
+    expect(promptKinds(broken, detail({ discussions: [thread(1, true)] }), NO_STACK)).toEqual([
       "review",
       "fix_ci",
       "conflicts",
@@ -80,9 +88,9 @@ describe("promptKinds", () => {
 
   test("a branch can only have its CI fixed, when red", () => {
     const threads = detail({ discussions: [thread(1)] });
-    expect(promptKinds(BRANCH, threads)).toEqual(["fix_ci"]);
+    expect(promptKinds(BRANCH, threads, NO_STACK)).toEqual(["fix_ci"]);
     expect(
-      promptKinds({ kind: "branch", branch: { ...MAIN, ci: { kind: "none" } } }, null),
+      promptKinds({ kind: "branch", branch: { ...MAIN, ci: { kind: "none" } } }, null, NO_STACK),
     ).toEqual([]);
   });
 });
@@ -101,6 +109,7 @@ test("each prompt has its label", () => {
     "Fix CI",
     "Address comments",
     "Resolve conflicts",
+    "Restack",
   ]);
 });
 
@@ -237,5 +246,83 @@ describe("buildPrompt", () => {
 
   test("conflicts asks for a rebase or merge of the base", () => {
     expect(buildPrompt("conflicts", input())).toContain("It conflicts with its base branch.");
+  });
+});
+
+describe("restack", () => {
+  const child = stackPr(2, "b1");
+  const CHILD: HandoffSubject = { kind: "pr", pr: child };
+  const behind: HandoffSubject = { kind: "pr", pr: { ...child, mergeable: "behind" } };
+  const fork = { host: "github.com", path: "you/repo" };
+  const forked: HandoffSubject = {
+    kind: "pr",
+    pr: { ...child, head: { ...child.head, repo: fork } },
+  };
+  const gone = (state: "merged" | "closed"): StackFacts => ({
+    parent: null,
+    restack: {
+      child: child.key,
+      childSha: "s2",
+      parent: {
+        key: stackPr(1).key,
+        number: 1,
+        forge: "github",
+        branch: "b1",
+        sha: "s1",
+        base: "main",
+        state,
+      },
+    },
+    above: [stackPr(3, "b2")],
+  });
+  const onOpen: StackFacts = { parent: stackPr(1), restack: null, above: [] };
+
+  test.each([
+    ["its parent went", CHILD, gone("merged"), true],
+    ["it is behind its open parent", behind, onOpen, true],
+    ["its parent is open and it is up to date", CHILD, onOpen, false],
+    ["it is behind with no parent", behind, NO_STACK, false],
+    ["its head is in a fork", forked, gone("merged"), false],
+    ["it is a branch", BRANCH, gone("merged"), false],
+  ] as const)("restack offered: %s", (_, subject, stack, offered) => {
+    expect(promptKinds(subject, null, stack).includes("restack")).toBe(offered);
+  });
+
+  test("onto the base, past the merged parent's commits, with the PRs above", () => {
+    const text = buildPrompt("restack", input({ subject: CHILD, stack: gone("merged") }));
+    expect(text).toContain(
+      "It was stacked on #1 (`b1`), which was merged into `main`. " +
+        "This branch still holds that PR's commits, up to s1.\n" +
+        "Fetch, then move this branch's own commits onto `main`. `<remote>` is this repo's remote.\n" +
+        "`git rebase --update-refs --onto <remote>/main s1`\n" +
+        "If the PR still merges into `b1`, tell me: its base must change to `main`.",
+    );
+    expect(text).toContain(
+      "These PRs are stacked on it. `--update-refs` moves their branches too when they are local:\n" +
+        "- `b3` (#3)",
+    );
+    expect(text).toContain(
+      "Then I ask you to push: this branch, and each branch the rebase moved, " +
+        "with `git push --force-with-lease`.",
+    );
+  });
+
+  test("a closed parent: check the branch stands alone", () => {
+    const text = buildPrompt("restack", input({ subject: CHILD, stack: gone("closed") }));
+    expect(text).toContain("which was closed without merging: its commits leave this branch");
+  });
+
+  test("onto the open parent's head", () => {
+    const text = buildPrompt("restack", input({ subject: CHILD, stack: onOpen }));
+    expect(text).toContain(
+      "It is stacked on `b1` (#1), which moved on. Fetch, then rebase onto it. " +
+        "`<remote>` is this repo's remote.\n" +
+        "`git rebase --update-refs <remote>/b1`",
+    );
+    expect(text).not.toContain("These PRs are stacked on it.");
+  });
+
+  test("nothing to say with no stack", () => {
+    expect(buildPrompt("restack", input({ subject: CHILD }))).not.toContain("git rebase");
   });
 });

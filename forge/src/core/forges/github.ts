@@ -16,6 +16,8 @@ import type {
   LogResult,
   Mergeable,
   MergeMethod,
+  PrKey,
+  PrState,
   PullRequest,
   RepoRef,
   Review,
@@ -69,6 +71,10 @@ const PR_FIELDS = `      id number title url isDraft updatedAt
       headRefName headRefOid baseRefName
       reviewDecision mergeable mergeStateStatus
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
+
+const STATES_QUERY = `query($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on PullRequest { id state } }
+}`;
 
 const NODES_QUERY = `query($ids: [ID!]!) {
   nodes(ids: $ids) {
@@ -174,6 +180,17 @@ type PrNode = z.infer<typeof PrNodeSchema>;
 const NodesSchema = z.object({
   // A PR deleted or hidden since the search is `null`.
   data: z.object({ nodes: z.array(PrNodeSchema.nullable()) }).nullish(),
+  errors: GraphqlErrorsSchema,
+});
+
+const StatesSchema = z.object({
+  data: z
+    .object({
+      nodes: z.array(
+        z.object({ id: z.string(), state: z.enum(["OPEN", "MERGED", "CLOSED"]) }).nullable(),
+      ),
+    })
+    .nullish(),
   errors: GraphqlErrorsSchema,
 });
 
@@ -503,6 +520,30 @@ async function pullRequests(
     }
   }
   return ok(prs);
+}
+
+const PR_STATE = { OPEN: "open", MERGED: "merged", CLOSED: "closed" } as const;
+
+async function states(
+  account: Account,
+  http: Http,
+  prs: readonly PullRequest[],
+): Promise<Result<ReadonlyMap<PrKey, PrState>, ForgeError>> {
+  const keys = new Map(prs.map((pr) => [pr.id, pr.key]));
+  const answers = await Promise.all(
+    chunked([...keys.keys()], NODES_CHUNK).map((chunk) =>
+      graphql(account, http, STATES_QUERY, { ids: chunk }, StatesSchema),
+    ),
+  );
+  const found = new Map<PrKey, PrState>();
+  for (const answer of answers) {
+    if (!answer.ok) return answer;
+    for (const node of answer.value.nodes) {
+      const key = node === null ? undefined : keys.get(node.id);
+      if (node !== null && key !== undefined) found.set(key, PR_STATE[node.state]);
+    }
+  }
+  return ok(found);
 }
 
 const NUMBER_AT_END = /\/(pulls|issues)\/([1-9][0-9]*)$/;
@@ -915,6 +956,7 @@ export const github: Adapter = {
     return ok({ prs: prs.value, inbox: items.value });
   },
   branchPrs,
+  states,
   branchCi,
   detail,
   branchDetail,
