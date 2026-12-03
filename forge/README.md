@@ -13,7 +13,8 @@ https://github.com/spnngl/herdr-mods/tree/main/forge`.
 
 Or by hand: copy `mods/forge/` into `~/.config/herdr-app/mods/`, merge
 `keys.json` into yours, and write `~/.config/herdr-app/forge.json` (below).
-The bundle is committed: no build, no bun.
+The bundle is committed: no build, no bun. From a clone with bun,
+`just forge install` builds and copies it, and Herdr reloads it.
 
 The palette then has **Forge: window**, **Forge: new tab** and **Forge:
 refresh**. Without `forge.json`, forge shows an example to start from.
@@ -28,7 +29,9 @@ refresh**. Without `forge.json`, forge shows an example to start from.
 - **Files:** reads `forge.json` in the app home. Clones into `clones` when
   you ask a checkout and no clone is found.
 - **Storage:** `shared("forge.state")`: merge methods, folded stacks, and
-  what was seen per account. Never a token.
+  what was seen per account. `localStorage`: each account's last list,
+  details and logs, shown at start while forge loads them again. Never a
+  token.
 
 ## Configure: `~/.config/herdr-app/forge.json`
 
@@ -98,6 +101,15 @@ An account:
   hide their PRs from a token not authorized for them, without an error.
 - Forgejo 16 or later. Its CI shows from commit statuses; logs, re-runs and
   cancels open in the browser.
+- Codeberg through `fj` (forgejo-cli): its token expires, and `fj` renews
+  it only when it runs. Run it first, then read the token (macOS path):
+
+  ```json
+  "token_command": [
+    "sh", "-c",
+    "fj -H codeberg.org whoami >/dev/null && jq -r '.hosts[\"codeberg.org\"].token' \"$HOME/Library/Application Support/forgejo-cli.forgejo-cli/keys.json\""
+  ]
+  ```
 
 ## Side panel
 

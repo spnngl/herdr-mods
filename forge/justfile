@@ -1,6 +1,7 @@
 # Recipes run in forge/. From the root: `just forge <recipe>`.
 
 herdr := env("HERDR_APP", "herdr-app")
+herdr_home := env("HERDR_APP_HOME", home_directory() / ".config/herdr-app")
 
 # The `dev` window's home. Its mods/forge is a copy, not a symlink: Herdr
 # watches its home, and the OS reports a change under a symlinked folder at
@@ -53,10 +54,13 @@ live account config="forge.dev.json":
 forgejo:
     sh scripts/forgejo.sh
 
-# Install the mod into your real setup, as a symlink. Herdr loads a
-# symlinked mod at start only: restart Herdr after `just forge build`.
-link:
-    ln -s "$PWD/mods/forge" ~/.config/herdr-app/mods/forge
+# Build and copy the mod into your real setup ($HERDR_APP_HOME, else
+# ~/.config/herdr-app). Herdr reloads it at once. A copy, not a symlink:
+# Herdr never reloads a symlinked mod.
+install: build
+    [ ! -L "{{ herdr_home }}/mods/forge" ] || rm "{{ herdr_home }}/mods/forge"
+    mkdir -p "{{ herdr_home }}/mods/forge"
+    cp mods/forge/mod.json mods/forge/main.js "{{ herdr_home }}/mods/forge/"
 
 _bundle dir *flags:
     bun build src/main.ts --outfile {{ dir }}/main.js --target browser --format esm --external gpui-kit --external gpui-base --external herdr --banner '// GENERATED from forge/src by `just forge build`, do not edit.' {{ flags }}
