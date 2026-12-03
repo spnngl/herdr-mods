@@ -38,6 +38,7 @@ import { sharedForge } from "./host/forge";
 import { fetchCount } from "./host/herdr";
 import { composer } from "./ui/actions";
 import { detail } from "./ui/detail";
+import { help } from "./ui/help";
 import { sections } from "./ui/list";
 import { log } from "./ui/log";
 import { besides, configScreen, header, listColumn, message } from "./ui/screens";
@@ -115,6 +116,8 @@ export default class Forge extends View {
     if (ok && action.kind === "comment") this.handles?.comment.set_value("");
     this.tick(task, true);
   });
+  /** The key list is shown. */
+  private help = false;
 
   // A tab's copy gets no `given` props, only `props()`. Read them once, here:
   // a later `props()` can answer for another copy (docs/platform.md, Props).
@@ -329,6 +332,9 @@ export default class Forge extends View {
   /** Esc's `step`, done. */
   private back(step: BackStep, handles: Handles): void {
     switch (step) {
+      case "close_help":
+        this.help = false;
+        return;
       case "disarm":
         this.writes.actions = disarm(this.writes.actions);
         return;
@@ -389,6 +395,7 @@ export default class Forge extends View {
       cursor: this.cursor,
       fetched: this.fetchedDetail()?.jobs ?? [],
       log: logKeys,
+      help: this.help,
     };
   }
 
@@ -400,7 +407,7 @@ export default class Forge extends View {
     selected: Row | null,
     fetched: ExtraView,
   ): void {
-    const key = keyName(event.key, event.modifiers.shift);
+    const key = keyName(event.key, event.modifiers.shift, event.key_char);
     const command = keyCommand(key, this.keyState(selected, fetched));
     if (command === null) return;
     if (command !== "used") this.perform(command, cx, handles, view);
@@ -476,6 +483,9 @@ export default class Forge extends View {
         return;
       case "filter":
         handles.input.focus();
+        return;
+      case "help":
+        this.help = !this.help;
         return;
       default:
         command satisfies never;
@@ -587,6 +597,7 @@ export default class Forge extends View {
     t: Theme,
   ): Element {
     const { openLog } = this;
+    if (this.help) return help(t);
     if (openLog !== null) {
       const key = logKey(openLog.source.key, openLog.job);
       const shown = logView(this.loader.logs.state(key));

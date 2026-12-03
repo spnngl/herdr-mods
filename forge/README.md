@@ -163,6 +163,7 @@ layout.
 | `g`               | Hand to your agent: review, fix CI, address comments, resolve conflicts, restack |
 | `R` `C` `P`       | On a check: re-run, cancel, start a manual job (press twice)                     |
 | `esc`             | Step back                                                                        |
+| `?`               | Show or hide these keys                                                          |
 
 ## Developing
 

@@ -2,7 +2,7 @@
 
 // src/main.ts
 import { View } from "gpui-kit";
-import { InputState, ScrollHandle, TextareaState, v_flex as v_flex6 } from "gpui-base";
+import { InputState, ScrollHandle, TextareaState, v_flex as v_flex7 } from "gpui-base";
 import {
   appHome as appHome2,
   checking,
@@ -7496,8 +7496,14 @@ function move(rows, selection, delta) {
 }
 
 // src/core/keys.ts
-var keyName = (key, shift) => shift && key.length === 1 ? key.toUpperCase() : key;
+var keyName = (key, shift, char = "") => {
+  if (!shift || key.length !== 1)
+    return key;
+  return char.length === 1 ? char : key.toUpperCase();
+};
 var backStep = (state) => {
+  if (state.help)
+    return "close_help";
   if (state.actions.kind === "armed")
     return "disarm";
   if (state.menu !== null)
@@ -7620,7 +7626,11 @@ var listKey = (key, state) => {
 var keyCommand = (key, state) => {
   if (key === "escape")
     return { kind: "back", step: backStep(state) };
+  if (state.help)
+    return key === "?" ? { kind: "help" } : "used";
   const typing = state.typing || state.composing;
+  if (key === "?" && !typing)
+    return { kind: "help" };
   if (state.log !== null)
     return typing ? null : logKey(key, state.log, state);
   if (typing)
@@ -10795,14 +10805,38 @@ function detail3(shown, fetched, handlers, slots, t) {
   return v_flex2().id("forge-detail").size_full().overflow_y_scroll().p(16).gap(10).min_w(0).child(div3().text_size(12).text_color(t.muted_foreground).child(shown.ref)).child(div3().text_size(15).font_semibold().text_color(t.foreground).child(shown.title)).child(v_flex2().gap(4).text_size(12).children(shown.facts.map((fact) => h_flex2().gap(8).child(div3().w(72).flex_none().text_color(t.muted_foreground).child(fact.label)).child(div3().flex_1().min_w(0).truncate().text_color(t.foreground).child(fact.value))))).child(slots.actions).children(slots.status === null ? [] : [slots.status]).children(extra(fetched, handlers, slots, t));
 }
 
-// src/ui/list.ts
+// src/ui/help.ts
 import { div as div4 } from "gpui-kit";
 import { h_flex as h_flex3, v_flex as v_flex3 } from "gpui-base";
+var KEYS = [
+  ["↑ ↓  k j", "Move in the list; in the detail, move between checks"],
+  ["enter", "Open the detail; on a check, its log"],
+  ["tab", "Switch between the list and the detail"],
+  ["/", "Filter by repo, title, author, #N or !N"],
+  ["o", "Open in the browser"],
+  ["s", "Go to the space on this PR's branch"],
+  ["r", "Refresh now (in a log: read it again)"],
+  ["z", "Fold or unfold a stack"],
+  ["m  a", "Merge, approve: press twice within 4 s"],
+  ["d", "Delete the branch after the merge"],
+  ["c", "Comment (⌘/ctrl-enter sends); in a log, copy it"],
+  ["x", "Mark read"],
+  ["w", "Check out into a worktree and open its space"],
+  ["g", "Hand to your agent: review, fix CI, comments, conflicts, restack"],
+  ["R  C  P", "On a check: re-run, cancel, start a manual job (press twice)"],
+  ["esc", "Step back"],
+  ["?", "Show or hide these keys"]
+];
+var help = (t) => v_flex3().id("forge-help").flex_1().min_h(0).overflow_y_scroll().p(16).gap(6).child(div4().text_color(t.muted_foreground).child("Keys  ·  esc or ? closes")).children(KEYS.map(([keys, does]) => h_flex3().gap(12).child(div4().w(90).flex_none().font_family(t.typography.mono).child(keys)).child(div4().flex_1().min_w(0).child(does))));
+
+// src/ui/list.ts
+import { div as div5 } from "gpui-kit";
+import { h_flex as h_flex4, v_flex as v_flex4 } from "gpui-base";
 var STACK_INDENT = 14;
 var FOLD_WIDTH = 12;
 var ROW_HEIGHT = 30;
 function chip2(account, t) {
-  const base = h_flex3().gap(4).px(6).h(20).items_center().rounded(5).border_1().max_w_full().overflow_hidden().border_color(t.border).text_size(11);
+  const base = h_flex4().gap(4).px(6).h(20).items_center().rounded(5).border_1().max_w_full().overflow_hidden().border_color(t.border).text_size(11);
   switch (account.status) {
     case "loading":
       return base.text_color(t.muted_foreground).child(`${account.id} …`);
@@ -10810,21 +10844,21 @@ function chip2(account, t) {
       return base.text_color(t.foreground).child(account.busy ? `${account.id} ↻` : account.id);
     case "error": {
       const retry = account.retryInMin > 0 ? ` · retry in ${account.retryInMin} min` : "";
-      return base.text_color(t.destructive).border_color(t.destructive).child(div4().min_w(0).truncate().child(`${account.id} ⚠ ${account.message}${retry}`));
+      return base.text_color(t.destructive).border_color(t.destructive).child(div5().min_w(0).truncate().child(`${account.id} ⚠ ${account.message}${retry}`));
     }
     default:
       throw new Error("unknown account chip");
   }
 }
 function chips(accounts, t) {
-  return h_flex3().gap(6).flex_wrap().children(accounts.map((account) => chip2(account, t)));
+  return h_flex4().gap(6).flex_wrap().children(accounts.map((account) => chip2(account, t)));
 }
-var tag = (text, color) => div4().flex_none().text_size(11).text_color(color).child(text);
+var tag = (text, color) => div5().flex_none().text_size(11).text_color(color).child(text);
 function ciCell(state, t) {
   const ci = state === null ? null : ciMark(state, t);
-  return div4().w(12).flex_none().text_color(ci?.color ?? t.muted_foreground).child(ci?.glyph ?? " ");
+  return div5().w(12).flex_none().text_color(ci?.color ?? t.muted_foreground).child(ci?.glyph ?? " ");
 }
-var spaceChips = (spaces, show, t) => spaces.map((space) => div4().id(`space:${space.id}`).flex_none().px(5).rounded(4).text_size(11).bg(t.secondary).text_color(t.secondary_foreground).cursor_pointer().on_click((_event, cx) => {
+var spaceChips = (spaces, show, t) => spaces.map((space) => div5().id(`space:${space.id}`).flex_none().px(5).rounded(4).text_size(11).bg(t.secondary).text_color(t.secondary_foreground).cursor_pointer().on_click((_event, cx) => {
   cx.stop_propagation();
   show(space.id);
 }).child(space.name));
@@ -10833,10 +10867,10 @@ function stackCell(stack, fold, t) {
     return [];
   if (stack.fold === null)
     return [
-      div4().flex_none().w(FOLD_WIDTH + stack.depth * STACK_INDENT).text_right().text_color(t.muted_foreground).child("└")
+      div5().flex_none().w(FOLD_WIDTH + stack.depth * STACK_INDENT).text_right().text_color(t.muted_foreground).child("└")
     ];
   return [
-    div4().id(`fold:${stack.root}`).flex_none().w(FOLD_WIDTH).text_color(t.muted_foreground).cursor_pointer().on_click((_event, cx) => {
+    div5().id(`fold:${stack.root}`).flex_none().w(FOLD_WIDTH).text_color(t.muted_foreground).cursor_pointer().on_click((_event, cx) => {
       cx.stop_propagation();
       fold(stack, cx);
     }).child(stack.fold.folded ? "▸" : "▾")
@@ -10845,13 +10879,13 @@ function stackCell(stack, fold, t) {
 function prRow(row, { space: show, fold }, t) {
   const { stack } = row;
   const hidden = stack?.fold?.hidden ?? 0;
-  return h_flex3().gap(8).child(ciCell(row.ci, t)).children(stackCell(stack, fold, t)).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}${row.numberLabel}`)).children(stack === null ? [] : [tag(stack.position, t.muted_foreground)]).child(div4().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.restack !== null, (el) => el.child(tag("restack", AMBER))).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div4().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+  return h_flex4().gap(8).child(ciCell(row.ci, t)).children(stackCell(stack, fold, t)).child(div5().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}${row.numberLabel}`)).children(stack === null ? [] : [tag(stack.position, t.muted_foreground)]).child(div5().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.restack !== null, (el) => el.child(tag("restack", AMBER))).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div5().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 function branchRow(row, show, t) {
-  return h_flex3().gap(8).child(ciCell(row.ci, t)).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div4().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch)).children(spaceChips(row.spaces, show, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
+  return h_flex4().gap(8).child(ciCell(row.ci, t)).child(div5().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div5().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch)).children(spaceChips(row.spaces, show, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
 }
 function inboxRow(row, t) {
-  return h_flex3().gap(8).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div4().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div4().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+  return h_flex4().gap(8).child(div5().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div5().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div5().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 function content(item, handlers, t) {
   switch (item.kind) {
@@ -10867,15 +10901,15 @@ function content(item, handlers, t) {
 }
 function rowElement(item, handlers, t) {
   const { selected, click } = handlers;
-  return div4().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content(item, handlers, t).w_full());
+  return div5().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content(item, handlers, t).w_full());
 }
 function sections(view, handlers, t) {
   const children = [];
   let selectedChild = -1;
   for (const section of view.sections) {
-    children.push(h_flex3().px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(section.title).child(String(section.rows.length)));
+    children.push(h_flex4().px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(section.title).child(String(section.rows.length)));
     if (section.rows.length === 0 && section.note !== null) {
-      children.push(div4().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(section.note));
+      children.push(div5().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(section.note));
     }
     for (const item of section.rows) {
       if (item.id === handlers.selected?.id)
@@ -10884,14 +10918,14 @@ function sections(view, handlers, t) {
     }
   }
   if (view.rows.length === 0) {
-    children.push(v_flex3().p(14).text_color(t.muted_foreground).child("Nothing here."));
+    children.push(v_flex4().p(14).text_color(t.muted_foreground).child("Nothing here."));
   }
   return { children, selectedChild };
 }
 
 // src/ui/log.ts
-import { div as div5 } from "gpui-kit";
-import { h_flex as h_flex4, v_flex as v_flex4 } from "gpui-base";
+import { div as div6 } from "gpui-kit";
+import { h_flex as h_flex5, v_flex as v_flex5 } from "gpui-base";
 function toneColor(tone, t) {
   switch (tone) {
     case "error":
@@ -10909,30 +10943,30 @@ function toneColor(tone, t) {
 function body(view, handlers, t) {
   switch (view.kind) {
     case "loading":
-      return div5().p(12).text_size(12).text_color(t.muted_foreground).child("Reading the log…");
+      return div6().p(12).text_size(12).text_color(t.muted_foreground).child("Reading the log…");
     case "browser":
-      return v_flex4().p(12).gap(8).text_size(12).child(div5().text_color(t.muted_foreground).child(view.message === null ? "The forge serves no log for this job." : `The log could not be read: ${view.message}`)).child(h_flex4().child(button("forge-log-browser", "Open in browser  o", (cx) => handlers.open(view.url, cx), t)));
+      return v_flex5().p(12).gap(8).text_size(12).child(div6().text_color(t.muted_foreground).child(view.message === null ? "The forge serves no log for this job." : `The log could not be read: ${view.message}`)).child(h_flex5().child(button("forge-log-browser", "Open in browser  o", (cx) => handlers.open(view.url, cx), t)));
     case "text":
-      return v_flex4().id("forge-log-lines").flex_1().min_h(0).overflow_y_scroll().track_scroll(handlers.scroll).p(12).font_family(t.typography.mono).text_size(11.5).children(view.lines.map((line) => div5().text_color(toneColor(line.tone, t)).when(line.tone === "group", (el) => el.font_semibold()).child(line.text === "" ? " " : line.text)));
+      return v_flex5().id("forge-log-lines").flex_1().min_h(0).overflow_y_scroll().track_scroll(handlers.scroll).p(12).font_family(t.typography.mono).text_size(11.5).children(view.lines.map((line) => div6().text_color(toneColor(line.tone, t)).when(line.tone === "group", (el) => el.font_semibold()).child(line.text === "" ? " " : line.text)));
     default:
       throw new Error("unknown log view");
   }
 }
 function log3(job, view, handlers, actions, status, t) {
   const mark = ciMark(job.state, t);
-  return v_flex4().flex_1().min_h(0).child(h_flex4().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", "← Back  esc", handlers.back, t)).child(div5().flex_none().text_color(mark.color).child(mark.glyph)).child(div5().flex_1().min_w(0).truncate().font_semibold().child(job.name)).children(view.kind === "text" ? [button("forge-log-copy", "Copy  c", (cx) => cx.write_to_clipboard(view.copy), t)] : []).children(actions === null ? [] : [actions]).child(button("forge-log-open", "Open  o", (cx) => handlers.open(job.url, cx), t))).children(status === null ? [] : [div5().px(12).pt(8).child(status)]).child(body(view, handlers, t));
+  return v_flex5().flex_1().min_h(0).child(h_flex5().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", "← Back  esc", handlers.back, t)).child(div6().flex_none().text_color(mark.color).child(mark.glyph)).child(div6().flex_1().min_w(0).truncate().font_semibold().child(job.name)).children(view.kind === "text" ? [button("forge-log-copy", "Copy  c", (cx) => cx.write_to_clipboard(view.copy), t)] : []).children(actions === null ? [] : [actions]).child(button("forge-log-open", "Open  o", (cx) => handlers.open(job.url, cx), t))).children(status === null ? [] : [div6().px(12).pt(8).child(status)]).child(body(view, handlers, t));
 }
 
 // src/ui/screens.ts
-import { div as div6 } from "gpui-kit";
-import { Input, h_flex as h_flex5, v_flex as v_flex5 } from "gpui-base";
+import { div as div7 } from "gpui-kit";
+import { Input, h_flex as h_flex6, v_flex as v_flex6 } from "gpui-base";
 var EXAMPLE = JSON.stringify({
   accounts: [
     { id: "gh", forge: "github", host: "github.com", token_command: ["gh", "auth", "token"] }
   ]
 }, null, 2);
-var message2 = (text, t) => div6().p(16).text_color(t.muted_foreground).child(text);
-var configNote = (text, mono, color, t) => v_flex5().p(16).gap(8).child(text).child(div6().font_family(t.typography.mono).text_size(12).text_color(color).child(mono));
+var message2 = (text, t) => div7().p(16).text_color(t.muted_foreground).child(text);
+var configNote = (text, mono, color, t) => v_flex6().p(16).gap(8).child(text).child(div7().font_family(t.typography.mono).text_size(12).text_color(color).child(mono));
 function configScreen(config, path, t) {
   switch (config.kind) {
     case "loading":
@@ -10945,9 +10979,9 @@ function configScreen(config, path, t) {
       throw new Error("unknown config state");
   }
 }
-var header = (accounts, fetches, t) => h_flex5().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(chips(accounts, t)).child(div6().flex_1()).children(fetches === null ? [] : [div6().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)]);
-var listColumn = (filter, typing, scroll, rows, t) => v_flex5().flex_1().min_w(0).h_full().child(h_flex5().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(typing ? t.ring : t.border).child(Input.new(filter).flex_1().h_full().text_size(12.5))).child(v_flex5().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(scroll).pb(8).children(rows));
-var besides = (list, pane, paneFocused, t) => h_flex5().flex_1().min_h(0).child(list).child(div6().w(380).flex_none().h_full().border_l(1).border_color(paneFocused ? t.ring : t.border).child(pane));
+var header = (accounts, fetches, t) => h_flex6().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(chips(accounts, t)).child(div7().flex_1()).children(fetches === null ? [] : [div7().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)]);
+var listColumn = (filter, typing, scroll, rows, t) => v_flex6().flex_1().min_w(0).h_full().child(h_flex6().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(typing ? t.ring : t.border).child(Input.new(filter).flex_1().h_full().text_size(12.5))).child(v_flex6().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(scroll).pb(8).children(rows));
+var besides = (list, pane, paneFocused, t) => h_flex6().flex_1().min_h(0).child(list).child(div7().w(380).flex_none().h_full().border_l(1).border_color(paneFocused ? t.ring : t.border).child(pane));
 
 // src/writes.ts
 import { run as run2 } from "herdr";
@@ -11083,6 +11117,7 @@ class Forge extends View {
       this.handles?.comment.set_value("");
     this.tick(task, true);
   });
+  help = false;
   init(given, cx) {
     const raw = given ?? props();
     this.pending = parseProps(raw).select ?? null;
@@ -11268,6 +11303,9 @@ class Forge extends View {
   }
   back(step, handles) {
     switch (step) {
+      case "close_help":
+        this.help = false;
+        return;
       case "disarm":
         this.writes.actions = disarm(this.writes.actions);
         return;
@@ -11323,11 +11361,12 @@ class Forge extends View {
       jobs: jobOrder(fetched),
       cursor: this.cursor,
       fetched: this.fetchedDetail()?.jobs ?? [],
-      log: logKeys
+      log: logKeys,
+      help: this.help
     };
   }
   keyDown(event, cx, handles, view, selected, fetched) {
-    const key = keyName(event.key, event.modifiers.shift);
+    const key = keyName(event.key, event.modifiers.shift, event.key_char);
     const command = keyCommand(key, this.keyState(selected, fetched));
     if (command === null)
       return;
@@ -11407,6 +11446,9 @@ class Forge extends View {
       case "filter":
         handles.input.focus();
         return;
+      case "help":
+        this.help = !this.help;
+        return;
       default:
     }
   }
@@ -11417,7 +11459,7 @@ class Forge extends View {
     this.drawn = this.drawnFrom();
     const forge = sharedForge();
     const config = forge.config();
-    const root = v_flex6().id("forge").size_full().bg(t.background).text_color(t.foreground).text_size(13).on_size_change((size, sizeCx) => {
+    const root = v_flex7().id("forge").size_full().bg(t.background).text_color(t.foreground).text_size(13).on_size_change((size, sizeCx) => {
       const width = size.width / zoom();
       if (width === this.width)
         return;
@@ -11475,10 +11517,12 @@ class Forge extends View {
       composer: writes.offered.comment ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t) : null
     }, t);
     const layout = this.layout(view, selected, pane, fetched, handles, t);
-    return v_flex6().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched)).child(header(view.accounts, this.dev ? fetchCount() : null, t)).child(layout);
+    return v_flex7().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched)).child(header(view.accounts, this.dev ? fetchCount() : null, t)).child(layout);
   }
   layout(view, selected, pane, fetched, handles, t) {
     const { openLog } = this;
+    if (this.help)
+      return help(t);
     if (openLog !== null) {
       const key = logKey2(openLog.source.key, openLog.job);
       const shown = logView(this.loader.logs.state(key));

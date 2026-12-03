@@ -70,6 +70,7 @@ const STATE: KeyState = {
   cursor: null,
   fetched: [FAILED, PASSED, EXTERNAL],
   log: null,
+  help: false,
 };
 
 const LOG: LogKeys = { job: FAILED, copy: "the log" };
@@ -106,6 +107,16 @@ describe("keyName", () => {
     expect(keyName(key, shift)).toBe(name);
   });
 
+  test.each([
+    ["/", true, "?", "?"],
+    ["r", true, "R", "R"],
+    ["up", true, "", "up"],
+    ["/", false, "/", "/"],
+    ["r", true, "rr", "R"],
+  ])("%s with shift %p typing %p reads %s", (key, shift, char, name) => {
+    expect(keyName(key, shift, char)).toBe(name);
+  });
+
   test("without shift a key reads as it came", () => {
     fc.assert(fc.property(fc.string(), (key) => keyName(key, false) === key));
   });
@@ -113,6 +124,7 @@ describe("keyName", () => {
 
 describe("backStep", () => {
   const STEPS: readonly (readonly [BackStep, Partial<KeyState>])[] = [
+    ["close_help", { help: true }],
     ["disarm", { actions: armedOn(MERGE) }],
     ["close_menu", { menu: 0 }],
     ["blur_comment", { composing: true }],
@@ -132,12 +144,15 @@ describe("backStep", () => {
 
   test("the first open thing in Esc's order closes first", () => {
     fc.assert(
-      fc.property(fc.array(fc.boolean(), { minLength: 7, maxLength: 7 }), (open) => {
-        const fields = STEPS.filter((_, index) => open[index]).map(([, field]) => field);
-        const state = fields.reduce<KeyState>((all, field) => ({ ...all, ...field }), STATE);
-        const first = STEPS.findIndex((_, index) => open[index]);
-        return backStep(state) === (STEPS[first]?.[0] ?? "show_list");
-      }),
+      fc.property(
+        fc.array(fc.boolean(), { minLength: STEPS.length, maxLength: STEPS.length }),
+        (open) => {
+          const fields = STEPS.filter((_, index) => open[index]).map(([, field]) => field);
+          const state = fields.reduce<KeyState>((all, field) => ({ ...all, ...field }), STATE);
+          const first = STEPS.findIndex((_, index) => open[index]);
+          return backStep(state) === (STEPS[first]?.[0] ?? "show_list");
+        },
+      ),
     );
   });
 
@@ -146,6 +161,27 @@ describe("backStep", () => {
       kind: "back",
       step: "close_menu",
     });
+  });
+});
+
+describe("the key list", () => {
+  test.each([
+    ["the list", {}],
+    ["an open log", { log: LOG }],
+    ["the detail pane", { focus: "detail" as const }],
+    ["the agent menu", { menu: 0 }],
+  ])("? shows it over %s", (_, fields) => {
+    expect<unknown>(keyOf("?", fields)).toEqual({ kind: "help" });
+  });
+
+  test("? hides it, and other keys do nothing while it shows", () => {
+    expect<unknown>(keyOf("?", { help: true })).toEqual({ kind: "help" });
+    for (const key of ["m", "j", "enter", "r"]) expect(keyOf(key, { help: true })).toBe("used");
+  });
+
+  test("? goes to the filter and the comment box while they have the keyboard", () => {
+    expect(keyOf("?", { typing: true })).toBeNull();
+    expect(keyOf("?", { composing: true })).toBeNull();
   });
 });
 
