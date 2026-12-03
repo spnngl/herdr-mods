@@ -7342,6 +7342,7 @@ var jobOrder = (view) => view.kind === "ok" && view.checks === null ? view.group
 // src/core/prefetch.ts
 var PREFETCH_PER_ACCOUNT = 15;
 var NEARBY = 2;
+var PREFETCH_LOGS = 3;
 var wanted = (pr) => actionable(pr) || pr.roles.includes("assignee");
 var prefetchSources = (account, listing) => sorted(listing.prs.filter((pr) => wanted(pr)), (a, b) => byTime(b.updatedAt, a.updatedAt)).slice(0, PREFETCH_PER_ACCOUNT).map((pr) => prSource(account, pr));
 function nearbySources(accounts, rows, selected) {
@@ -7357,6 +7358,12 @@ function nearbySources(accounts, rows, selected) {
         found.push(source);
     }
   return found;
+}
+function logsAhead(source, detail) {
+  const { target } = source;
+  if (target.kind !== "pr" || !target.pr.roles.includes("author"))
+    return [];
+  return detail.jobs.filter((job) => job.state === "failure" && controlled(job)).slice(0, PREFETCH_LOGS);
 }
 
 // src/core/props.ts
@@ -10035,6 +10042,103 @@ async function checkout(ports, request) {
   return ok({ kind: "new", main: clone.main, machine: clone.machine, branch: fetched.value });
 }
 
+// src/host/detail.ts
+var KEPT = 40;
+var AHEAD_AT_ONCE = 2;
+var logKey2 = (key, job) => `${key}\x00${job.id}`;
+function byKey(items) {
+  const seen = new Set;
+  return items.filter((item) => {
+    if (seen.has(item.key))
+      return false;
+    seen.add(item.key);
+    return true;
+  });
+}
+function prefetched() {
+  const forge = sharedForge();
+  const config = forge.config();
+  if (config.kind !== "ok")
+    return [];
+  return config.config.accounts.flatMap((account) => {
+    const listing = shownValue(forge.accounts.state(account.id));
+    return listing === null ? [] : prefetchSources(account, listing);
+  });
+}
+function createDetailLoader() {
+  const details = createStore(Date.now);
+  const logs = createStore(Date.now);
+  const copies = new Map;
+  let kept = [];
+  const refreshes = new Map;
+  const signed = (key, signature) => `${signature}\x00${refreshes.get(key) ?? 0}`;
+  const detailJob = (source, maxAgeMs, background) => {
+    const { account, target } = source;
+    const adapter = adapterFor(account.forge);
+    const http = sharedForge().http(account);
+    return {
+      key: source.key,
+      signature: signed(source.key, source.signature),
+      maxAgeMs,
+      background,
+      load: async () => target.kind === "pr" ? adapter.detail(account, http, target.pr) : adapter.branchDetail(account, http, target.ref)
+    };
+  };
+  const logJob = ({ source, job }, background) => {
+    const { account } = source;
+    const key = logKey2(source.key, job);
+    const ports = { http: sharedForge().http(account), fetch: herdrFetch, exec: herdrExec };
+    return {
+      key,
+      signature: signed(key, ""),
+      background,
+      load: async () => ok(keepTail(await adapterFor(account.forge).log(account, ports, job)))
+    };
+  };
+  return {
+    details,
+    logs,
+    poll(copy, wanted, { now, maxAgeMs, visible }) {
+      copies.set(copy, { wanted, at: now });
+      for (const [other, { at }] of copies)
+        if (now - at >= COPY_TIMEOUT)
+          copies.delete(other);
+      const shown = [...copies.values()].map((live) => live.wanted);
+      const selected = shown.flatMap((one) => one.selected ?? []);
+      kept = byKey([...selected, ...kept]).slice(0, KEPT);
+      const ahead = [...shown.flatMap((one) => one.nearby), ...prefetched(), ...kept];
+      const detailJobs = byKey([
+        ...selected.map((source) => detailJob(source, maxAgeMs, false)),
+        ...ahead.map((source) => detailJob(source, Number.POSITIVE_INFINITY, true))
+      ]);
+      const logsRead = [...selected, ...ahead].flatMap((source) => {
+        const detail = shownValue(details.state(source.key));
+        return detail === null ? [] : logsAhead(source, detail).map((job) => ({ source, job }));
+      });
+      const logJobs = byKey([
+        ...shown.flatMap((one) => one.log === null ? [] : [logJob(one.log, false)]),
+        ...logsRead.map((log) => logJob(log, true))
+      ]);
+      const keys = new Set([...detailJobs, ...logJobs].map((job) => job.key));
+      for (const key of refreshes.keys())
+        if (!keys.has(key))
+          refreshes.delete(key);
+      const background = visible ? AHEAD_AT_ONCE : 0;
+      details.poll(copy, detailJobs, { now, maxAgeMs, force: false, background });
+      const never = Number.POSITIVE_INFINITY;
+      logs.poll(copy, logJobs, { now, maxAgeMs: never, force: false, background });
+    },
+    refresh(key) {
+      refreshes.set(key, (refreshes.get(key) ?? 0) + 1);
+    }
+  };
+}
+var loader;
+function sharedDetails() {
+  loader ??= createDetailLoader();
+  return loader;
+}
+
 // src/host/handoff.ts
 var AGENT_TAB = "agent";
 var sameFolder = (a, b) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
@@ -10043,8 +10147,11 @@ async function failingLogs(account, handoff) {
     return new Map;
   const adapter = adapterFor(account.forge);
   const ports = { http: sharedForge().http(account), fetch: herdrFetch, exec: herdrExec };
+  const { subject } = handoff;
+  const key = subject.kind === "pr" ? subject.pr.key : branchKey(subject.branch.ref);
   const read = await Promise.all(failingJobs(handoff.detail).map(async (job) => {
-    const log = await adapter.log(account, ports, job);
+    const ahead = shownValue(sharedDetails().logs.state(logKey2(key, job)));
+    const log = ahead ?? await adapter.log(account, ports, job);
     return log.kind === "text" ? [{ id: job.id, text: log.text }] : [];
   }));
   return new Map(read.flat().map(({ id, text }) => [id, text]));
@@ -10147,94 +10254,6 @@ async function runAction(account, action) {
     default:
       throw new Error("unknown action");
   }
-}
-
-// src/host/detail.ts
-var KEPT = 40;
-var AHEAD_AT_ONCE = 2;
-var logKey2 = (source, job) => `${source.key}\x00${job.id}`;
-function byKey(items) {
-  const seen = new Set;
-  return items.filter((item) => {
-    if (seen.has(item.key))
-      return false;
-    seen.add(item.key);
-    return true;
-  });
-}
-function prefetched() {
-  const forge = sharedForge();
-  const config = forge.config();
-  if (config.kind !== "ok")
-    return [];
-  return config.config.accounts.flatMap((account) => {
-    const listing = shownValue(forge.accounts.state(account.id));
-    return listing === null ? [] : prefetchSources(account, listing);
-  });
-}
-function createDetailLoader() {
-  const details = createStore(Date.now);
-  const logs = createStore(Date.now);
-  const copies = new Map;
-  let kept = [];
-  const refreshes = new Map;
-  const signed = (key, signature) => `${signature}\x00${refreshes.get(key) ?? 0}`;
-  const detailJob = (source, maxAgeMs, background) => {
-    const { account, target } = source;
-    const adapter = adapterFor(account.forge);
-    const http = sharedForge().http(account);
-    return {
-      key: source.key,
-      signature: signed(source.key, source.signature),
-      maxAgeMs,
-      background,
-      load: async () => target.kind === "pr" ? adapter.detail(account, http, target.pr) : adapter.branchDetail(account, http, target.ref)
-    };
-  };
-  const logJob = ({ source, job }) => {
-    const { account } = source;
-    const key = logKey2(source, job);
-    const ports = { http: sharedForge().http(account), fetch: herdrFetch, exec: herdrExec };
-    return {
-      key,
-      signature: signed(key, ""),
-      load: async () => ok(keepTail(await adapterFor(account.forge).log(account, ports, job)))
-    };
-  };
-  return {
-    details,
-    logs,
-    poll(copy, wanted, { now, maxAgeMs, visible }) {
-      copies.set(copy, { wanted, at: now });
-      for (const [other, { at }] of copies)
-        if (now - at >= COPY_TIMEOUT)
-          copies.delete(other);
-      const shown = [...copies.values()].map((live) => live.wanted);
-      const selected = shown.flatMap((one) => one.selected ?? []);
-      kept = byKey([...selected, ...kept]).slice(0, KEPT);
-      const ahead = [...shown.flatMap((one) => one.nearby), ...prefetched(), ...kept];
-      const detailJobs = byKey([
-        ...selected.map((source) => detailJob(source, maxAgeMs, false)),
-        ...ahead.map((source) => detailJob(source, Number.POSITIVE_INFINITY, true))
-      ]);
-      const logJobs = byKey(shown.flatMap((one) => one.log === null ? [] : [logJob(one.log)]));
-      const keys = new Set([...detailJobs, ...logJobs].map((job) => job.key));
-      for (const key of refreshes.keys())
-        if (!keys.has(key))
-          refreshes.delete(key);
-      const background = visible ? AHEAD_AT_ONCE : 0;
-      details.poll(copy, detailJobs, { now, maxAgeMs, force: false, background });
-      logs.poll(copy, logJobs, { now, maxAgeMs: Number.POSITIVE_INFINITY, force: false });
-    },
-    refresh(key) {
-      refreshes.set(key, (refreshes.get(key) ?? 0) + 1);
-    }
-  };
-}
-var loader;
-function sharedDetails() {
-  loader ??= createDetailLoader();
-  return loader;
 }
 
 // src/ui/actions.ts
@@ -10829,7 +10848,7 @@ class Forge extends View {
     const { openLog } = this;
     let logKeys = null;
     if (openLog !== null) {
-      const shown = logView(this.loader.logs.state(logKey2(openLog.source, openLog.job)));
+      const shown = logView(this.loader.logs.state(logKey2(openLog.source.key, openLog.job)));
       logKeys = {
         job: this.fetchedJob(openLog.job.id) ?? openLog.job,
         copy: shown.kind === "text" ? shown.copy : null
@@ -10909,7 +10928,7 @@ class Forge extends View {
         return;
       case "reload_log":
         if (openLog !== null)
-          this.loader.refresh(logKey2(openLog.source, openLog.job));
+          this.loader.refresh(logKey2(openLog.source.key, openLog.job));
         this.tick(cx, false);
         return;
       case "enter_detail":
@@ -11048,7 +11067,7 @@ class Forge extends View {
   layout(view, selected, pane, fetched, handles, t) {
     const { openLog } = this;
     if (openLog !== null) {
-      const key = logKey2(openLog.source, openLog.job);
+      const key = logKey2(openLog.source.key, openLog.job);
       const shown = logView(this.loader.logs.state(key));
       if (shown.kind === "text" && this.scrolledLog !== key) {
         this.scrolledLog = key;

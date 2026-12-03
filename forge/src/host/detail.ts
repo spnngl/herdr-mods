@@ -3,7 +3,7 @@ import { adapterFor } from "../core/forges/adapter";
 import { keepTail } from "../core/log";
 import type { Detail, ForgeError, Job, LogResult } from "../core/model";
 import { ok } from "../core/result";
-import { prefetchSources } from "../core/prefetch";
+import { logsAhead, prefetchSources } from "../core/prefetch";
 import { COPY_TIMEOUT, createStore, shownValue } from "../core/store";
 import type { Copy, Job as StoreJob, Store } from "../core/store";
 import { sharedForge } from "./forge";
@@ -44,17 +44,17 @@ export interface DetailLoader {
   /**
    * Keeps what every live copy wants loaded, `copy`'s `wanted` included, and
    * marks `copy` alive. Fetches ahead, a few at a time, the rows around each
-   * selection and the PRs each account's listing says wait on you. A detail
-   * not selected is fetched again only once its signature changes; a log,
-   * only when refreshed.
+   * selection, the PRs each account's listing says wait on you, and the
+   * failing logs of your PRs. A detail not selected is fetched again only
+   * once its signature changes; a log, only when refreshed.
    */
   poll(copy: Copy, wanted: Wanted, options: LoaderPoll): void;
   /** Fetches the detail or log under `key` again on the next poll. */
   refresh(key: string): void;
 }
 
-/** The key of a job's log in `logs`. */
-export const logKey = (source: DetailSource, job: Job): string => `${source.key}\0${job.id}`;
+/** The key of a job's log in `logs`, under the key of the detail that lists the job. */
+export const logKey = (key: string, job: Pick<Job, "id">): string => `${key}\0${job.id}`;
 
 /** The first of each key, in order. */
 function byKey<T extends { readonly key: string }>(items: readonly T[]): T[] {
@@ -108,13 +108,14 @@ function createDetailLoader(): DetailLoader {
     };
   };
 
-  const logJob = ({ source, job }: OpenLog): StoreJob<LogResult, never> => {
+  const logJob = ({ source, job }: OpenLog, background: boolean): StoreJob<LogResult, never> => {
     const { account } = source;
-    const key = logKey(source, job);
+    const key = logKey(source.key, job);
     const ports = { http: sharedForge().http(account), fetch: herdrFetch, exec: herdrExec };
     return {
       key,
       signature: signed(key, ""),
+      background,
       load: async () => ok(keepTail(await adapterFor(account.forge).log(account, ports, job))),
     };
   };
@@ -133,12 +134,20 @@ function createDetailLoader(): DetailLoader {
         ...selected.map((source) => detailJob(source, maxAgeMs, false)),
         ...ahead.map((source) => detailJob(source, Number.POSITIVE_INFINITY, true)),
       ]);
-      const logJobs = byKey(shown.flatMap((one) => (one.log === null ? [] : [logJob(one.log)])));
+      const logsRead = [...selected, ...ahead].flatMap((source) => {
+        const detail = shownValue(details.state(source.key));
+        return detail === null ? [] : logsAhead(source, detail).map((job) => ({ source, job }));
+      });
+      const logJobs = byKey([
+        ...shown.flatMap((one) => (one.log === null ? [] : [logJob(one.log, false)])),
+        ...logsRead.map((log) => logJob(log, true)),
+      ]);
       const keys = new Set([...detailJobs, ...logJobs].map((job) => job.key));
       for (const key of refreshes.keys()) if (!keys.has(key)) refreshes.delete(key);
       const background = visible ? AHEAD_AT_ONCE : 0;
       details.poll(copy, detailJobs, { now, maxAgeMs, force: false, background });
-      logs.poll(copy, logJobs, { now, maxAgeMs: Number.POSITIVE_INFINITY, force: false });
+      const never = Number.POSITIVE_INFINITY;
+      logs.poll(copy, logJobs, { now, maxAgeMs: never, force: false, background });
     },
     refresh(key) {
       refreshes.set(key, (refreshes.get(key) ?? 0) + 1);

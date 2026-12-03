@@ -409,7 +409,7 @@ export default class Forge extends View {
     const { openLog } = this;
     let logKeys: LogKeys | null = null;
     if (openLog !== null) {
-      const shown = logView(this.loader.logs.state(logKey(openLog.source, openLog.job)));
+      const shown = logView(this.loader.logs.state(logKey(openLog.source.key, openLog.job)));
       logKeys = {
         job: this.fetchedJob(openLog.job.id) ?? openLog.job,
         copy: shown.kind === "text" ? shown.copy : null,
@@ -492,7 +492,7 @@ export default class Forge extends View {
         cx.write_to_clipboard(command.text);
         return;
       case "reload_log":
-        if (openLog !== null) this.loader.refresh(logKey(openLog.source, openLog.job));
+        if (openLog !== null) this.loader.refresh(logKey(openLog.source.key, openLog.job));
         this.tick(cx, false);
         return;
       case "enter_detail":
@@ -678,7 +678,7 @@ export default class Forge extends View {
   ): Element {
     const { openLog } = this;
     if (openLog !== null) {
-      const key = logKey(openLog.source, openLog.job);
+      const key = logKey(openLog.source.key, openLog.job);
       const shown = logView(this.loader.logs.state(key));
       if (shown.kind === "text" && this.scrolledLog !== key) {
         this.scrolledLog = key;

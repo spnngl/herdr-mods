@@ -4,10 +4,13 @@ import { checkout, checkoutPlan, cloneDir } from "../core/checkout";
 import type { CheckoutError, Landing } from "../core/checkout";
 import { adapterFor } from "../core/forges/adapter";
 import { createGitReader } from "../core/git";
+import { branchKey } from "../core/model";
 import type { Account } from "../core/model";
 import { buildPrompt, failingJobs } from "../core/prompts";
 import { err, ok } from "../core/result";
 import type { Result } from "../core/result";
+import { shownValue } from "../core/store";
+import { logKey, sharedDetails } from "./detail";
 import { sharedForge } from "./forge";
 import { herdrExec, herdrFetch } from "./herdr";
 
@@ -19,14 +22,20 @@ const AGENT_TAB = "agent";
 const sameFolder = (a: string, b: string): boolean =>
   a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 
-/** Logs of the failing jobs, read at once, by job id; an unreadable one is left out. */
+/**
+ * Logs of the failing jobs by job id: those read ahead, the others read at
+ * once. An unreadable one is left out.
+ */
 async function failingLogs(account: Account, handoff: Handoff): Promise<Map<string, string>> {
   if (handoff.prompt !== "fix_ci") return new Map();
   const adapter = adapterFor(account.forge);
   const ports = { http: sharedForge().http(account), fetch: herdrFetch, exec: herdrExec };
+  const { subject } = handoff;
+  const key = subject.kind === "pr" ? subject.pr.key : branchKey(subject.branch.ref);
   const read = await Promise.all(
     failingJobs(handoff.detail).map(async (job) => {
-      const log = await adapter.log(account, ports, job);
+      const ahead = shownValue(sharedDetails().logs.state(logKey(key, job)));
+      const log = ahead ?? (await adapter.log(account, ports, job));
       return log.kind === "text" ? [{ id: job.id, text: log.text }] : [];
     }),
   );
