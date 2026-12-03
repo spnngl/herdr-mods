@@ -6,6 +6,7 @@ import { InputState, ScrollHandle, TextareaState, v_flex as v_flex7 } from "gpui
 import {
   appHome as appHome2,
   checking,
+  closeOverlay,
   focused,
   nextCommand,
   props,
@@ -7472,7 +7473,8 @@ function logsAhead(source, detail) {
 
 // src/core/props.ts
 var ForgePropsSchema = object({
-  select: string2().min(1).optional().catch(undefined)
+  select: string2().min(1).optional().catch(undefined),
+  overlay: string2().min(1).optional().catch(undefined)
 }).catch({});
 function parseProps(value) {
   return ForgePropsSchema.parse(value);
@@ -7519,7 +7521,7 @@ var backStep = (state) => {
     return "leave_detail";
   if (state.typing || state.filtered)
     return "clear_filter";
-  return "show_list";
+  return state.closes ? "close" : "show_list";
 };
 var UP = new Set(["up", "k"]);
 var DOWN = new Set(["down", "j"]);
@@ -10859,7 +10861,7 @@ var KEYS = [
   ["w", "Check out into a worktree and open its space"],
   ["g", "Hand to your agent: review, fix CI, address comments, resolve conflicts, restack"],
   ["R C P", "On a check: re-run, cancel, start a manual job (press twice)"],
-  ["esc", "Step back"],
+  ["esc", "Step back; on the list, close the window"],
   ["?", "Show or hide these keys"]
 ];
 
@@ -11130,6 +11132,7 @@ class Forge extends View {
   screen = { kind: "list" };
   selection = NO_SELECTION;
   pending = null;
+  overlay = null;
   filter = "";
   hidden = new Set;
   typing = false;
@@ -11157,8 +11160,9 @@ class Forge extends View {
   });
   help = false;
   init(given, cx) {
-    const raw = given ?? props();
-    this.pending = parseProps(raw).select ?? null;
+    const parsed = parseProps(given ?? props());
+    this.pending = parsed.select ?? null;
+    this.overlay = parsed.overlay ?? null;
     this.keepsCache = this.pending === null;
     this.dev = appHome2().endsWith("/.dev/home");
     this.handles = {
@@ -11369,6 +11373,10 @@ class Forge extends View {
       case "show_list":
         this.screen = { kind: "list" };
         return;
+      case "close":
+        if (this.overlay !== null)
+          closeOverlay(this.overlay);
+        return;
       default:
     }
   }
@@ -11403,7 +11411,8 @@ class Forge extends View {
       fetched: this.fetchedDetail()?.jobs ?? [],
       log: logKeys,
       help: this.help,
-      accounts: this.listed?.view.accounts.length ?? 0
+      accounts: this.listed?.view.accounts.length ?? 0,
+      closes: this.overlay !== null && this.screen.kind === "list"
     };
   }
   pickAccount(view, id, one) {

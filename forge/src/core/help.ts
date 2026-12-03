@@ -19,6 +19,6 @@ export const KEYS: readonly (readonly [keys: string, does: string])[] = [
   ["w", "Check out into a worktree and open its space"],
   ["g", "Hand to your agent: review, fix CI, address comments, resolve conflicts, restack"],
   ["R C P", "On a check: re-run, cancel, start a manual job (press twice)"],
-  ["esc", "Step back"],
+  ["esc", "Step back; on the list, close the window"],
   ["?", "Show or hide these keys"],
 ];

@@ -5,6 +5,7 @@ import type { Theme } from "gpui-base";
 import {
   appHome,
   checking,
+  closeOverlay,
   focused,
   nextCommand,
   props,
@@ -78,6 +79,8 @@ export default class Forge extends View {
   private selection: Selection = NO_SELECTION;
   /** A PR to select once the store lists it, from the `select` prop. */
   private pending: string | null = null;
+  /** The overlay this copy is shown in, when it is a window. */
+  private overlay: string | null = null;
   private filter = "";
   /** Accounts this copy hides, until it closes. */
   private hidden: ReadonlySet<AccountId> = new Set();
@@ -125,8 +128,9 @@ export default class Forge extends View {
   // A tab's copy gets no `given` props, only `props()`. Read them once, here:
   // a later `props()` can answer for another copy (docs/platform.md, Props).
   override init(given: unknown, cx: AsyncContext): void {
-    const raw: unknown = given ?? props();
-    this.pending = parseProps(raw).select ?? null;
+    const parsed = parseProps(given ?? props());
+    this.pending = parsed.select ?? null;
+    this.overlay = parsed.overlay ?? null;
     this.keepsCache = this.pending === null;
     this.dev = appHome().endsWith("/.dev/home");
     this.handles = {
@@ -363,6 +367,9 @@ export default class Forge extends View {
       case "show_list":
         this.screen = { kind: "list" };
         return;
+      case "close":
+        if (this.overlay !== null) closeOverlay(this.overlay);
+        return;
       default:
         step satisfies never;
     }
@@ -402,6 +409,7 @@ export default class Forge extends View {
       log: logKeys,
       help: this.help,
       accounts: this.listed?.view.accounts.length ?? 0,
+      closes: this.overlay !== null && this.screen.kind === "list",
     };
   }
 

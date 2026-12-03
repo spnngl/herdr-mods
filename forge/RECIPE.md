@@ -59,7 +59,7 @@ secondary text 11–12 px in the muted foreground.
   when not; `r` or **Forge: refresh** polls now. A failing account backs off
   60 s, 2, 4, 8 min, up to 15, and keeps showing its last list.
 - `↑`/`↓` or `k`/`j` move, `enter` opens the detail, `tab` moves the keys into
-  it (then `↑`/`↓` pick a check, `enter` its log), `esc` steps back, `/`
+  it (then `↑`/`↓` pick a check, `enter` its log), `esc` steps back (and closes the window from its list), `/`
   filters, `o` opens the browser, `s` selects the space on the PR's branch,
   `z` folds a stack.
 - Writes ask twice: `m` turns the button amber (`Squash into main?`), a

@@ -72,6 +72,7 @@ const STATE: KeyState = {
   log: null,
   help: false,
   accounts: 2,
+  closes: false,
 };
 
 const LOG: LogKeys = { job: FAILED, copy: "the log" };
@@ -141,6 +142,11 @@ describe("backStep", () => {
 
   test("nothing open shows the list", () => {
     expect(backStep(STATE)).toBe("show_list");
+  });
+
+  test("nothing open closes a window on its list, after all the rest", () => {
+    expect(backStep({ ...STATE, closes: true })).toBe("close");
+    expect(backStep({ ...STATE, closes: true, filtered: true })).toBe("clear_filter");
   });
 
   test("the first open thing in Esc's order closes first", () => {

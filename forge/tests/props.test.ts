@@ -9,17 +9,20 @@ describe("parseProps", () => {
     ["select", { select: "github:o/r#1" }, { select: "github:o/r#1" }],
     ["an empty select", { select: "" }, {}],
     ["a non-string select", { select: 42 }, {}],
-    ["unknown keys", { bare: true, overlay: "mod-forge" }, {}],
+    ["a window's overlay", { overlay: "mod-forge" }, { overlay: "mod-forge" }],
+    ["an empty overlay", { overlay: "" }, {}],
+    ["unknown keys", { bare: true }, {}],
   ])("%s", (_name, input, expected) => {
     expect(parseProps(input)).toEqual(expected);
   });
 
-  test("never throws, and keeps only a non-empty select", () => {
+  test("never throws, and keeps only a non-empty select and overlay", () => {
     fc.assert(
       fc.property(fc.anything(), (input) => {
-        const { select, ...rest } = parseProps(input);
+        const { select, overlay, ...rest } = parseProps(input);
         expect(rest).toEqual({});
         expect(select === undefined || select.length > 0).toBe(true);
+        expect(overlay === undefined || overlay.length > 0).toBe(true);
       }),
     );
   });
@@ -30,7 +33,7 @@ describe("parseProps", () => {
         fc.string({ minLength: 1 }),
         fc.dictionary(fc.string(), fc.anything()),
         (select, extra) => {
-          expect(parseProps({ ...extra, select })).toEqual({ select });
+          expect(parseProps({ ...extra, select }).select).toBe(select);
         },
       ),
     );
