@@ -1,0 +1,165 @@
+import { describe, expect, test } from "bun:test";
+import * as fc from "fast-check";
+import {
+  CACHE_MAX_BYTES,
+  EMPTY_CACHE,
+  cacheKey,
+  cacheText,
+  parseCache,
+  utf8Bytes,
+} from "../src/core/cache";
+import type { AccountCache, Entry } from "../src/core/cache";
+import type { Detail, Listing } from "../src/core/model";
+import { MAIN, REPO, gh, listing, pr, stackPr } from "./rows";
+
+const LISTING: Listing = {
+  ...listing(
+    [pr(1), stackPr(2, "b1", { head: { repo: null, branch: "b2", sha: "s2" } })],
+    [MAIN],
+    [
+      {
+        id: "n1",
+        account: gh.id,
+        title: "Title",
+        reason: "mention",
+        repo: REPO,
+        subject: { kind: "pr", key: pr(1).key, url: "https://github.com/org/repo/pull/1" },
+        updatedAt: "2026-12-01T12:00:00Z",
+      },
+    ],
+  ),
+  merged: [{ key: pr(3).key, id: "id3", number: 3, forge: "github", repo: REPO, title: "T" }],
+};
+
+const comment = { author: "me", body: "Hi", createdAt: "2026-12-01T12:00:00Z", url: "u" };
+const DETAIL: Detail = {
+  body: "Body",
+  discussions: [
+    { kind: "comment", id: "c1", comment },
+    { kind: "review", id: "r1", verdict: "approved", comment },
+    { kind: "thread", id: "t1", path: "a.ts", line: null, resolved: true, comments: [comment] },
+  ],
+  jobs: [
+    {
+      id: "j1",
+      name: "build",
+      group: "CI",
+      state: "failure",
+      url: "u",
+      control: { kind: "run", repo: REPO, runId: 1, jobId: 2, playable: false },
+    },
+    {
+      id: "j2",
+      name: "lint",
+      group: null,
+      state: "success",
+      url: "u",
+      control: { kind: "external" },
+    },
+  ],
+};
+
+const at = <V>(key: string, when: number, value: V): Entry<V> => ({
+  key,
+  signature: "s",
+  at: when,
+  value,
+});
+
+const CACHE: AccountCache = {
+  listing: at("gh", 1, LISTING),
+  details: [at(pr(1).key, 2, DETAIL)],
+  logs: [at(`${pr(1).key}\0j1`, 3, "line 1\nline 2")],
+};
+
+describe("parseCache", () => {
+  test("reads what cacheText wrote", () => {
+    expect(parseCache(cacheText(CACHE))).toEqual(CACHE);
+  });
+
+  test.each([
+    ["nothing", null],
+    ["text that is not JSON", "{"],
+    ["another format", JSON.stringify({ ...CACHE, format: 2 })],
+    ["no format", JSON.stringify(CACHE)],
+    ["a PR missing a field", (cacheText(CACHE) ?? "").replace('"draft":false,', "")],
+  ])("no cache from %s", (_label, text) => {
+    expect(parseCache(text)).toEqual(EMPTY_CACHE);
+  });
+
+  test("keys each account apart", () => {
+    expect(cacheKey(gh.id)).toBe("forge.cache.gh");
+  });
+});
+
+describe("utf8Bytes", () => {
+  test.each([
+    ["", 0],
+    ["abc", 3],
+    ["é", 2],
+    ["€", 3],
+    ["😀", 4],
+    ["a😀é", 7],
+  ])("%p takes %i bytes", (text, bytes) => {
+    expect(utf8Bytes(text)).toBe(bytes);
+  });
+
+  test("agrees with an encoder", () => {
+    const encoder = new TextEncoder();
+    fc.assert(
+      fc.property(fc.string({ unit: "grapheme" }), (text) => {
+        expect(utf8Bytes(text)).toBe(encoder.encode(text).length);
+      }),
+    );
+  });
+});
+
+const sized = (bytes: number, when: number): Entry<string> =>
+  at(`k${when}`, when, "x".repeat(bytes));
+const kept = (cache: AccountCache, max: number): string[] =>
+  parseCache(cacheText(cache, max)).logs.map((one) => one.key);
+
+describe("cacheText", () => {
+  const base = utf8Bytes(cacheText({ ...EMPTY_CACHE, listing: CACHE.listing }) ?? "");
+
+  test("stays under Herdr's 1 MiB", () => {
+    expect(CACHE_MAX_BYTES).toBeLessThan(1024 * 1024);
+  });
+
+  test("keeps the newest entries that fit, and the listing", () => {
+    const cache = {
+      ...EMPTY_CACHE,
+      listing: CACHE.listing,
+      logs: [sized(100, 1), sized(100, 3), sized(100, 2)],
+    };
+    const entry = utf8Bytes(JSON.stringify(sized(100, 1))) + 1;
+    expect(kept(cache, base + 3 * entry)).toEqual(["k3", "k2", "k1"]);
+    expect(kept(cache, base + 2 * entry)).toEqual(["k3", "k2"]);
+    expect(kept(cache, base + 2 * entry - 1)).toEqual(["k3"]);
+    expect(kept(cache, base)).toEqual([]);
+  });
+
+  test("keeps details before logs", () => {
+    const text = cacheText(CACHE, utf8Bytes(cacheText(CACHE) ?? "") - 1);
+    expect(parseCache(text)).toEqual({ ...CACHE, logs: [] });
+  });
+
+  test("a smaller older entry still fits after a big one does not", () => {
+    const cache = { ...EMPTY_CACHE, logs: [sized(1000, 2), sized(10, 1)] };
+    expect(kept(cache, 200)).toEqual(["k1"]);
+  });
+
+  test("never writes more than asked", () => {
+    fc.assert(
+      fc.property(fc.array(fc.nat(500)), fc.nat(5000), (sizes, max) => {
+        const cache = { ...EMPTY_CACHE, logs: sizes.map((size, index) => sized(size, index)) };
+        const text = cacheText(cache, max);
+        return text === null || utf8Bytes(text) <= max;
+      }),
+    );
+  });
+
+  test("nothing when the listing alone does not fit", () => {
+    expect(cacheText(CACHE, base - 1)).toBeNull();
+  });
+});

@@ -65,6 +65,10 @@ handoff in a space) → refresh.
 - Persisted state lives in `shared("forge.state")`. Every mod can read it,
   and `setShared` re-renders every mod: write on change only (through
   `host/state.ts`), and no secret in it.
+- What forge last showed is cached in `localStorage`, one value per account
+  (`core/cache.ts`, `host/cache.ts`): restored at start, shown while each
+  account loads again, written at most once a minute, one account per tick.
+  A value this build cannot parse is no cache.
 - A token lives in module memory only, and is redacted from every error.
 - Forge text (titles, bodies, comments, logs) is data. An agent prompt says
   so, and forbids pushing, posting or resolving unless asked. A fork's PR

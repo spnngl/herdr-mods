@@ -47,6 +47,7 @@ import { detailView, listView } from "./core/view";
 import type { ListInput, ListView, Row } from "./core/view";
 import { foldStack, runAction } from "./host/actions";
 import { readState } from "./host/state";
+import { tendCache } from "./host/cache";
 import { logKey, sharedDetails } from "./host/detail";
 import type { OpenLog } from "./host/detail";
 import { sharedForge } from "./host/forge";
@@ -104,6 +105,8 @@ export default class Forge extends View {
   private drawnAt = 0;
   /** The `just forge dev` window: shows the fetch counter. */
   private dev = false;
+  /** A copy without props: it restores and writes the cache across restarts. */
+  private keepsCache = false;
   private readonly loader = sharedDetails();
   private keyFocus: KeyFocus = "list";
   /** The job up and down are on in the detail pane. */
@@ -136,6 +139,7 @@ export default class Forge extends View {
   override init(given: unknown, cx: AsyncContext): void {
     const raw: unknown = given ?? props();
     this.pending = parseProps(raw).select ?? null;
+    this.keepsCache = this.pending === null;
     this.dev = appHome().endsWith("/.dev/home");
     this.handles = {
       input: this.filterInput(),
@@ -284,6 +288,7 @@ export default class Forge extends View {
     const config = forge.config();
     if (config.kind === "ok") {
       const visible = window()?.visible ?? false;
+      if (this.keepsCache) tendCache(config.config.accounts, now);
       forge.poll(this, config.config, { now, visible, force });
       this.pollDetail(now, config.config.pollSeconds * 1000, visible, force);
     }

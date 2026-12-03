@@ -156,8 +156,14 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
 
 ## Storage
 
-- `localStorage` is kept per mod and props, so a panel copy (`{bare: true}`)
-  and a window copy (no props) each have their own.
+- `localStorage` is kept per mod and props: copies with the same props share
+  it, a copy opened with other props (forge's `select`) gets another. Herdr
+  keeps it in memory and writes it in the background, atomically, to
+  `data/<mod>/store.json` in the app home. Limits: 1 MiB per value, 4096
+  keys, 8 MiB per store (herdr-app `crates/herdr-shell/src/storage.rs`).
+  forge keeps each account's last listing, details and logs there
+  (`forge.cache.<account>`), written by copies without props.
+- No database: no SQLite, no IndexedDB.
 - `shared(key)` / `setShared(key, value)` is one persisted value every mod
   sees; `setShared` re-renders every mod (`herdr.d.ts`).
   - Herdr writes it to `shared.json` in the app home. An invalid file is kept

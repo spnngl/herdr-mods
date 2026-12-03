@@ -2388,6 +2388,89 @@ var $ZodUnion = /* @__PURE__ */ $constructor("$ZodUnion", (inst, def) => {
     });
   };
 });
+function discriminatorMap(def) {
+  const map = new Map;
+  for (const option of def.options) {
+    const values = option._zod.propValues?.[def.discriminator];
+    if (!values || values.size === 0)
+      throw new Error(`Invalid discriminated union option at index "${def.options.indexOf(option)}"`);
+    for (const value of values) {
+      if (map.has(value)) {
+        if (value !== undefined)
+          throw new Error(`Duplicate discriminator value "${String(value)}"`);
+        map.set(value, null);
+      } else {
+        map.set(value, option);
+      }
+    }
+  }
+  return map;
+}
+var $ZodDiscriminatedUnion = /* @__PURE__ */ $constructor("$ZodDiscriminatedUnion", (inst, def) => {
+  def.inclusive = false;
+  $ZodUnion.init(inst, def);
+  const _super = inst._zod.parse;
+  defineLazyInternal(inst, "propValues", (zod) => {
+    const propValues = {};
+    let undefinedCount = 0;
+    for (const option of zod.def.options) {
+      const pv = option._zod.propValues;
+      if (!pv || Object.keys(pv).length === 0)
+        throw new Error(`Invalid discriminated union option at index "${zod.def.options.indexOf(option)}"`);
+      if (pv[zod.def.discriminator]?.has(undefined))
+        undefinedCount++;
+      for (const [k, v] of Object.entries(pv)) {
+        if (!Object.prototype.hasOwnProperty.call(propValues, k)) {
+          assignProp(propValues, k, new Set);
+        }
+        for (const val of v) {
+          propValues[k].add(val);
+        }
+      }
+    }
+    if (!zod.def.unionFallback && undefinedCount > 1)
+      propValues[zod.def.discriminator]?.delete(undefined);
+    return propValues;
+  });
+  def.options.forEach((option, i) => {
+    const propShape = rawShape(option._zod.def);
+    if (propShape && !Object.prototype.hasOwnProperty.call(propShape, def.discriminator)) {
+      throw new Error(`Invalid discriminated union option at index "${i}"`);
+    }
+  });
+  const disc = cached(() => discriminatorMap(def));
+  inst._zod.parse = (payload, ctx) => {
+    const input = payload.value;
+    if (!isObject(input)) {
+      payload.issues.push({
+        code: "invalid_type",
+        expected: "object",
+        input,
+        inst
+      });
+      return payload;
+    }
+    const value = input?.[def.discriminator];
+    const opt = disc.value.get(value);
+    if (opt && (value !== undefined || ctx.direction !== "backward")) {
+      return opt._zod.run(payload, ctx);
+    }
+    if (def.unionFallback || ctx.direction === "backward") {
+      return _super(payload, ctx);
+    }
+    payload.issues.push({
+      code: "invalid_union",
+      errors: [],
+      note: "No matching discriminator",
+      discriminator: def.discriminator,
+      options: Array.from(disc.value.keys()).filter((value) => disc.value.get(value) !== null),
+      input,
+      path: [def.discriminator],
+      inst
+    });
+    return payload;
+  };
+});
 var $ZodIntersection = /* @__PURE__ */ $constructor("$ZodIntersection", (inst, def) => {
   $ZodType.init(inst, def);
   inst._zod.parse = (payload, ctx) => {
@@ -5760,6 +5843,18 @@ function union(options, params) {
     ...normalizeParams(params)
   });
 }
+var ZodDiscriminatedUnion = /* @__PURE__ */ $constructor("ZodDiscriminatedUnion", (inst, def) => {
+  ZodUnion.init(inst, def);
+  $ZodDiscriminatedUnion.init(inst, def);
+});
+function discriminatedUnion(discriminator, options, params) {
+  return new ZodDiscriminatedUnion({
+    type: "union",
+    options,
+    discriminator,
+    ...normalizeParams(params)
+  });
+}
 var ZodIntersection = /* @__PURE__ */ $constructor("ZodIntersection", (inst, def) => {
   $ZodIntersection.init(inst, def);
   ZodType.init(inst, def);
@@ -6406,6 +6501,12 @@ function createStore(now) {
     },
     state,
     busy: (key) => flights.has(key),
+    seed(key, value, at, signature) {
+      if (states.has(key))
+        return;
+      states.set(key, { status: "ok", value, at, signature });
+      version += 1;
+    },
     tick(copy, at) {
       seen.set(copy, at);
     },
@@ -10070,6 +10171,7 @@ function createDetailLoader() {
   const logs = createStore(Date.now);
   const copies = new Map;
   let kept = [];
+  let held = { details: [], logs: [] };
   const refreshes = new Map;
   const signed = (key, signature) => `${signature}\x00${refreshes.get(key) ?? 0}`;
   const detailJob = (source, maxAgeMs, background) => {
@@ -10115,10 +10217,12 @@ function createDetailLoader() {
         const detail = shownValue(details.state(source.key));
         return detail === null ? [] : logsAhead(source, detail).map((job) => ({ source, job }));
       });
+      const opened = shown.flatMap((one) => one.log === null ? [] : [one.log]);
       const logJobs = byKey([
-        ...shown.flatMap((one) => one.log === null ? [] : [logJob(one.log, false)]),
+        ...opened.map((log) => logJob(log, false)),
         ...logsRead.map((log) => logJob(log, true))
       ]);
+      held = { details: [...selected, ...ahead], logs: [...opened, ...logsRead] };
       const keys = new Set([...detailJobs, ...logJobs].map((job) => job.key));
       for (const key of refreshes.keys())
         if (!keys.has(key))
@@ -10130,7 +10234,8 @@ function createDetailLoader() {
     },
     refresh(key) {
       refreshes.set(key, (refreshes.get(key) ?? 0) + 1);
-    }
+    },
+    held: () => held
   };
 }
 var loader;
@@ -10253,6 +10358,236 @@ async function runAction(account, action) {
       return runHandoff(account, action);
     default:
       throw new Error("unknown action");
+  }
+}
+
+// src/core/cache.ts
+var EMPTY_CACHE = { listing: null, details: [], logs: [] };
+var CACHE_PREFIX = "forge.cache.";
+var cacheKey = (account) => `${CACHE_PREFIX}${account}`;
+var CACHE_MAX_BYTES = 900000;
+var FORMAT = 1;
+var RepoSchema = object({ host: string2(), path: string2() });
+var CiSchema = discriminatedUnion("kind", [
+  object({ kind: literal("none") }),
+  object({ kind: literal("known"), state: _enum(CI_STATES), url: string2() })
+]);
+var PrRefFields = {
+  key: PrKeySchema,
+  id: string2(),
+  number: number2(),
+  forge: _enum(FORGE_KINDS),
+  repo: RepoSchema,
+  title: string2()
+};
+var ListingSchema = object({
+  prs: array(object({
+    ...PrRefFields,
+    account: AccountIdSchema,
+    url: string2(),
+    author: string2(),
+    draft: boolean2(),
+    head: object({ repo: RepoSchema.nullable(), branch: string2(), sha: string2() }),
+    base: string2(),
+    review: _enum(REVIEWS),
+    mergeable: _enum(["clean", "conflicts", "blocked", "behind", "unknown"]),
+    ci: CiSchema,
+    roles: array(_enum(ROLES)),
+    mergeMethods: array(_enum(MERGE_METHODS)),
+    updatedAt: string2(),
+    unread: number2()
+  })),
+  inbox: array(object({
+    id: string2(),
+    account: AccountIdSchema,
+    title: string2(),
+    reason: string2(),
+    repo: RepoSchema,
+    subject: discriminatedUnion("kind", [
+      object({ kind: literal("pr"), key: PrKeySchema, url: string2() }),
+      object({ kind: literal("other"), url: string2() })
+    ]),
+    updatedAt: string2()
+  })),
+  branches: array(object({
+    ref: object({ repo: RepoSchema, branch: string2() }),
+    url: string2(),
+    ci: CiSchema
+  })),
+  restacks: array(object({
+    child: PrKeySchema,
+    childSha: string2(),
+    parent: object({
+      key: PrKeySchema,
+      number: number2(),
+      forge: _enum(FORGE_KINDS),
+      branch: string2(),
+      sha: string2(),
+      base: string2(),
+      state: _enum(["merged", "closed"])
+    })
+  })),
+  merged: array(object(PrRefFields))
+});
+var CommentSchema3 = object({
+  author: string2(),
+  body: string2(),
+  createdAt: string2(),
+  url: string2()
+});
+var DetailSchema3 = object({
+  body: string2().nullable(),
+  discussions: array(discriminatedUnion("kind", [
+    object({ kind: literal("comment"), id: string2(), comment: CommentSchema3 }),
+    object({
+      kind: literal("review"),
+      id: string2(),
+      verdict: _enum(["approved", "changes_requested", "commented", "dismissed"]),
+      comment: CommentSchema3
+    }),
+    object({
+      kind: literal("thread"),
+      id: string2(),
+      path: string2(),
+      line: number2().nullable(),
+      resolved: boolean2(),
+      comments: tuple([CommentSchema3], CommentSchema3)
+    })
+  ])),
+  jobs: array(object({
+    id: string2(),
+    name: string2(),
+    group: string2().nullable(),
+    state: _enum(CI_STATES),
+    url: string2(),
+    control: discriminatedUnion("kind", [
+      object({
+        kind: literal("run"),
+        repo: RepoSchema,
+        runId: number2(),
+        jobId: number2(),
+        playable: boolean2()
+      }),
+      object({ kind: literal("external") })
+    ])
+  }))
+});
+var entry = (value) => object({ key: string2(), signature: string2(), at: number2(), value });
+var CacheSchema = object({
+  format: literal(FORMAT),
+  listing: entry(ListingSchema).nullable(),
+  details: array(entry(DetailSchema3)),
+  logs: array(entry(string2()))
+});
+function parseCache(text) {
+  if (text === null)
+    return EMPTY_CACHE;
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return EMPTY_CACHE;
+  }
+  const parsed = CacheSchema.safeParse(value);
+  if (!parsed.success)
+    return EMPTY_CACHE;
+  const { listing, details, logs } = parsed.data;
+  return { listing, details, logs };
+}
+function utf8Bytes(text) {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+  }
+  return bytes;
+}
+function cacheText(cache, max = CACHE_MAX_BYTES) {
+  const { listing } = cache;
+  let room = max - utf8Bytes(JSON.stringify({ format: FORMAT, listing, details: [], logs: [] }));
+  if (room < 0)
+    return null;
+  const fitting = (entries) => {
+    const kept = [];
+    for (const one of sorted([...entries], (a, b) => b.at - a.at)) {
+      const size = utf8Bytes(JSON.stringify(one)) + 1;
+      if (size > room)
+        continue;
+      room -= size;
+      kept.push(one);
+    }
+    return kept;
+  };
+  const details = fitting(cache.details);
+  const logs = fitting(cache.logs);
+  return JSON.stringify({ format: FORMAT, listing, details, logs });
+}
+
+// src/host/cache.ts
+var WRITE_EVERY = 60000;
+var restored = new Set;
+var written = new Map;
+var entryOf = (key, state) => state.status === "ok" ? [{ key, signature: state.signature, at: state.at, value: state.value }] : [];
+function cacheOf(account) {
+  const loader = sharedDetails();
+  const held = loader.held();
+  const mine = (one) => one.account.id === account.id;
+  return {
+    listing: entryOf(account.id, sharedForge().accounts.state(account.id))[0] ?? null,
+    details: held.details.filter((source) => mine(source)).flatMap((source) => entryOf(source.key, loader.details.state(source.key))),
+    logs: held.logs.filter(({ source }) => mine(source)).flatMap(({ source, job }) => {
+      const key = logKey2(source.key, job);
+      const state = loader.logs.state(key);
+      return state.status === "ok" && state.value.kind === "text" ? [{ key, signature: state.signature, at: state.at, value: state.value.text }] : [];
+    })
+  };
+}
+var stamp = ({ listing, details, logs }) => [listing, ...details, ...logs].map((one) => `${one?.key}@${one?.at}`).join(`
+`);
+function restore(account, now) {
+  const cache = parseCache(localStorage.getItem(cacheKey(account.id)));
+  const { details, logs } = sharedDetails();
+  const { listing } = cache;
+  if (listing !== null)
+    sharedForge().accounts.seed(account.id, listing.value, listing.at, "");
+  for (const one of cache.details)
+    details.seed(one.key, one.value, one.at, one.signature);
+  for (const one of cache.logs)
+    logs.seed(one.key, { kind: "text", text: one.value }, one.at, one.signature);
+  written.set(account.id, { at: now, stamp: stamp(cache) });
+}
+function forgetOthers(accounts) {
+  const keep = new Set(accounts.map((account) => cacheKey(account.id)));
+  for (let index = localStorage.length - 1;index >= 0; index -= 1) {
+    const key = localStorage.key(index);
+    if (key !== null && key.startsWith(CACHE_PREFIX) && !keep.has(key))
+      localStorage.removeItem(key);
+  }
+}
+function tendCache(accounts, now) {
+  const next = accounts.find((account) => !restored.has(account.id));
+  if (next !== undefined) {
+    restore(next, now);
+    restored.add(next.id);
+    if (accounts.every((account) => restored.has(account.id)))
+      forgetOthers(accounts);
+    return;
+  }
+  for (const account of accounts) {
+    const last = written.get(account.id);
+    if (last !== undefined && now - last.at < WRITE_EVERY)
+      continue;
+    const cache = cacheOf(account);
+    const mark = stamp(cache);
+    if (cache.listing === null || last?.stamp === mark)
+      continue;
+    written.set(account.id, { at: now, stamp: mark });
+    const text = cacheText(cache);
+    if (text === null)
+      localStorage.removeItem(cacheKey(account.id));
+    else
+      localStorage.setItem(cacheKey(account.id), text);
+    return;
   }
 }
 
@@ -10588,6 +10923,7 @@ class Forge extends View {
   drawn = "";
   drawnAt = 0;
   dev = false;
+  keepsCache = false;
   loader = sharedDetails();
   keyFocus = "list";
   cursor = null;
@@ -10607,6 +10943,7 @@ class Forge extends View {
   init(given, cx) {
     const raw = given ?? props();
     this.pending = parseProps(raw).select ?? null;
+    this.keepsCache = this.pending === null;
     this.dev = appHome2().endsWith("/.dev/home");
     this.handles = {
       input: this.filterInput(),
@@ -10741,6 +11078,8 @@ class Forge extends View {
     const config = forge.config();
     if (config.kind === "ok") {
       const visible = window()?.visible ?? false;
+      if (this.keepsCache)
+        tendCache(config.config.accounts, now);
       forge.poll(this, config.config, { now, visible, force });
       this.pollDetail(now, config.config.pollSeconds * 1000, visible, force);
     }

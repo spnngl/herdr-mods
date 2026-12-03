@@ -51,6 +51,13 @@ export interface DetailLoader {
   poll(copy: Copy, wanted: Wanted, options: LoaderPoll): void;
   /** Fetches the detail or log under `key` again on the next poll. */
   refresh(key: string): void;
+  /** The details and logs the last poll kept. */
+  held(): Held;
+}
+
+export interface Held {
+  readonly details: readonly DetailSource[];
+  readonly logs: readonly OpenLog[];
 }
 
 /** The key of a job's log in `logs`, under the key of the detail that lists the job. */
@@ -83,6 +90,7 @@ function createDetailLoader(): DetailLoader {
   const copies = new Map<Copy, { readonly wanted: Wanted; readonly at: number }>();
   /** Newest first. */
   let kept: DetailSource[] = [];
+  let held: Held = { details: [], logs: [] };
   /** Refreshes asked for, by key: part of the signature, so a refresh makes the job due. */
   const refreshes = new Map<string, number>();
   const signed = (key: string, signature: string): string =>
@@ -138,10 +146,12 @@ function createDetailLoader(): DetailLoader {
         const detail = shownValue(details.state(source.key));
         return detail === null ? [] : logsAhead(source, detail).map((job) => ({ source, job }));
       });
+      const opened = shown.flatMap((one) => (one.log === null ? [] : [one.log]));
       const logJobs = byKey([
-        ...shown.flatMap((one) => (one.log === null ? [] : [logJob(one.log, false)])),
+        ...opened.map((log) => logJob(log, false)),
         ...logsRead.map((log) => logJob(log, true)),
       ]);
+      held = { details: [...selected, ...ahead], logs: [...opened, ...logsRead] };
       const keys = new Set([...detailJobs, ...logJobs].map((job) => job.key));
       for (const key of refreshes.keys()) if (!keys.has(key)) refreshes.delete(key);
       const background = visible ? AHEAD_AT_ONCE : 0;
@@ -152,6 +162,7 @@ function createDetailLoader(): DetailLoader {
     refresh(key) {
       refreshes.set(key, (refreshes.get(key) ?? 0) + 1);
     },
+    held: () => held,
   };
 }
 
