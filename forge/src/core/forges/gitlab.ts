@@ -414,7 +414,7 @@ function toPullRequest(account: Account, mr: Mr, roles: ReadonlySet<Role>): Pull
     account: account.id,
     id: mr.id,
     number,
-    numberLabel: `!${number}`,
+    forge: "gitlab",
     title: mr.title,
     url: mr.webUrl,
     author: mr.author?.username ?? "ghost",

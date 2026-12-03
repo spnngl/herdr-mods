@@ -2,7 +2,7 @@ import type { Section } from "./config";
 import type { SpaceRepos } from "./git";
 import { onSpaceBranch, spaceTracks } from "./links";
 import { SECTION_ROLES } from "./listing";
-import { branchKey } from "./model";
+import { branchKey, numberLabel } from "./model";
 import type {
   Account,
   AccountId,
@@ -202,14 +202,14 @@ const chipsOf = (spaces: Context["spaces"], has: (repos: SpaceRepos) => boolean)
 
 function prRows(section: Section, prs: readonly PullRequest[], cx: Context): PrRow[] {
   const shown = prs.filter((pr) =>
-    matches(cx.filter, pr.repo.path, pr.title, pr.author, pr.numberLabel, `#${pr.number}`),
+    matches(cx.filter, pr.repo.path, pr.title, pr.author, numberLabel(pr), `#${pr.number}`),
   );
   return sorted(shown, byPriority).map((pr) => ({
     kind: "pr",
     id: `${section}:${pr.key}`,
     key: pr.key,
     repo: pr.repo.path,
-    numberLabel: pr.numberLabel,
+    numberLabel: numberLabel(pr),
     title: pr.title,
     author: pr.author,
     draft: pr.draft,
@@ -378,7 +378,7 @@ function prDetail(pr: PullRequest, row: PrRow, now: number): DetailView {
   const fork = pr.head.repo.path === pr.repo.path ? "" : `${pr.head.repo.path}:`;
   return {
     title: pr.draft ? `[draft] ${pr.title}` : pr.title,
-    ref: `${pr.repo.path}${pr.numberLabel}`,
+    ref: `${pr.repo.path}${numberLabel(pr)}`,
     url: pr.url,
     facts: [
       { label: "Author", value: pr.author },

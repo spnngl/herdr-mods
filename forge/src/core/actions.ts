@@ -1,5 +1,5 @@
 import type { CheckoutError, HandoffSubject } from "./checkout";
-import { branchKey, controlled, repoKey } from "./model";
+import { branchKey, controlled, numberLabel, repoKey } from "./model";
 import type {
   Account,
   BranchCi,
@@ -198,7 +198,7 @@ export function actionLabel(action: Action, asking: boolean): string {
       return action.deleteBranch ? `${into} and delete ${action.pr.head.branch}?` : `${into}?`;
     }
     case "approve":
-      return asking ? `Approve ${action.pr.numberLabel}?` : "Approve";
+      return asking ? `Approve ${numberLabel(action.pr)}?` : "Approve";
     case "retry":
       if (action.scope === "failed") return asking ? "Re-run failed jobs?" : "Re-run failed";
       return asking ? `Re-run ${action.job.name}?` : "Re-run";

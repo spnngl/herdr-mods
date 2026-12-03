@@ -23,7 +23,7 @@ function pr(number: number, fields: Partial<PullRequest> = {}): PullRequest {
     account: gh.id,
     id: `id${number}`,
     number,
-    numberLabel: `#${number}`,
+    forge: "github",
     title: `Title ${number}`,
     url: `https://github.com/org/repo/pull/${number}`,
     author: "me",
@@ -317,7 +317,7 @@ describe("listView", () => {
   });
 
   test.each(["!7", "#7"])("finds a GitLab MR by %s", (filter) => {
-    const result = view(listed([pr(7, { numberLabel: "!7" }), pr(8)]), {
+    const result = view(listed([pr(7, { forge: "gitlab" }), pr(8)]), {
       sections: ["mine"],
       filter,
     });
