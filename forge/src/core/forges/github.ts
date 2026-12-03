@@ -32,12 +32,20 @@ import { err, ok } from "../result";
 import { byTime, sorted } from "../sorted";
 import type { Result } from "../result";
 import type { Adapter } from "./adapter";
-import { bodyOf, call, chunked, graphqlCall, send } from "./rest";
+import {
+  PageInfoSchema,
+  bodyOf,
+  byAlias,
+  call,
+  graphqlCall,
+  inChunks,
+  numbered,
+  pages,
+  send,
+} from "./rest";
 
 const SEARCH_PAGE = 50;
 const INBOX_PAGE = 50;
-/** Pages per search and of the inbox: at most 200 items each. */
-const MAX_PAGES = 4;
 /**
  * PRs per `nodes` query. GitHub cuts a query off after 10 s with a 502, and
  * each PR costs about 0.3 s, mostly mergeability and review state.
@@ -129,12 +137,10 @@ const BRANCH_DETAIL_QUERY = `query($o: String!, $n: String!, $b: String!) {
 
 const SearchSchema = z.object({
   search: z.object({
-    pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
+    pageInfo: PageInfoSchema,
     nodes: z.array(z.object({ id: z.string() })),
   }),
 });
-
-type SearchData = z.infer<typeof SearchSchema>;
 
 const PrNodeSchema = z.object({
   id: z.string(),
@@ -353,15 +359,9 @@ const graphql = <T>(
   graphqlCall(http, graphqlUrl(account.api), HEADERS, query, variables, data);
 
 /** The ids one search finds, page after page. */
-async function search(
-  account: Account,
-  http: Http,
-  role: Role,
-): Promise<Result<string[], ForgeError>> {
-  const ids: string[] = [];
-  let after: string | null = null;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
-    const answer: Result<SearchData, ForgeError> = await graphql(
+const search = (account: Account, http: Http, role: Role): Promise<Result<string[], ForgeError>> =>
+  pages<string, string>(async (after) => {
+    const answer = await graphql(
       account,
       http,
       SEARCH_QUERY,
@@ -369,14 +369,9 @@ async function search(
       SearchSchema,
     );
     if (!answer.ok) return answer;
-    const { nodes, pageInfo }: SearchData["search"] = answer.value.search;
-    ids.push(...nodes.map((node) => node.id));
-    const cursor: string | null = pageInfo.hasNextPage ? pageInfo.endCursor : null;
-    if (cursor === null) break;
-    after = cursor;
-  }
-  return ok(ids);
-}
+    const { nodes, pageInfo } = answer.value.search;
+    return ok({ items: nodes.map((node) => node.id), next: pageInfo });
+  });
 
 function toCi(rollup: { readonly state: string } | null | undefined, url: string): Ci {
   if (rollup === null || rollup === undefined) return { kind: "none" };
@@ -440,21 +435,17 @@ async function pullRequests(
     if (role === undefined) continue;
     for (const id of ids.value) rolesById.set(id, (rolesById.get(id) ?? new Set<Role>()).add(role));
   }
-  const ids = [...rolesById.keys()];
-  const answers = await Promise.all(
-    chunked(ids, NODES_CHUNK).map((chunk) =>
-      graphql(account, http, NODES_QUERY, { ids: chunk }, NodesSchema),
+  const answers = await inChunks([...rolesById.keys()], NODES_CHUNK, (ids) =>
+    graphql(account, http, NODES_QUERY, { ids }, NodesSchema),
+  );
+  if (!answers.ok) return answers;
+  return ok(
+    answers.value.flatMap(([, answer]) =>
+      answer.nodes.flatMap((node) =>
+        node === null ? [] : [toPullRequest(account, node, rolesById.get(node.id) ?? new Set())],
+      ),
     ),
   );
-  const prs: PullRequest[] = [];
-  for (const answer of answers) {
-    if (!answer.ok) return answer;
-    for (const node of answer.value.nodes) {
-      if (node !== null)
-        prs.push(toPullRequest(account, node, rolesById.get(node.id) ?? new Set()));
-    }
-  }
-  return ok(prs);
 }
 
 const PR_STATE = { OPEN: "open", MERGED: "merged", CLOSED: "closed" } as const;
@@ -465,15 +456,13 @@ async function states(
   prs: readonly PrRef[],
 ): Promise<Result<ReadonlyMap<PrKey, PrState>, ForgeError>> {
   const keys = new Map(prs.map((pr) => [pr.id, pr.key]));
-  const answers = await Promise.all(
-    chunked([...keys.keys()], NODES_CHUNK).map((chunk) =>
-      graphql(account, http, STATES_QUERY, { ids: chunk }, StatesSchema),
-    ),
+  const answers = await inChunks([...keys.keys()], NODES_CHUNK, (ids) =>
+    graphql(account, http, STATES_QUERY, { ids }, StatesSchema),
   );
+  if (!answers.ok) return answers;
   const found = new Map<PrKey, PrState>();
-  for (const answer of answers) {
-    if (!answer.ok) return answer;
-    for (const node of answer.value.nodes) {
+  for (const [, answer] of answers.value) {
+    for (const node of answer.nodes) {
       const key = node === null ? undefined : keys.get(node.id);
       if (node !== null && key !== undefined) found.set(key, PR_STATE[node.state]);
     }
@@ -500,8 +489,8 @@ function toSubject(account: Account, repo: RepoRef, item: Notification): Subject
 
 /** Your unread notifications, newest first. */
 async function inbox(account: Account, http: Http): Promise<Result<InboxItem[], ForgeError>> {
-  const items: InboxItem[] = [];
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
+  const read = await pages<number, Notification>(async (cursor) => {
+    const page = cursor ?? 1;
     const answer = await call(
       http,
       {
@@ -511,10 +500,13 @@ async function inbox(account: Account, http: Http): Promise<Result<InboxItem[], 
       },
       z.array(NotificationSchema),
     );
-    if (!answer.ok) return answer;
-    for (const item of answer.value) {
+    return answer.ok ? ok(numbered(page, answer.value, INBOX_PAGE)) : answer;
+  });
+  if (!read.ok) return read;
+  return ok(
+    read.value.map((item) => {
       const repo: RepoRef = { host: account.host, path: item.repository.full_name.toLowerCase() };
-      items.push({
+      return {
         id: item.id,
         account: account.id,
         title: item.subject.title,
@@ -522,11 +514,9 @@ async function inbox(account: Account, http: Http): Promise<Result<InboxItem[], 
         repo,
         subject: toSubject(account, repo, item),
         updatedAt: item.updated_at,
-      });
-    }
-    if (answer.value.length < INBOX_PAGE) break;
-  }
-  return ok(items);
+      };
+    }),
+  );
 }
 
 /** A GitHub repo path is always `owner/name`. */
@@ -587,26 +577,21 @@ async function branchPrs(
   http: Http,
   refs: readonly BranchRef[],
 ): Promise<Result<PullRequest[], ForgeError>> {
-  const answers = await Promise.all(
-    chunked(refs, BRANCH_CHUNK).map((chunk) =>
-      graphql(
-        account,
-        http,
-        branchPrsQuery(chunk.length),
-        perRepoVariables(chunk, (name) => name),
-        BranchPrsSchema,
-      ),
+  const answers = await inChunks(refs, BRANCH_CHUNK, (chunk) =>
+    graphql(
+      account,
+      http,
+      branchPrsQuery(chunk.length),
+      perRepoVariables(chunk, (name) => name),
+      BranchPrsSchema,
     ),
   );
-  const prs: PullRequest[] = [];
-  for (const answer of answers) {
-    if (!answer.ok) return answer;
-    for (const repo of Object.values(answer.value)) {
-      for (const node of repo?.pullRequests.nodes ?? [])
-        prs.push(toPullRequest(account, node, new Set()));
-    }
-  }
-  return ok(prs);
+  if (!answers.ok) return answers;
+  return ok(
+    byAlias(answers.value).flatMap(([, repo]) =>
+      (repo?.pullRequests.nodes ?? []).map((node) => toPullRequest(account, node, new Set())),
+    ),
+  );
 }
 
 /** The head commit CI of each of `refs` the forge has. */
@@ -615,28 +600,24 @@ async function branchCi(
   http: Http,
   refs: readonly BranchRef[],
 ): Promise<Result<BranchCi[], ForgeError>> {
-  const chunks = chunked(refs, BRANCH_CHUNK);
-  const answers = await Promise.all(
-    chunks.map((chunk) =>
-      graphql(
-        account,
-        http,
-        branchCiQuery(chunk.length),
-        perRepoVariables(chunk, (name) => `refs/heads/${name}`),
-        BranchCiSchema,
-      ),
+  const answers = await inChunks(refs, BRANCH_CHUNK, (chunk) =>
+    graphql(
+      account,
+      http,
+      branchCiQuery(chunk.length),
+      perRepoVariables(chunk, (name) => `refs/heads/${name}`),
+      BranchCiSchema,
     ),
   );
-  const found: BranchCi[] = [];
-  for (const [c, answer] of answers.entries()) {
-    if (!answer.ok) return answer;
-    for (const [i, ref] of (chunks[c] ?? []).entries()) {
-      const target = answer.value[`r${i}`]?.ref?.target;
-      if (target?.url === undefined) continue;
-      found.push({ ref, url: target.url, ci: toCi(target.statusCheckRollup, target.url) });
-    }
-  }
-  return ok(found);
+  if (!answers.ok) return answers;
+  return ok(
+    byAlias(answers.value).flatMap(([ref, repo]) => {
+      const target = repo?.ref?.target;
+      return target?.url === undefined
+        ? []
+        : [{ ref, url: target.url, ci: toCi(target.statusCheckRollup, target.url) }];
+    }),
+  );
 }
 
 function runState(run: z.infer<typeof CheckRunSchema>): CiState {

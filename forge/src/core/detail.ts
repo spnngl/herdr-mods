@@ -1,8 +1,7 @@
-import { branchKey, byCiRank, rollupCi } from "./model";
+import { branchKey, byCiRank, ciState, rollupCi } from "./model";
 import type {
   Account,
   BranchRef,
-  Ci,
   CiState,
   Comment,
   Detail,
@@ -30,8 +29,6 @@ export interface DetailSource {
     | { readonly kind: "branch"; readonly ref: BranchRef };
 }
 
-const ciText = (ci: Ci): string => (ci.kind === "known" ? ci.state : "none");
-
 /** Where `row`'s detail comes from; `null` for an inbox item, or a row its listing dropped. */
 export function detailSource(accounts: readonly AccountInput[], row: Row): DetailSource | null {
   if (row.kind === "inbox") return null;
@@ -43,7 +40,7 @@ export function detailSource(accounts: readonly AccountInput[], row: Row): Detai
       if (pr !== undefined)
         return {
           key: row.key,
-          signature: `${pr.updatedAt}\0${ciText(pr.ci)}`,
+          signature: `${pr.updatedAt}\0${ciState(pr.ci) ?? "none"}`,
           account,
           target: { kind: "pr", pr },
         };
@@ -52,7 +49,7 @@ export function detailSource(accounts: readonly AccountInput[], row: Row): Detai
       if (branch !== undefined)
         return {
           key: row.key,
-          signature: `${branch.url}\0${ciText(branch.ci)}`,
+          signature: `${branch.url}\0${ciState(branch.ci) ?? "none"}`,
           account,
           target: { kind: "branch", ref: branch.ref },
         };

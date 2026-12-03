@@ -28,12 +28,10 @@ import type { Http, LogPorts } from "../ports";
 import { err, ok } from "../result";
 import type { Result } from "../result";
 import type { Adapter } from "./adapter";
-import { bodyOf, chunked, graphqlCall, send } from "./rest";
+import { PageInfoSchema, bodyOf, byAlias, graphqlCall, inChunks, pages, send } from "./rest";
 
 /** Items per page of a list. */
 const PAGE = 50;
-/** Pages read at most per list: 200 items. */
-const MAX_PAGES = 4;
 /**
  * Projects asked about per request. GitLab scores a query and refuses one
  * over 300 (250 on gitlab.com unauthenticated); five MR lookups score ~210.
@@ -111,8 +109,6 @@ const BRANCH_DETAIL_QUERY = `query($p: ID!, $b: String!) {
     }
   }
 }`;
-
-const PageInfoSchema = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
 
 const PipelineSchema = z.object({ status: z.string(), path: z.string().nullable() });
 
@@ -317,15 +313,6 @@ const graphql = <T>(
 ): Promise<Result<T, ForgeError>> =>
   graphqlCall(http, graphqlUrl(account.api), HEADERS, query, variables, data);
 
-interface UserList<T> {
-  readonly currentUser: {
-    readonly list: {
-      readonly pageInfo: { readonly hasNextPage: boolean; readonly endCursor: string | null };
-      readonly nodes: readonly T[];
-    };
-  } | null;
-}
-
 /** Every item of a `currentUser` list, page after page. */
 async function everyPage<T>(
   account: Account,
@@ -334,28 +321,14 @@ async function everyPage<T>(
   node: z.ZodType<T>,
 ): Promise<Result<T[], ForgeError>> {
   const schema = listOf(node);
-  const items: T[] = [];
-  let after: string | null = null;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
-    const answer: Result<UserList<T>, ForgeError> = await graphql(
-      account,
-      http,
-      query,
-      { after },
-      schema,
-    );
+  return pages<string, T>(async (after) => {
+    const answer = await graphql(account, http, query, { after }, schema);
     if (!answer.ok) return answer;
-    const user: UserList<T>["currentUser"] = answer.value.currentUser;
+    const user = answer.value.currentUser;
     // The token works but stands for no user, as a deploy token.
     if (user === null) return err({ kind: "auth" });
-    items.push(...user.list.nodes);
-    const next: string | null = user.list.pageInfo.hasNextPage
-      ? user.list.pageInfo.endCursor
-      : null;
-    if (next === null) break;
-    after = next;
-  }
-  return ok(items);
+    return ok({ items: user.list.nodes, next: user.list.pageInfo });
+  });
 }
 
 const toCi = (account: Account, pipeline: z.infer<typeof PipelineSchema> | null, url: string): Ci =>
@@ -447,18 +420,28 @@ function toItem(account: Account, todo: Todo): InboxItem | null {
 /** Todos that mean you were mentioned. */
 const MENTIONS: ReadonlySet<string> = new Set(["mentioned", "directly_addressed"]);
 
-/** `rN: project(fullPath: $pN) { ... }` for each project of a chunk. */
-function perProjectQuery(count: number, field: (i: number) => string, extra: string): string {
-  const params = Array.from(
-    { length: count },
-    (_, i) => `$p${i}: ID!, ${extra.replaceAll("#", String(i))}`,
-  );
-  const aliases = Array.from(
-    { length: count },
-    (_, i) => `  r${i}: project(fullPath: $p${i}) { ${field(i)} }`,
-  );
+/**
+ * `r<i>: project(fullPath: $p<i>) { field(i) }` for each of `count`
+ * projects; `field` reads the string `$<letter><i>`.
+ */
+function perProjectQuery(count: number, letter: string, field: (i: number) => string): string {
+  const indexes = Array.from({ length: count }, (_, i) => i);
+  const params = indexes.map((i) => `$p${i}: ID!, $${letter}${i}: String!`);
+  const aliases = indexes.map((i) => `  r${i}: project(fullPath: $p${i}) { ${field(i)} }`);
   return `query(${params.join(", ")}) {\n${aliases.join("\n")}\n}`;
 }
+
+/** `$p<i>` and `$<letter><i>` for each project of a chunk, and its string. */
+const perProjectVariables = (
+  letter: string,
+  asks: readonly (readonly [RepoRef, string])[],
+): Record<string, string> =>
+  Object.fromEntries(
+    asks.flatMap(([repo, value], i) => [
+      [`p${i}`, repo.path],
+      [`${letter}${i}`, value],
+    ]),
+  );
 
 /** The open MRs your pending mentions point at, by key. */
 async function mentioned(
@@ -466,42 +449,30 @@ async function mentioned(
   http: Http,
   todos: readonly InboxItem[],
 ): Promise<Result<Mr[], ForgeError>> {
-  const wanted = new Map<string, { readonly repo: RepoRef; readonly number: string }>();
+  const wanted = new Map<string, readonly [RepoRef, string]>();
   for (const item of todos) {
-    if (MENTIONS.has(item.reason) && item.subject.kind === "pr") {
-      const number = item.subject.key.slice(item.subject.key.lastIndexOf("!") + 1);
-      wanted.set(item.subject.key, { repo: item.repo, number });
-    }
+    if (MENTIONS.has(item.reason) && item.subject.kind === "pr")
+      wanted.set(item.subject.key, [
+        item.repo,
+        item.subject.key.slice(item.subject.key.lastIndexOf("!") + 1),
+      ]);
   }
-  const answers = await Promise.all(
-    chunked([...wanted.values()], CHUNK).map((chunk) =>
-      graphql(
-        account,
-        http,
-        perProjectQuery(
-          chunk.length,
-          (i) => `mergeRequest(iid: $i${i}) { ${MR_FIELDS} }`,
-          "$i#: String!",
-        ),
-        Object.fromEntries(
-          chunk.flatMap((mr, i) => [
-            [`p${i}`, mr.repo.path],
-            [`i${i}`, mr.number],
-          ]),
-        ),
-        MentionedSchema,
-      ),
+  const answers = await inChunks([...wanted.values()], CHUNK, (chunk) =>
+    graphql(
+      account,
+      http,
+      perProjectQuery(chunk.length, "i", (i) => `mergeRequest(iid: $i${i}) { ${MR_FIELDS} }`),
+      perProjectVariables("i", chunk),
+      MentionedSchema,
     ),
   );
-  const mrs: Mr[] = [];
-  for (const answer of answers) {
-    if (!answer.ok) return answer;
-    for (const project of Object.values(answer.value)) {
+  if (!answers.ok) return answers;
+  return ok(
+    byAlias(answers.value).flatMap(([, project]) => {
       const mr = project?.mergeRequest ?? null;
-      if (mr !== null && mr.state === "opened") mrs.push(mr);
-    }
-  }
-  return ok(mrs);
+      return mr !== null && mr.state === "opened" ? [mr] : [];
+    }),
+  );
 }
 
 // `locked` is a merge in progress: still open until it ends.
@@ -512,30 +483,23 @@ async function states(
   http: Http,
   prs: readonly PrRef[],
 ): Promise<Result<ReadonlyMap<PrKey, PrState>, ForgeError>> {
-  const chunks = chunked(prs, CHUNK);
-  const answers = await Promise.all(
-    chunks.map((chunk) =>
-      graphql(
-        account,
-        http,
-        perProjectQuery(chunk.length, (i) => `mergeRequest(iid: $i${i}) { state }`, "$i#: String!"),
-        Object.fromEntries(
-          chunk.flatMap((pr, i) => [
-            [`p${i}`, pr.repo.path],
-            [`i${i}`, String(pr.number)],
-          ]),
-        ),
-        StatesSchema,
+  const answers = await inChunks(prs, CHUNK, (chunk) =>
+    graphql(
+      account,
+      http,
+      perProjectQuery(chunk.length, "i", (i) => `mergeRequest(iid: $i${i}) { state }`),
+      perProjectVariables(
+        "i",
+        chunk.map((pr) => [pr.repo, String(pr.number)]),
       ),
+      StatesSchema,
     ),
   );
+  if (!answers.ok) return answers;
   const found = new Map<PrKey, PrState>();
-  for (const [c, answer] of answers.entries()) {
-    if (!answer.ok) return answer;
-    for (const [i, pr] of (chunks[c] ?? []).entries()) {
-      const mr = answer.value[`r${i}`]?.mergeRequest ?? null;
-      if (mr !== null) found.set(pr.key, MR_STATE[mr.state] ?? "open");
-    }
+  for (const [pr, project] of byAlias(answers.value)) {
+    const mr = project?.mergeRequest ?? null;
+    if (mr !== null) found.set(pr.key, MR_STATE[mr.state] ?? "open");
   }
   return ok(found);
 }
@@ -588,11 +552,9 @@ async function list(
 }
 
 const perBranchVariables = (refs: readonly BranchRef[]): Record<string, string> =>
-  Object.fromEntries(
-    refs.flatMap((ref, i) => [
-      [`p${i}`, ref.repo.path],
-      [`b${i}`, ref.branch],
-    ]),
+  perProjectVariables(
+    "b",
+    refs.map((ref) => [ref.repo, ref.branch]),
   );
 
 async function branchPrs(
@@ -600,31 +562,26 @@ async function branchPrs(
   http: Http,
   refs: readonly BranchRef[],
 ): Promise<Result<readonly PullRequest[], ForgeError>> {
-  const answers = await Promise.all(
-    chunked(refs, CHUNK).map((chunk) =>
-      graphql(
-        account,
-        http,
-        perProjectQuery(
-          chunk.length,
-          (i) =>
-            `mergeRequests(sourceBranches: [$b${i}], state: opened, first: ${BRANCH_MRS}) { nodes { ${MR_FIELDS} } }`,
-          "$b#: String!",
-        ),
-        perBranchVariables(chunk),
-        BranchMrsSchema,
+  const answers = await inChunks(refs, CHUNK, (chunk) =>
+    graphql(
+      account,
+      http,
+      perProjectQuery(
+        chunk.length,
+        "b",
+        (i) =>
+          `mergeRequests(sourceBranches: [$b${i}], state: opened, first: ${BRANCH_MRS}) { nodes { ${MR_FIELDS} } }`,
       ),
+      perBranchVariables(chunk),
+      BranchMrsSchema,
     ),
   );
-  const prs: PullRequest[] = [];
-  for (const answer of answers) {
-    if (!answer.ok) return answer;
-    for (const project of Object.values(answer.value)) {
-      for (const mr of project?.mergeRequests.nodes ?? [])
-        prs.push(toPullRequest(account, mr, new Set()));
-    }
-  }
-  return ok(prs);
+  if (!answers.ok) return answers;
+  return ok(
+    byAlias(answers.value).flatMap(([, project]) =>
+      (project?.mergeRequests.nodes ?? []).map((mr) => toPullRequest(account, mr, new Set())),
+    ),
+  );
 }
 
 async function branchCi(
@@ -632,37 +589,29 @@ async function branchCi(
   http: Http,
   refs: readonly BranchRef[],
 ): Promise<Result<readonly BranchCi[], ForgeError>> {
-  const chunks = chunked(refs, CHUNK);
-  const answers = await Promise.all(
-    chunks.map((chunk) =>
-      graphql(
-        account,
-        http,
-        perProjectQuery(
-          chunk.length,
-          (i) =>
-            `repository { commit(ref: $b${i}) { webUrl latestPipeline(ref: $b${i}) { status path } } }`,
-          "$b#: String!",
-        ),
-        perBranchVariables(chunk),
-        BranchCiSchema,
+  const answers = await inChunks(refs, CHUNK, (chunk) =>
+    graphql(
+      account,
+      http,
+      perProjectQuery(
+        chunk.length,
+        "b",
+        (i) =>
+          `repository { commit(ref: $b${i}) { webUrl latestPipeline(ref: $b${i}) { status path } } }`,
       ),
+      perBranchVariables(chunk),
+      BranchCiSchema,
     ),
   );
-  const branches: BranchCi[] = [];
-  for (const [c, answer] of answers.entries()) {
-    if (!answer.ok) return answer;
-    for (const [i, ref] of (chunks[c] ?? []).entries()) {
-      const commit = answer.value[`r${i}`]?.repository?.commit ?? null;
-      if (commit !== null)
-        branches.push({
-          ref,
-          url: commit.webUrl,
-          ci: toCi(account, commit.latestPipeline, commit.webUrl),
-        });
-    }
-  }
-  return ok(branches);
+  if (!answers.ok) return answers;
+  return ok(
+    byAlias(answers.value).flatMap(([ref, project]) => {
+      const commit = project?.repository?.commit ?? null;
+      return commit === null
+        ? []
+        : [{ ref, url: commit.webUrl, ci: toCi(account, commit.latestPipeline, commit.webUrl) }];
+    }),
+  );
 }
 
 function toJobs(account: Account, repo: RepoRef, pipeline: DetailPipeline | null): Job[] {

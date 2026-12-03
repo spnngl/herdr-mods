@@ -1,5 +1,5 @@
 import type { Badge, NotifyEvent } from "./config";
-import { numberLabel, prRef } from "./model";
+import { ciState, numberLabel, prRef } from "./model";
 import type { CiState, InboxItem, Listing, PrKey, PrRef, PullRequest, Review } from "./model";
 import { actionable } from "./view";
 
@@ -34,8 +34,6 @@ const MENTIONS: ReadonlySet<string> = new Set([
   "directly_addressed",
 ]);
 
-const ciOf = (pr: PullRequest): CiState | null => (pr.ci.kind === "known" ? pr.ci.state : null);
-
 /** Your PRs in `seen`, to ask about those gone. */
 export const minePrs = (seen: SeenAccount | undefined): PrRef[] =>
   Object.values(seen?.prs ?? {}).flatMap((pr) => (pr?.mine ? [pr.mine] : []));
@@ -47,7 +45,7 @@ export function seenOf(listing: Listing): SeenAccount {
       listing.prs.map((pr) => [
         pr.key,
         {
-          ci: ciOf(pr),
+          ci: ciState(pr.ci),
           review: pr.review,
           reviewer: pr.roles.includes("reviewer"),
           mine: pr.roles.includes("author") ? prRef(pr) : null,
@@ -63,7 +61,7 @@ function prEvents(pr: PullRequest, before: SeenPr | undefined): Event[] {
   const events: Exclude<NotifyEvent, "mentioned">[] = [];
   if (pr.roles.includes("reviewer") && before?.reviewer !== true) events.push("review_requested");
   if (pr.roles.includes("author")) {
-    if (ciOf(pr) === "failure" && before?.ci !== "failure") events.push("ci_failed");
+    if (ciState(pr.ci) === "failure" && before?.ci !== "failure") events.push("ci_failed");
     if (pr.review !== before?.review) {
       if (pr.review === "approved") events.push("approved");
       if (pr.review === "changes_requested") events.push("changes_requested");

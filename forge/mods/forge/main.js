@@ -6105,6 +6105,7 @@ var CI_RANK = {
   neutral: 6,
   skipped: 7
 };
+var ciState = (ci) => ci.kind === "known" ? ci.state : null;
 var REVIEWS = ["approved", "changes_requested", "required", "none"];
 var ROLES = ["author", "reviewer", "assignee", "mentioned"];
 var prRef = ({ key, id, number, forge, repo, title }) => ({
@@ -6534,7 +6535,7 @@ function prRows(section, prs, cx) {
     title: pr.title,
     author: pr.author,
     draft: pr.draft,
-    ci: pr.ci.kind === "known" ? pr.ci.state : null,
+    ci: ciState(pr.ci),
     review: pr.review,
     conflicts: pr.mergeable === "conflicts",
     unread: pr.unread,
@@ -6553,7 +6554,7 @@ function branchRows(section, branches, cx) {
     key: branchKey(ref),
     repo: ref.repo.path,
     branch: ref.branch,
-    ci: ci.kind === "known" ? ci.state : null,
+    ci: ciState(ci),
     url,
     spaces: chipsOf(cx.spaces, (repos) => spaceTracks(repos, ref))
   }));
@@ -6674,7 +6675,7 @@ function prDetail(pr, row, now) {
       { label: "Branch", value: `${fork}${pr.head.branch} → ${pr.base}` },
       { label: "Review", value: REVIEW_TEXT[pr.review] },
       { label: "Merge", value: MERGEABLE_TEXT[pr.mergeable] },
-      { label: "CI", value: pr.ci.kind === "known" ? pr.ci.state : "none" },
+      { label: "CI", value: ciState(pr.ci) ?? "none" },
       {
         label: "You are",
         value: pr.roles.length === 0 ? "not involved; a space has its branch" : pr.roles.join(", ")
@@ -7242,7 +7243,6 @@ function move(rows, selection, delta) {
 }
 
 // src/core/detail.ts
-var ciText = (ci) => ci.kind === "known" ? ci.state : "none";
 function detailSource(accounts, row) {
   if (row.kind === "inbox")
     return null;
@@ -7255,7 +7255,7 @@ function detailSource(accounts, row) {
       if (pr !== undefined)
         return {
           key: row.key,
-          signature: `${pr.updatedAt}\x00${ciText(pr.ci)}`,
+          signature: `${pr.updatedAt}\x00${ciState(pr.ci) ?? "none"}`,
           account,
           target: { kind: "pr", pr }
         };
@@ -7264,7 +7264,7 @@ function detailSource(accounts, row) {
       if (branch !== undefined)
         return {
           key: row.key,
-          signature: `${branch.url}\x00${ciText(branch.ci)}`,
+          signature: `${branch.url}\x00${ciState(branch.ci) ?? "none"}`,
           account,
           target: { kind: "branch", ref: branch.ref }
         };
@@ -7609,10 +7609,37 @@ async function send(http, headers, method, url, body) {
   return text.ok ? ok(undefined) : text;
 }
 var chunked = (items, size) => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
+var MAX_PAGES = 4;
+var PageInfoSchema = object({ hasNextPage: boolean2(), endCursor: string2().nullable() }).transform((info) => info.hasNextPage ? info.endCursor : null);
+async function pages(read) {
+  const items = [];
+  let cursor = null;
+  for (let page = 0;page < MAX_PAGES; page += 1) {
+    const answer = await read(cursor);
+    if (!answer.ok)
+      return answer;
+    items.push(...answer.value.items);
+    cursor = answer.value.next;
+    if (cursor === null)
+      break;
+  }
+  return ok(items);
+}
+var numbered = (page, items, size) => ({
+  items,
+  next: items.length < size ? null : page + 1
+});
+async function inChunks(items, size, ask) {
+  const chunks = chunked(items, size);
+  const answers = all(await Promise.all(chunks.map(ask)));
+  if (!answers.ok)
+    return answers;
+  return ok(answers.value.map((answer, i) => [chunks[i] ?? [], answer]));
+}
+var byAlias = (asked) => asked.flatMap(([chunk, answer]) => chunk.map((item, i) => [item, answer[`r${i}`]]));
 
 // src/core/forges/forgejo.ts
 var PAGE = 50;
-var MAX_PAGES = 4;
 var BATCH = 10;
 var MAX_AGE = 600000;
 var STATUS_GRACE = 600000;
@@ -7713,21 +7740,16 @@ var repoOf = (account, fullName) => ({
   host: account.host,
   path: fullName.toLowerCase()
 });
+var get = async (http, url, schema) => call(http, { method: "GET", url, headers: HEADERS }, schema);
 async function everyPage(http, url, item) {
   const schema = array(item);
-  const items = [];
   const paged = `${url}${url.includes("?") ? "&" : "?"}limit=${PAGE}&page=`;
-  for (let page = 1;page <= MAX_PAGES; page += 1) {
-    const answer = await call(http, { method: "GET", url: `${paged}${page}`, headers: HEADERS }, schema);
-    if (!answer.ok)
-      return answer;
-    items.push(...answer.value);
-    if (answer.value.length < PAGE)
-      break;
-  }
-  return ok(items);
+  return pages(async (cursor) => {
+    const page = cursor ?? 1;
+    const answer = await get(http, `${paged}${page}`, schema);
+    return answer.ok ? ok(numbered(page, answer.value, PAGE)) : answer;
+  });
 }
-var get = async (http, url, schema) => call(http, { method: "GET", url, headers: HEADERS }, schema);
 var missingAs = (answer, none) => !answer.ok && answer.error.kind === "http" && answer.error.status === 404 ? ok(none) : answer;
 var toCi = (combined, url) => (combined.statuses ?? []).length === 0 ? { kind: "none" } : { kind: "known", state: STATUS[combined.state] ?? "neutral", url };
 function toReview(pull, reviews) {
@@ -8090,7 +8112,6 @@ var forgejo = createForgejo(Date.now);
 // src/core/forges/github.ts
 var SEARCH_PAGE = 50;
 var INBOX_PAGE = 50;
-var MAX_PAGES2 = 4;
 var NODES_CHUNK = 10;
 var BRANCH_CHUNK = 5;
 var BRANCH_PRS = 3;
@@ -8159,7 +8180,7 @@ var BRANCH_DETAIL_QUERY = `query($o: String!, $n: String!, $b: String!) {
 }`;
 var SearchSchema = object({
   search: object({
-    pageInfo: object({ hasNextPage: boolean2(), endCursor: string2().nullable() }),
+    pageInfo: PageInfoSchema,
     nodes: array(object({ id: string2() }))
   })
 });
@@ -8311,22 +8332,13 @@ var HEADERS2 = {
 };
 var graphqlUrl = (api) => api.endsWith("/api/v3") ? `${api.slice(0, -"/v3".length)}/graphql` : `${api}/graphql`;
 var graphql = (account, http, query, variables, data) => graphqlCall(http, graphqlUrl(account.api), HEADERS2, query, variables, data);
-async function search(account, http, role) {
-  const ids = [];
-  let after = null;
-  for (let page = 0;page < MAX_PAGES2; page += 1) {
-    const answer = await graphql(account, http, SEARCH_QUERY, { q: `${OPEN_PRS} ${SEARCHES[role]}`, after }, SearchSchema);
-    if (!answer.ok)
-      return answer;
-    const { nodes, pageInfo } = answer.value.search;
-    ids.push(...nodes.map((node) => node.id));
-    const cursor = pageInfo.hasNextPage ? pageInfo.endCursor : null;
-    if (cursor === null)
-      break;
-    after = cursor;
-  }
-  return ok(ids);
-}
+var search = (account, http, role) => pages(async (after) => {
+  const answer = await graphql(account, http, SEARCH_QUERY, { q: `${OPEN_PRS} ${SEARCHES[role]}`, after }, SearchSchema);
+  if (!answer.ok)
+    return answer;
+  const { nodes, pageInfo } = answer.value.search;
+  return ok({ items: nodes.map((node) => node.id), next: pageInfo });
+});
 function toCi2(rollup, url) {
   if (rollup === null || rollup === undefined)
     return { kind: "none" };
@@ -8383,28 +8395,20 @@ async function pullRequests(account, http, roles) {
     for (const id of ids.value)
       rolesById.set(id, (rolesById.get(id) ?? new Set).add(role));
   }
-  const ids = [...rolesById.keys()];
-  const answers = await Promise.all(chunked(ids, NODES_CHUNK).map((chunk) => graphql(account, http, NODES_QUERY, { ids: chunk }, NodesSchema)));
-  const prs = [];
-  for (const answer of answers) {
-    if (!answer.ok)
-      return answer;
-    for (const node of answer.value.nodes) {
-      if (node !== null)
-        prs.push(toPullRequest2(account, node, rolesById.get(node.id) ?? new Set));
-    }
-  }
-  return ok(prs);
+  const answers = await inChunks([...rolesById.keys()], NODES_CHUNK, (ids) => graphql(account, http, NODES_QUERY, { ids }, NodesSchema));
+  if (!answers.ok)
+    return answers;
+  return ok(answers.value.flatMap(([, answer]) => answer.nodes.flatMap((node) => node === null ? [] : [toPullRequest2(account, node, rolesById.get(node.id) ?? new Set)])));
 }
 var PR_STATE = { OPEN: "open", MERGED: "merged", CLOSED: "closed" };
 async function states(account, http, prs) {
   const keys = new Map(prs.map((pr) => [pr.id, pr.key]));
-  const answers = await Promise.all(chunked([...keys.keys()], NODES_CHUNK).map((chunk) => graphql(account, http, STATES_QUERY, { ids: chunk }, StatesSchema)));
+  const answers = await inChunks([...keys.keys()], NODES_CHUNK, (ids) => graphql(account, http, STATES_QUERY, { ids }, StatesSchema));
+  if (!answers.ok)
+    return answers;
   const found = new Map;
-  for (const answer of answers) {
-    if (!answer.ok)
-      return answer;
-    for (const node of answer.value.nodes) {
+  for (const [, answer] of answers.value) {
+    for (const node of answer.nodes) {
       const key = node === null ? undefined : keys.get(node.id);
       if (node !== null && key !== undefined)
         found.set(key, PR_STATE[node.state]);
@@ -8429,31 +8433,29 @@ function toSubject(account, repo, item) {
   return { kind: "other", url: `${htmlRepo}/issues/${number}` };
 }
 async function inbox(account, http) {
-  const items = [];
-  for (let page = 1;page <= MAX_PAGES2; page += 1) {
+  const read = await pages(async (cursor) => {
+    const page = cursor ?? 1;
     const answer = await call(http, {
       method: "GET",
       url: `${account.api}/notifications?per_page=${INBOX_PAGE}&page=${page}`,
       headers: HEADERS2
     }, array(NotificationSchema2));
-    if (!answer.ok)
-      return answer;
-    for (const item of answer.value) {
-      const repo = { host: account.host, path: item.repository.full_name.toLowerCase() };
-      items.push({
-        id: item.id,
-        account: account.id,
-        title: item.subject.title,
-        reason: item.reason,
-        repo,
-        subject: toSubject(account, repo, item),
-        updatedAt: item.updated_at
-      });
-    }
-    if (answer.value.length < INBOX_PAGE)
-      break;
-  }
-  return ok(items);
+    return answer.ok ? ok(numbered(page, answer.value, INBOX_PAGE)) : answer;
+  });
+  if (!read.ok)
+    return read;
+  return ok(read.value.map((item) => {
+    const repo = { host: account.host, path: item.repository.full_name.toLowerCase() };
+    return {
+      id: item.id,
+      account: account.id,
+      title: item.subject.title,
+      reason: item.reason,
+      repo,
+      subject: toSubject(account, repo, item),
+      updatedAt: item.updated_at
+    };
+  }));
 }
 function ownerAndName(repo) {
   const slash = repo.path.indexOf("/");
@@ -8489,33 +8491,19 @@ var branchCiQuery = (count) => perRepoQuery(count, (i) => `    ref(qualifiedName
       target { ... on Commit { url statusCheckRollup { state } } }
     }`);
 async function branchPrs(account, http, refs) {
-  const answers = await Promise.all(chunked(refs, BRANCH_CHUNK).map((chunk) => graphql(account, http, branchPrsQuery(chunk.length), perRepoVariables(chunk, (name) => name), BranchPrsSchema)));
-  const prs = [];
-  for (const answer of answers) {
-    if (!answer.ok)
-      return answer;
-    for (const repo of Object.values(answer.value)) {
-      for (const node of repo?.pullRequests.nodes ?? [])
-        prs.push(toPullRequest2(account, node, new Set));
-    }
-  }
-  return ok(prs);
+  const answers = await inChunks(refs, BRANCH_CHUNK, (chunk) => graphql(account, http, branchPrsQuery(chunk.length), perRepoVariables(chunk, (name) => name), BranchPrsSchema));
+  if (!answers.ok)
+    return answers;
+  return ok(byAlias(answers.value).flatMap(([, repo]) => (repo?.pullRequests.nodes ?? []).map((node) => toPullRequest2(account, node, new Set))));
 }
 async function branchCi(account, http, refs) {
-  const chunks = chunked(refs, BRANCH_CHUNK);
-  const answers = await Promise.all(chunks.map((chunk) => graphql(account, http, branchCiQuery(chunk.length), perRepoVariables(chunk, (name) => `refs/heads/${name}`), BranchCiSchema)));
-  const found = [];
-  for (const [c, answer] of answers.entries()) {
-    if (!answer.ok)
-      return answer;
-    for (const [i, ref] of (chunks[c] ?? []).entries()) {
-      const target = answer.value[`r${i}`]?.ref?.target;
-      if (target?.url === undefined)
-        continue;
-      found.push({ ref, url: target.url, ci: toCi2(target.statusCheckRollup, target.url) });
-    }
-  }
-  return ok(found);
+  const answers = await inChunks(refs, BRANCH_CHUNK, (chunk) => graphql(account, http, branchCiQuery(chunk.length), perRepoVariables(chunk, (name) => `refs/heads/${name}`), BranchCiSchema));
+  if (!answers.ok)
+    return answers;
+  return ok(byAlias(answers.value).flatMap(([ref, repo]) => {
+    const target = repo?.ref?.target;
+    return target?.url === undefined ? [] : [{ ref, url: target.url, ci: toCi2(target.statusCheckRollup, target.url) }];
+  }));
 }
 function runState(run) {
   if (run.status !== "COMPLETED")
@@ -8731,7 +8719,6 @@ var github = {
 
 // src/core/forges/gitlab.ts
 var PAGE2 = 50;
-var MAX_PAGES3 = 4;
 var CHUNK = 5;
 var BRANCH_MRS = 3;
 var DISCUSSION_ITEMS2 = 50;
@@ -8794,7 +8781,6 @@ var BRANCH_DETAIL_QUERY2 = `query($p: ID!, $b: String!) {
     }
   }
 }`;
-var PageInfoSchema = object({ hasNextPage: boolean2(), endCursor: string2().nullable() });
 var PipelineSchema = object({ status: string2(), path: string2().nullable() });
 var MrSchema = object({
   id: string2(),
@@ -8927,22 +8913,15 @@ var idOf = (gid) => Number(gid.slice(gid.lastIndexOf("/") + 1));
 var graphql2 = (account, http, query, variables, data) => graphqlCall(http, graphqlUrl2(account.api), HEADERS3, query, variables, data);
 async function everyPage2(account, http, query, node) {
   const schema = listOf(node);
-  const items = [];
-  let after = null;
-  for (let page = 0;page < MAX_PAGES3; page += 1) {
+  return pages(async (after) => {
     const answer = await graphql2(account, http, query, { after }, schema);
     if (!answer.ok)
       return answer;
     const user = answer.value.currentUser;
     if (user === null)
       return err({ kind: "auth" });
-    items.push(...user.list.nodes);
-    const next = user.list.pageInfo.hasNextPage ? user.list.pageInfo.endCursor : null;
-    if (next === null)
-      break;
-    after = next;
-  }
-  return ok(items);
+    return ok({ items: user.list.nodes, next: user.list.pageInfo });
+  });
 }
 var toCi3 = (account, pipeline, url) => pipeline === null ? { kind: "none" } : {
   kind: "known",
@@ -9011,54 +8990,46 @@ function toItem2(account, todo) {
   };
 }
 var MENTIONS = new Set(["mentioned", "directly_addressed"]);
-function perProjectQuery(count, field, extra) {
-  const params = Array.from({ length: count }, (_, i) => `$p${i}: ID!, ${extra.replaceAll("#", String(i))}`);
-  const aliases = Array.from({ length: count }, (_, i) => `  r${i}: project(fullPath: $p${i}) { ${field(i)} }`);
+function perProjectQuery(count, letter, field) {
+  const indexes = Array.from({ length: count }, (_, i) => i);
+  const params = indexes.map((i) => `$p${i}: ID!, $${letter}${i}: String!`);
+  const aliases = indexes.map((i) => `  r${i}: project(fullPath: $p${i}) { ${field(i)} }`);
   return `query(${params.join(", ")}) {
 ${aliases.join(`
 `)}
 }`;
 }
+var perProjectVariables = (letter, asks) => Object.fromEntries(asks.flatMap(([repo, value], i) => [
+  [`p${i}`, repo.path],
+  [`${letter}${i}`, value]
+]));
 async function mentioned(account, http, todos) {
   const wanted = new Map;
   for (const item of todos) {
-    if (MENTIONS.has(item.reason) && item.subject.kind === "pr") {
-      const number = item.subject.key.slice(item.subject.key.lastIndexOf("!") + 1);
-      wanted.set(item.subject.key, { repo: item.repo, number });
-    }
+    if (MENTIONS.has(item.reason) && item.subject.kind === "pr")
+      wanted.set(item.subject.key, [
+        item.repo,
+        item.subject.key.slice(item.subject.key.lastIndexOf("!") + 1)
+      ]);
   }
-  const answers = await Promise.all(chunked([...wanted.values()], CHUNK).map((chunk) => graphql2(account, http, perProjectQuery(chunk.length, (i) => `mergeRequest(iid: $i${i}) { ${MR_FIELDS} }`, "$i#: String!"), Object.fromEntries(chunk.flatMap((mr, i) => [
-    [`p${i}`, mr.repo.path],
-    [`i${i}`, mr.number]
-  ])), MentionedSchema)));
-  const mrs = [];
-  for (const answer of answers) {
-    if (!answer.ok)
-      return answer;
-    for (const project of Object.values(answer.value)) {
-      const mr = project?.mergeRequest ?? null;
-      if (mr !== null && mr.state === "opened")
-        mrs.push(mr);
-    }
-  }
-  return ok(mrs);
+  const answers = await inChunks([...wanted.values()], CHUNK, (chunk) => graphql2(account, http, perProjectQuery(chunk.length, "i", (i) => `mergeRequest(iid: $i${i}) { ${MR_FIELDS} }`), perProjectVariables("i", chunk), MentionedSchema));
+  if (!answers.ok)
+    return answers;
+  return ok(byAlias(answers.value).flatMap(([, project]) => {
+    const mr = project?.mergeRequest ?? null;
+    return mr !== null && mr.state === "opened" ? [mr] : [];
+  }));
 }
 var MR_STATE = { merged: "merged", closed: "closed" };
 async function states2(account, http, prs) {
-  const chunks = chunked(prs, CHUNK);
-  const answers = await Promise.all(chunks.map((chunk) => graphql2(account, http, perProjectQuery(chunk.length, (i) => `mergeRequest(iid: $i${i}) { state }`, "$i#: String!"), Object.fromEntries(chunk.flatMap((pr, i) => [
-    [`p${i}`, pr.repo.path],
-    [`i${i}`, String(pr.number)]
-  ])), StatesSchema2)));
+  const answers = await inChunks(prs, CHUNK, (chunk) => graphql2(account, http, perProjectQuery(chunk.length, "i", (i) => `mergeRequest(iid: $i${i}) { state }`), perProjectVariables("i", chunk.map((pr) => [pr.repo, String(pr.number)])), StatesSchema2));
+  if (!answers.ok)
+    return answers;
   const found = new Map;
-  for (const [c, answer] of answers.entries()) {
-    if (!answer.ok)
-      return answer;
-    for (const [i, pr] of (chunks[c] ?? []).entries()) {
-      const mr = answer.value[`r${i}`]?.mergeRequest ?? null;
-      if (mr !== null)
-        found.set(pr.key, MR_STATE[mr.state] ?? "open");
-    }
+  for (const [pr, project] of byAlias(answers.value)) {
+    const mr = project?.mergeRequest ?? null;
+    if (mr !== null)
+      found.set(pr.key, MR_STATE[mr.state] ?? "open");
   }
   return ok(found);
 }
@@ -9106,41 +9077,21 @@ async function list(account, http, query) {
     inbox: query.inbox ? items : []
   });
 }
-var perBranchVariables = (refs) => Object.fromEntries(refs.flatMap((ref, i) => [
-  [`p${i}`, ref.repo.path],
-  [`b${i}`, ref.branch]
-]));
+var perBranchVariables = (refs) => perProjectVariables("b", refs.map((ref) => [ref.repo, ref.branch]));
 async function branchPrs2(account, http, refs) {
-  const answers = await Promise.all(chunked(refs, CHUNK).map((chunk) => graphql2(account, http, perProjectQuery(chunk.length, (i) => `mergeRequests(sourceBranches: [$b${i}], state: opened, first: ${BRANCH_MRS}) { nodes { ${MR_FIELDS} } }`, "$b#: String!"), perBranchVariables(chunk), BranchMrsSchema)));
-  const prs = [];
-  for (const answer of answers) {
-    if (!answer.ok)
-      return answer;
-    for (const project of Object.values(answer.value)) {
-      for (const mr of project?.mergeRequests.nodes ?? [])
-        prs.push(toPullRequest3(account, mr, new Set));
-    }
-  }
-  return ok(prs);
+  const answers = await inChunks(refs, CHUNK, (chunk) => graphql2(account, http, perProjectQuery(chunk.length, "b", (i) => `mergeRequests(sourceBranches: [$b${i}], state: opened, first: ${BRANCH_MRS}) { nodes { ${MR_FIELDS} } }`), perBranchVariables(chunk), BranchMrsSchema));
+  if (!answers.ok)
+    return answers;
+  return ok(byAlias(answers.value).flatMap(([, project]) => (project?.mergeRequests.nodes ?? []).map((mr) => toPullRequest3(account, mr, new Set))));
 }
 async function branchCi2(account, http, refs) {
-  const chunks = chunked(refs, CHUNK);
-  const answers = await Promise.all(chunks.map((chunk) => graphql2(account, http, perProjectQuery(chunk.length, (i) => `repository { commit(ref: $b${i}) { webUrl latestPipeline(ref: $b${i}) { status path } } }`, "$b#: String!"), perBranchVariables(chunk), BranchCiSchema2)));
-  const branches = [];
-  for (const [c, answer] of answers.entries()) {
-    if (!answer.ok)
-      return answer;
-    for (const [i, ref] of (chunks[c] ?? []).entries()) {
-      const commit = answer.value[`r${i}`]?.repository?.commit ?? null;
-      if (commit !== null)
-        branches.push({
-          ref,
-          url: commit.webUrl,
-          ci: toCi3(account, commit.latestPipeline, commit.webUrl)
-        });
-    }
-  }
-  return ok(branches);
+  const answers = await inChunks(refs, CHUNK, (chunk) => graphql2(account, http, perProjectQuery(chunk.length, "b", (i) => `repository { commit(ref: $b${i}) { webUrl latestPipeline(ref: $b${i}) { status path } } }`), perBranchVariables(chunk), BranchCiSchema2));
+  if (!answers.ok)
+    return answers;
+  return ok(byAlias(answers.value).flatMap(([ref, project]) => {
+    const commit = project?.repository?.commit ?? null;
+    return commit === null ? [] : [{ ref, url: commit.webUrl, ci: toCi3(account, commit.latestPipeline, commit.webUrl) }];
+  }));
 }
 function toJobs3(account, repo, pipeline) {
   if (pipeline === null)
@@ -9691,14 +9642,13 @@ var MENTIONS2 = new Set([
   "mentioned",
   "directly_addressed"
 ]);
-var ciOf = (pr) => pr.ci.kind === "known" ? pr.ci.state : null;
 var minePrs = (seen) => Object.values(seen?.prs ?? {}).flatMap((pr) => pr?.mine ? [pr.mine] : []);
 function seenOf(listing) {
   return {
     prs: Object.fromEntries(listing.prs.map((pr) => [
       pr.key,
       {
-        ci: ciOf(pr),
+        ci: ciState(pr.ci),
         review: pr.review,
         reviewer: pr.roles.includes("reviewer"),
         mine: pr.roles.includes("author") ? prRef(pr) : null
@@ -9712,7 +9662,7 @@ function prEvents(pr, before) {
   if (pr.roles.includes("reviewer") && before?.reviewer !== true)
     events.push("review_requested");
   if (pr.roles.includes("author")) {
-    if (ciOf(pr) === "failure" && before?.ci !== "failure")
+    if (ciState(pr.ci) === "failure" && before?.ci !== "failure")
       events.push("ci_failed");
     if (pr.review !== before?.review) {
       if (pr.review === "approved")
@@ -10518,10 +10468,7 @@ function body(view, handlers, t) {
 }
 function log3(job, view, handlers, actions, status, t) {
   const mark = ciMark(job.state, t);
-  return v_flex4().flex_1().min_h(0).child(h_flex4().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", "← Back  esc", handlers.back, t)).child(div5().flex_none().text_color(mark.color).child(mark.glyph)).child(div5().flex_1().min_w(0).truncate().font_semibold().child(job.name)).when(view.kind === "text", (el) => el.child(button("forge-log-copy", "Copy  c", (cx) => {
-    if (view.kind === "text")
-      cx.write_to_clipboard(view.copy);
-  }, t))).children(actions === null ? [] : [actions]).child(button("forge-log-open", "Open  o", (cx) => handlers.open(job.url, cx), t))).children(status === null ? [] : [div5().px(12).pt(8).child(status)]).child(body(view, handlers, t));
+  return v_flex4().flex_1().min_h(0).child(h_flex4().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", "← Back  esc", handlers.back, t)).child(div5().flex_none().text_color(mark.color).child(mark.glyph)).child(div5().flex_1().min_w(0).truncate().font_semibold().child(job.name)).children(view.kind === "text" ? [button("forge-log-copy", "Copy  c", (cx) => cx.write_to_clipboard(view.copy), t)] : []).children(actions === null ? [] : [actions]).child(button("forge-log-open", "Open  o", (cx) => handlers.open(job.url, cx), t))).children(status === null ? [] : [div5().px(12).pt(8).child(status)]).child(body(view, handlers, t));
 }
 
 // src/main.ts
@@ -10542,6 +10489,7 @@ var selectSpace = (id) => {
   run2("space.select", { id });
 };
 var message2 = (text, t) => div6().p(16).text_color(t.muted_foreground).child(text);
+var configNote = (text, mono, color, t) => v_flex5().p(16).gap(8).child(text).child(div6().font_family(t.typography.mono).text_size(12).text_color(color).child(mono));
 
 class Forge extends View {
   handles = null;
@@ -10945,9 +10893,9 @@ class Forge extends View {
       case "loading":
         return root.child(message2("Reading forge.json…", t));
       case "missing":
-        return root.child(v_flex5().p(16).gap(8).child(`No forge.json yet. Create ${forge.configPath}, for example:`).child(div6().font_family(t.typography.mono).text_size(12).text_color(t.muted_foreground).child(EXAMPLE)));
+        return root.child(configNote(`No forge.json yet. Create ${forge.configPath}, for example:`, EXAMPLE, t.muted_foreground, t));
       case "invalid":
-        return root.child(v_flex5().p(16).gap(8).child(`${forge.configPath} is not valid:`).child(div6().font_family(t.typography.mono).text_size(12).text_color(t.destructive).child(config.message)));
+        return root.child(configNote(`${forge.configPath} is not valid:`, config.message, t.destructive, t));
       case "ok":
         return root.child(this.main(config.config, this.handles, cx, t, now));
       default:
