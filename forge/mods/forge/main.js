@@ -6106,6 +6106,14 @@ var CI_RANK = {
 };
 var REVIEWS = ["approved", "changes_requested", "required", "none"];
 var ROLES = ["author", "reviewer", "assignee", "mentioned"];
+var prRef = ({ key, id, number, forge, repo, title }) => ({
+  key,
+  id,
+  number,
+  forge,
+  repo,
+  title
+});
 var numberLabel = (pr) => `${pr.forge === "gitlab" ? "!" : "#"}${pr.number}`;
 var controlled = (job) => job.control.kind !== "external";
 var byCiRank = (a, b) => CI_RANK[a] - CI_RANK[b];
@@ -6277,7 +6285,7 @@ function accountQueries(config, spaces) {
   ]));
 }
 var none = () => Promise.resolve(ok([]));
-async function fetchListing(adapter, account, http, query, previous) {
+async function fetchListing(adapter, account, http, query, previous, mine) {
   const [listed, onBranches, branches] = await Promise.all([
     adapter.list(account, http, query),
     query.branchPrs.length > 0 ? adapter.branchPrs(account, http, query.branchPrs) : none(),
@@ -6304,7 +6312,7 @@ async function fetchListing(adapter, account, http, query, previous) {
   const known = new Set(pending.map((restack) => restack.child));
   const orphaned = orphans(previous?.prs ?? [], now).filter(({ child }) => !known.has(child.key));
   const listedKeys = new Set(now.map((pr) => pr.key));
-  const gone = (previous?.prs ?? []).filter((pr) => pr.roles.includes("author") && !listedKeys.has(pr.key));
+  const gone = mine.filter((pr) => !listedKeys.has(pr.key));
   const asked = new Map([...orphaned.map(({ parent }) => parent), ...gone].map((pr) => [pr.key, pr]));
   const states = asked.size > 0 ? await adapter.states(account, http, [...asked.values()]) : ok(new Map);
   if (!states.ok)
@@ -9313,7 +9321,15 @@ var StateSchema = object({
     prs: partialRecord(PrKeySchema, object({
       ci: _enum(CI_STATES).nullable(),
       review: _enum(REVIEWS),
-      reviewer: boolean2()
+      reviewer: boolean2(),
+      mine: object({
+        key: PrKeySchema,
+        id: string2(),
+        number: int().positive(),
+        forge: _enum(FORGE_KINDS),
+        repo: object({ host: string2(), path: string2() }),
+        title: string2()
+      }).nullable().default(null)
     })),
     inbox: array(string2())
   })).default({})
@@ -9689,11 +9705,17 @@ var MENTIONS2 = new Set([
   "directly_addressed"
 ]);
 var ciOf = (pr) => pr.ci.kind === "known" ? pr.ci.state : null;
+var minePrs = (seen) => Object.values(seen?.prs ?? {}).flatMap((pr) => pr?.mine ? [pr.mine] : []);
 function seenOf(listing) {
   return {
     prs: Object.fromEntries(listing.prs.map((pr) => [
       pr.key,
-      { ci: ciOf(pr), review: pr.review, reviewer: pr.roles.includes("reviewer") }
+      {
+        ci: ciOf(pr),
+        review: pr.review,
+        reviewer: pr.roles.includes("reviewer"),
+        mine: pr.roles.includes("author") ? prRef(pr) : null
+      }
     ])),
     inbox: listing.inbox.map((item) => item.id)
   };
@@ -9721,7 +9743,7 @@ function transitions(seen, listing, wanted) {
   const known = new Set(seen.inbox);
   const events = [
     ...listing.prs.flatMap((pr) => prEvents(pr, seen.prs[pr.key])),
-    ...listing.merged.flatMap((pr) => (pr.key in seen.prs) ? [{ kind: "merged", pr }] : []),
+    ...listing.merged.map((pr) => ({ kind: "merged", pr })),
     ...listing.inbox.flatMap((item) => !known.has(item.id) && MENTIONS2.has(item.reason) ? [{ kind: "mentioned", item }] : [])
   ];
   return { events: events.filter((event) => wanted.includes(event.kind)), seen: next };
@@ -9903,7 +9925,7 @@ function createForge() {
             key: account.id,
             signature: JSON.stringify(query),
             load: async () => {
-              const listing = await fetchListing(adapterFor(account.forge), account, authedHttp(herdrFetch, tokens, account), query, shownValue(accounts.state(account.id)));
+              const listing = await fetchListing(adapterFor(account.forge), account, authedHttp(herdrFetch, tokens, account), query, shownValue(accounts.state(account.id)), minePrs(readState().seen[account.id]));
               if (listing.ok)
                 reportListing(account.id, listing.value, current.notify, current.accounts.map((one) => one.id));
               return listing;

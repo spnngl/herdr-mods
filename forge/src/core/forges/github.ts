@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MERGE_METHODS, ROLES, prKey } from "../model";
 import type {
+  PrRef,
   Account,
   BranchCi,
   BranchRef,
@@ -527,7 +528,7 @@ const PR_STATE = { OPEN: "open", MERGED: "merged", CLOSED: "closed" } as const;
 async function states(
   account: Account,
   http: Http,
-  prs: readonly PullRequest[],
+  prs: readonly PrRef[],
 ): Promise<Result<ReadonlyMap<PrKey, PrState>, ForgeError>> {
   const keys = new Map(prs.map((pr) => [pr.id, pr.key]));
   const answers = await Promise.all(

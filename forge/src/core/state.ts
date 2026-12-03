@@ -1,5 +1,13 @@
 import { z } from "zod";
-import { AccountIdSchema, CI_STATES, MERGE_METHODS, PrKeySchema, REVIEWS, repoKey } from "./model";
+import {
+  AccountIdSchema,
+  CI_STATES,
+  FORGE_KINDS,
+  MERGE_METHODS,
+  PrKeySchema,
+  REVIEWS,
+  repoKey,
+} from "./model";
 import type { AccountId, MergeMethod, PrKey, RepoRef } from "./model";
 import type { SeenAccount } from "./notify";
 
@@ -35,6 +43,18 @@ const StateSchema = z.object({
             ci: z.enum(CI_STATES).nullable(),
             review: z.enum(REVIEWS),
             reviewer: z.boolean(),
+            // Written since forge remembers merges across restarts.
+            mine: z
+              .object({
+                key: PrKeySchema,
+                id: z.string(),
+                number: z.int().positive(),
+                forge: z.enum(FORGE_KINDS),
+                repo: z.object({ host: z.string(), path: z.string() }),
+                title: z.string(),
+              })
+              .nullable()
+              .default(null),
           }),
         ),
         inbox: z.array(z.string()),

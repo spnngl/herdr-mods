@@ -4,6 +4,7 @@ import type { SpaceRepos } from "./git";
 import { accountFor } from "./links";
 import { ROLES, branchKey } from "./model";
 import type {
+  PrRef,
   Account,
   AccountId,
   BranchCi,
@@ -99,9 +100,10 @@ const none = <T>(): Promise<Result<readonly T[], ForgeError>> => Promise.resolve
 
 /**
  * One account's listing: its PRs, then the PRs only a space's branch found,
- * each with its unread inbox items counted. Of the PRs gone since
- * `previous`, the forge is asked once whether they were merged: a stack
- * child of one needs a restack, and your own merged ones are reported.
+ * each with its unread inbox items counted. The forge is asked once
+ * whether PRs gone were merged: stack parents gone since `previous` (their
+ * child needs a restack), and `mine`, your PRs last seen, kept across
+ * restarts (reported in `merged`).
  */
 export async function fetchListing(
   adapter: Adapter,
@@ -109,6 +111,7 @@ export async function fetchListing(
   http: Http,
   query: AccountQuery,
   previous: Listing | null,
+  mine: readonly PrRef[],
 ): Promise<Result<Listing, ForgeError>> {
   const [listed, onBranches, branches] = await Promise.all([
     adapter.list(account, http, query),
@@ -134,9 +137,7 @@ export async function fetchListing(
   const known = new Set(pending.map((restack) => restack.child));
   const orphaned = orphans(previous?.prs ?? [], now).filter(({ child }) => !known.has(child.key));
   const listedKeys = new Set(now.map((pr) => pr.key));
-  const gone = (previous?.prs ?? []).filter(
-    (pr) => pr.roles.includes("author") && !listedKeys.has(pr.key),
-  );
+  const gone = mine.filter((pr) => !listedKeys.has(pr.key));
   const asked = new Map(
     [...orphaned.map(({ parent }) => parent), ...gone].map((pr) => [pr.key, pr]),
   );
