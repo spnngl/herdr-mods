@@ -16,11 +16,13 @@ mod needs neither.
 
 ```sh
 bun install
-just check        # format, lint, unused code, types, tests, bundle
-just forge dev    # a second Herdr window on a scratch home, with the mod
-just forge watch  # rebuild into that window on save; it reloads the mod
-just mutate       # mutation testing of src/core (nightly in CI)
-just types        # refresh types/ after a Herdr update
+just check          # format, lint, unused code, types, tests, bundle
+just forge dev      # a second Herdr window on a scratch home, with the mod
+just forge watch    # rebuild into that window on save; it reloads the mod
+just forge live gh  # run account gh of forge.dev.json, read-only
+just forge forgejo  # a seeded local Forgejo on localhost:3300
+just mutate         # mutation testing of src/core (nightly in CI)
+just types          # refresh types/ after a Herdr update
 ```
 
 `docs/platform.md` lists what Herdr gives a mod, with sources.
