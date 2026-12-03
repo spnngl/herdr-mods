@@ -10,6 +10,7 @@ import type {
   PullRequest,
   Review,
 } from "./model";
+import { byText, sorted } from "./sorted";
 import { withSeen } from "./state";
 import type { State } from "./state";
 import { actionable } from "./view";
@@ -49,11 +50,20 @@ const MENTIONS: ReadonlySet<string> = new Set([
 export const minePrs = (seen: SeenAccount | undefined): PrRef[] =>
   Object.values(seen?.prs ?? {}).flatMap((pr) => (pr?.mine ? [pr.mine] : []));
 
-/** What `listing` leaves to remember. */
+/**
+ * How an inbox item is remembered: its thread and reason, so a mention on a
+ * thread already unread for another reason is news.
+ */
+const inboxMark = (item: InboxItem): string => `${item.id}\0${item.reason}`;
+
+/**
+ * What `listing` leaves to remember, in key order: PRs moving up the list
+ * change nothing seen, so nothing is written.
+ */
 export function seenOf(listing: Listing): SeenAccount {
   return {
     prs: Object.fromEntries(
-      listing.prs.map((pr) => [
+      sorted([...listing.prs], (a, b) => byText(a.key, b.key)).map((pr) => [
         pr.key,
         {
           ci: ciState(pr.ci),
@@ -63,7 +73,7 @@ export function seenOf(listing: Listing): SeenAccount {
         },
       ]),
     ),
-    inbox: listing.inbox.map((item) => item.id),
+    inbox: sorted(listing.inbox.map(inboxMark), byText),
   };
 }
 
@@ -95,12 +105,14 @@ export function transitions(
 ): { readonly events: readonly Event[]; readonly seen: SeenAccount } {
   const next = seenOf(listing);
   if (seen === undefined) return { events: [], seen: next };
+  // Before marks had reasons, they were bare thread ids: those are known too.
   const known = new Set(seen.inbox);
+  const isKnown = (item: InboxItem): boolean => known.has(inboxMark(item)) || known.has(item.id);
   const events = [
     ...listing.prs.flatMap((pr) => prEvents(pr, seen.prs[pr.key])),
     ...listing.merged.map((pr): Event => ({ kind: "merged", pr })),
     ...listing.inbox.flatMap((item): Event[] =>
-      !known.has(item.id) && MENTIONS.has(item.reason) ? [{ kind: "mentioned", item }] : [],
+      !isKnown(item) && MENTIONS.has(item.reason) ? [{ kind: "mentioned", item }] : [],
     ),
   ];
   return { events: events.filter((event) => wanted.includes(event.kind)), seen: next };

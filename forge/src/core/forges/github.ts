@@ -28,7 +28,7 @@ import type {
   WriteError,
 } from "../model";
 import type { Http, LogPorts } from "../ports";
-import { err, ok } from "../result";
+import { all, err, ok } from "../result";
 import { byTime, sorted } from "../sorted";
 import type { Result } from "../result";
 import type { Adapter } from "./adapter";
@@ -37,6 +37,7 @@ import {
   bodyOf,
   byAlias,
   call,
+  chunked,
   KEPT_MS,
   forgetOld,
   graphqlCall,
@@ -44,6 +45,7 @@ import {
   numbered,
   pages,
   send,
+  sendEach,
 } from "./rest";
 
 const SEARCH_PAGE = 50;
@@ -474,14 +476,20 @@ async function pullRequests(
       );
     })
     .map(([id]) => id);
-  const answers = await inChunks(stale, NODES_CHUNK, (ids) =>
-    graphql(account, http, NODES_QUERY, { ids }, NodesSchema),
+  // Keep every chunk that answered, even when another failed: the next poll asks less.
+  const answers = await Promise.all(
+    chunked(stale, NODES_CHUNK).map(async (ids) => {
+      const answer = await graphql(account, http, NODES_QUERY, { ids }, NodesSchema);
+      if (!answer.ok) return answer;
+      // A PR gone since the search is `null`: forget it.
+      for (const id of ids) kept.delete(keyOf(id));
+      for (const node of answer.value.nodes)
+        if (node !== null) kept.set(keyOf(node.id), { at, node });
+      return ok(undefined);
+    }),
   );
-  if (!answers.ok) return answers;
-  // A PR gone since the search is `null`: forget it.
-  for (const id of stale) kept.delete(keyOf(id));
-  for (const [, answer] of answers.value)
-    for (const node of answer.nodes) if (node !== null) kept.set(keyOf(node.id), { at, node });
+  const failed = all(answers);
+  if (!failed.ok) return failed;
   return ok(
     [...hits].flatMap(([id, hit]) => {
       const known = kept.get(keyOf(id));
@@ -881,19 +889,6 @@ async function merge(
   return err({ kind: "branch_kept", error: deleted.error });
 }
 
-async function markRead(
-  account: Account,
-  http: Http,
-  threads: readonly string[],
-): Promise<Result<void, ForgeError>> {
-  const answers = await Promise.all(
-    threads.map(async (thread) =>
-      send(http, HEADERS, "PATCH", `${account.api}/notifications/threads/${thread}`),
-    ),
-  );
-  return answers.find((answer) => !answer.ok) ?? ok(undefined);
-}
-
 const runApi = (account: Account, job: ControlledJob): string =>
   `${repoApi(account, job.control.repo)}/actions`;
 
@@ -904,6 +899,24 @@ const runApi = (account: Account, job: ControlledJob): string =>
  */
 export function createGithub(now: () => number): Adapter {
   const kept = new Map<string, Kept>();
+  /** A re-run or cancel moves no `updatedAt`: read the repo's PRs again. */
+  const forgetRepo = (account: Account, repo: RepoRef): void => {
+    for (const [key, { node }] of kept)
+      if (
+        key.startsWith(`${account.id}\0`) &&
+        node.repository.nameWithOwner.toLowerCase() === repo.path
+      )
+        kept.delete(key);
+  };
+  const controlled = async (
+    account: Account,
+    job: ControlledJob,
+    sent: Promise<Result<void, ForgeError>>,
+  ): Promise<Result<void, ForgeError>> => {
+    const answer = await sent;
+    if (answer.ok) forgetRepo(account, job.control.repo);
+    return answer;
+  };
   return {
     async list(account, http, query) {
       const at = now();
@@ -946,21 +959,27 @@ export function createGithub(now: () => number): Adapter {
         },
       );
     },
-    markRead,
+    markRead: async (account, http, threads) =>
+      sendEach(
+        http,
+        HEADERS,
+        "PATCH",
+        threads.map((thread) => `${account.api}/notifications/threads/${thread}`),
+      ),
     async retry(account, http, job, scope) {
       const path =
         scope === "failed"
           ? `runs/${job.control.runId}/rerun-failed-jobs`
           : `jobs/${job.control.jobId}/rerun`;
-      return send(http, HEADERS, "POST", `${runApi(account, job)}/${path}`);
+      return controlled(
+        account,
+        job,
+        send(http, HEADERS, "POST", `${runApi(account, job)}/${path}`),
+      );
     },
     async cancel(account, http, job) {
-      return send(
-        http,
-        HEADERS,
-        "POST",
-        `${runApi(account, job)}/runs/${job.control.runId}/cancel`,
-      );
+      const url = `${runApi(account, job)}/runs/${job.control.runId}/cancel`;
+      return controlled(account, job, send(http, HEADERS, "POST", url));
     },
     // No GitHub job is playable: a waiting deployment is approved on its page.
     play: async () =>

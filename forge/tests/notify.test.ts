@@ -129,6 +129,18 @@ describe("transitions", () => {
     },
   );
 
+  test("tells a mention on a thread already unread for another reason", () => {
+    const before = withInbox([], [item("1", "subscribed", onPr(1))]);
+    const after = withInbox([], [item("1", "mention", onPr(1))]);
+    expect(changes(before, after)).toEqual(["mentioned 1"]);
+  });
+
+  test("knows the threads an older seen state names by id alone", () => {
+    const after = withInbox([], [item("1", "mention", onPr(1))]);
+    const seen = { ...seenOf(listing([])), inbox: ["1"] };
+    expect(transitions(seen, after, NOTIFY_EVENTS).events).toEqual([]);
+  });
+
   test.each(["review_requested", "subscribed", "pull", "assigned"])(
     "keeps quiet about a new %s in the inbox",
     (reason) => {
@@ -179,8 +191,18 @@ describe("seenOf", () => {
         [pr(1).key]: { ci: "failure", review: "approved", reviewer: false, mine: prRef(pr(1)) },
         [pr(2).key]: { ci: null, review: "none", reviewer: true, mine: null },
       },
-      inbox: ["7"],
+      inbox: ["7\0mention"],
     });
+  });
+
+  test("keeps PRs and inbox in key order: a list moving changes nothing seen", () => {
+    const items = [item("8", "mention", onPr(1)), item("7", "subscribed", onPr(2))];
+    const one = withInbox([pr(1), pr(2)], items);
+    const other = withInbox(
+      [pr(2), pr(1)],
+      [item("7", "subscribed", onPr(2)), item("8", "mention", onPr(1))],
+    );
+    expect(JSON.stringify(seenOf(one))).toBe(JSON.stringify(seenOf(other)));
   });
 });
 

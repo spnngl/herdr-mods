@@ -9,7 +9,7 @@ import type { SpaceFolder, SpaceGit } from "../core/git";
 import { authedHttp } from "../core/http";
 import { accountQueries, fetchListing } from "../core/listing";
 import { repoKey } from "../core/model";
-import type { Account, ForgeError, Listing, RepoRef } from "../core/model";
+import type { Account, AccountId, ForgeError, Listing, RepoRef } from "../core/model";
 import type { Http } from "../core/ports";
 import { createStore, shownValue } from "../core/store";
 import type { Copy, Store } from "../core/store";
@@ -46,6 +46,8 @@ export interface Forge {
   http(account: Account): Http;
   /** Starts what is due: spaces' git, then each account's listing. */
   poll(copy: Copy, config: Config, request: PollRequest): void;
+  /** Loads `account`'s listing again at the next poll, as after a write. */
+  refresh(account: AccountId): void;
 }
 
 /** A space's folder on its machine; `""` is the machine's home, never a clone we read. */
@@ -57,11 +59,13 @@ function createForge(): Forge {
   // The config as last applied, to bump the version only when it changed.
   let configText = "";
   let configVersion = 0;
+  // Writes answered, per account: each one signs the listing anew.
+  const refreshes = new Map<AccountId, number>();
   // Reads of forge.json started, and the newest applied: an older read that answers late loses.
   let reads = 0;
   let applied = 0;
   // Reset with the config: an account's token_command may have changed.
-  let tokens: Tokens = createTokens(herdrExec);
+  let tokens: Tokens = createTokens(herdrExec, Date.now);
   const readGit = createGitReader(herdrExec);
   const accounts = createStore<Listing, ForgeError>(Date.now);
   const gits = createStore<SpaceGit, string>(Date.now);
@@ -98,7 +102,7 @@ function createForge(): Forge {
       config = next;
       // No accounts to count: do not leave the last count up.
       if (next.kind !== "ok") showBadge(null);
-      tokens = createTokens(herdrExec);
+      tokens = createTokens(herdrExec, Date.now);
       configVersion += 1;
     },
     spaces,
@@ -112,6 +116,9 @@ function createForge(): Forge {
       });
     },
     http: (account) => authedHttp(herdrFetch, tokens, account),
+    refresh(account) {
+      refreshes.set(account, (refreshes.get(account) ?? 0) + 1);
+    },
     poll(copy, current, { now, visible, force }) {
       showBadge(
         badgeText(
@@ -151,7 +158,7 @@ function createForge(): Forge {
             {
               key: account.id,
               // A changed forge.json (a new token_command, say) loads again.
-              signature: `${configVersion}\0${JSON.stringify(query)}`,
+              signature: `${configVersion}\0${refreshes.get(account.id) ?? 0}\0${JSON.stringify(query)}`,
               load: async () =>
                 fetchListing(
                   adapterFor(account.forge),

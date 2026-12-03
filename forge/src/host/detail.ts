@@ -158,7 +158,14 @@ function createDetailLoader(): DetailLoader {
         ...opened.map((log) => logJob(log, false)),
         ...logsRead.map((log) => logJob(log, true)),
       ]);
-      held = { details: [...selected, ...ahead], logs: [...opened, ...logsRead] };
+      held = {
+        details: byKey([...selected, ...ahead]),
+        logs: [
+          ...new Map(
+            [...opened, ...logsRead].map((log) => [logKey(log.source.key, log.job), log]),
+          ).values(),
+        ],
+      };
       const keys = new Set([...detailJobs, ...logJobs].map((job) => job.key));
       for (const key of refreshes.keys()) if (!keys.has(key)) refreshes.delete(key);
       const background = visible ? AHEAD_AT_ONCE : 0;

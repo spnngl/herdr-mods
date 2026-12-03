@@ -184,29 +184,34 @@ export function detail(
   if (shown === null) {
     return v_flex().p(16).text_color(t.muted_foreground).child("Select a pull request.");
   }
-  return v_flex()
-    .id("forge-detail")
-    .size_full()
-    .overflow_y_scroll()
-    .p(16)
-    .gap(10)
-    .min_w(0)
-    .child(div().text_size(12).text_color(t.muted_foreground).child(shown.ref))
-    .child(div().text_size(15).font_semibold().text_color(t.foreground).child(shown.title))
-    .child(
-      v_flex()
-        .gap(4)
-        .text_size(12)
-        .children(
-          shown.facts.map((fact) =>
-            h_flex()
-              .gap(8)
-              .child(div().w(72).flex_none().text_color(t.muted_foreground).child(fact.label))
-              .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(fact.value)),
+  return (
+    v_flex()
+      // One id per row: each starts at its top, not where the last one was scrolled.
+      .id(`forge-detail:${shown.url}`)
+      .size_full()
+      .overflow_y_scroll()
+      .p(16)
+      .gap(10)
+      .min_w(0)
+      .child(div().text_size(12).text_color(t.muted_foreground).child(shown.ref))
+      .child(div().text_size(15).font_semibold().text_color(t.foreground).child(shown.title))
+      .child(
+        v_flex()
+          .gap(4)
+          .text_size(12)
+          .children(
+            shown.facts.map((fact) =>
+              h_flex()
+                .gap(8)
+                .child(div().w(72).flex_none().text_color(t.muted_foreground).child(fact.label))
+                .child(
+                  div().flex_1().min_w(0).truncate().text_color(t.foreground).child(fact.value),
+                ),
+            ),
           ),
-        ),
-    )
-    .child(slots.actions)
-    .children(slots.status === null ? [] : [slots.status])
-    .children(extra(fetched, handlers, slots, t));
+      )
+      .child(slots.actions)
+      .children(slots.status === null ? [] : [slots.status])
+      .children(extra(fetched, handlers, slots, t))
+  );
 }

@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { LOG_LINES, keepTail, logLines, logView, writing } from "../src/core/log";
+import {
+  LINE_CHARS,
+  LOG_CHARS,
+  LOG_LINES,
+  keepTail,
+  logLines,
+  logView,
+  writing,
+} from "../src/core/log";
 import { CI_STATES } from "../src/core/model";
 import type { ForgeError, LogResult } from "../src/core/model";
 
@@ -57,6 +65,22 @@ describe("logLines", () => {
       { text: "WARNING: cache not found", tone: "warning" },
       { text: "half a line", tone: "plain" },
     ]);
+  });
+
+  test("shows the header of a section that starts where another ends", () => {
+    const text = `section_end:1:a\r${ESC}[0Ksection_start:2:b\r${ESC}[0KGetting source`;
+    expect(logLines(text)).toEqual([{ text: "Getting source", tone: "group" }]);
+  });
+
+  test("cuts a very long line", () => {
+    const [line] = logLines("x".repeat(LINE_CHARS + 1));
+    expect(line?.text).toBe(`${"x".repeat(LINE_CHARS)}…`);
+    expect(logLines("x".repeat(LINE_CHARS))[0]?.text).toHaveLength(LINE_CHARS);
+  });
+
+  test("strips links and titles", () => {
+    const link = `${ESC}]8;;https://x${ESC}\\see${ESC}]8;;${ESC}\\ it${ESC}]0;title\u0007`;
+    expect(logLines(link)).toEqual([{ text: "see it", tone: "plain" }]);
   });
 
   test("starts a line when a trace opens with a continuation", () => {
@@ -132,6 +156,12 @@ describe("keepTail", () => {
     );
   });
 
+  test("keeps at most LOG_CHARS of a log written on one line", () => {
+    const progress = `${"x".repeat(LOG_CHARS)}\r`.repeat(3);
+    const kept = keepTail({ kind: "text", text: progress });
+    expect(kept.kind === "text" && kept.text).toBe(progress.slice(-LOG_CHARS));
+  });
+
   test("defaults to the lines the pane shows", () => {
     const kept = keepTail(text(3 * LOG_LINES));
     expect(kept.kind === "text" && kept.text.split("\n")).toHaveLength(2 * LOG_LINES);
@@ -147,6 +177,16 @@ const browser = (error: ForgeError | null) =>
   });
 
 describe("logView", () => {
+  test("reads a log once, however often it is shown", () => {
+    const state = {
+      status: "ok",
+      value: { kind: "text", text: "a" },
+      at: 0,
+      signature: "",
+    } as const;
+    expect(logView(state)).toBe(logView({ ...state }));
+  });
+
   test("waits for the log", () => {
     expect(logView({ status: "loading" })).toEqual({ kind: "loading" });
   });

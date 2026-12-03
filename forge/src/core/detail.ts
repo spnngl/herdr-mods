@@ -98,19 +98,27 @@ function jobGroup(name: string, members: readonly Job[]): JobGroup {
   };
 }
 
+/** Groups already made, by the jobs they show: a render must not sort them again. */
+const grouped = new WeakMap<readonly Job[], JobGroup[]>();
+
 /** Jobs by group, worst first in each; groups worst first, commit statuses last. */
 export function jobGroups(jobs: readonly Job[]): JobGroup[] {
+  const known = grouped.get(jobs);
+  if (known !== undefined) return known;
   const byGroup = new Map<string, Job[]>();
   const statuses: Job[] = [];
   for (const job of jobs) {
-    if (job.group === null) statuses.push(job);
-    else byGroup.set(job.group, [...(byGroup.get(job.group) ?? []), job]);
+    const group = job.group === null ? statuses : byGroup.get(job.group);
+    if (group !== undefined) group.push(job);
+    else if (job.group !== null) byGroup.set(job.group, [job]);
   }
   const groups = sorted(
     [...byGroup].map(([name, members]) => jobGroup(name, members)),
     (a, b) => byCiRank(a.state, b.state) || a.name.localeCompare(b.name),
   );
-  return statuses.length === 0 ? groups : [...groups, jobGroup(OTHER, statuses)];
+  const made = statuses.length === 0 ? groups : [...groups, jobGroup(OTHER, statuses)];
+  grouped.set(jobs, made);
+  return made;
 }
 
 export interface CommentView {

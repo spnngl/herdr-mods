@@ -200,6 +200,15 @@ describe("an open log", () => {
 });
 
 describe("while typing", () => {
+  test.each(["space", "backspace", "delete"])(
+    "%s edits the text, whatever it is bound to",
+    (key) => {
+      const keys = { ...DEFAULT_KEYS, back: ["escape", key], down: ["j", key] };
+      expect<unknown>(keyOf(key, { keys, typing: true })).toBeNull();
+      expect<unknown>(keyOf(key, { keys, composing: true })).toBeNull();
+    },
+  );
+
   test.each([
     ["up", { kind: "move", delta: -1 }],
     ["down", { kind: "move", delta: 1 }],
@@ -227,7 +236,9 @@ describe("the agent menu", () => {
     ["enter", 1, { kind: "handoff", prompt: "fix_ci", at: 1 }],
     ["1", 1, { kind: "handoff", prompt: "review", at: 0 }],
     ["2", 0, { kind: "handoff", prompt: "fix_ci", at: 1 }],
-    ["3", 0, null],
+    ["3", 0, "used"],
+    ["0", 0, "used"],
+    ["q", 0, null],
     ["g", 0, { kind: "menu", at: null }],
     ["a", 0, { kind: "press", action: { kind: "approve", pr: pr(1) } }],
   ])("%s at %d", (key, at, command) => {
@@ -353,6 +364,14 @@ describe("writes", () => {
     });
   });
 
+  test("a second m takes the box as it is now", () => {
+    const armed = armedOn({ ...MERGE, method: "rebase", deleteBranch: true });
+    expect<unknown>(keyOf("m", { actions: armed, deleteBranch: false })).toEqual({
+      kind: "press",
+      action: { ...MERGE, method: "rebase", deleteBranch: false },
+    });
+  });
+
   test.each([
     ["another row", armedOn({ ...MERGE, method: "rebase" }, "gh:org/repo!2")],
     ["another write", armedOn({ kind: "approve", pr: pr(1) })],
@@ -437,7 +456,7 @@ describe("the list", () => {
     expect<unknown>(keyOf("z", { selected: null })).toBeNull();
   });
 
-  test("digits pick a prompt while the agent menu is open, else an account", () => {
+  test("digits pick a prompt while the agent menu is open, never an account", () => {
     const handoff = {
       subject: { kind: "pr", pr: pr(1) },
       prompts: ["review"],
@@ -445,7 +464,8 @@ describe("the list", () => {
     } as const;
     const offered = { ...NO_OFFERS, handoff };
     expect<unknown>(keyOf("1", { offered, menu: 0 })).toMatchObject({ kind: "handoff" });
-    expect<unknown>(keyOf("2", { offered, menu: 0 })).toEqual({ kind: "accounts", index: 1 });
+    expect<unknown>(keyOf("2", { offered, menu: 0 })).toBe("used");
+    expect<unknown>(keyOf("2", { offered })).toEqual({ kind: "accounts", index: 1 });
     expect<unknown>(keyOf("1", { typing: true })).toBeNull();
   });
 

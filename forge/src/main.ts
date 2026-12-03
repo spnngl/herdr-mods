@@ -54,6 +54,8 @@ const NARROW = 520;
 const REDRAW_MS = 30_000;
 /** Fetch a detail once its row stays selected this long: holding a key fetches nothing. */
 const DETAIL_DELAY = 200;
+/** What a held key may repeat: moves, never a write. */
+const REPEATS: ReadonlySet<KeyCommand["kind"]> = new Set(["move", "cursor", "menu"]);
 
 /** Retained UI state, which only `init` can create. */
 interface Handles {
@@ -124,20 +126,31 @@ export default class Forge extends View {
   /** The comment box has the keyboard. */
   private composing = false;
   /** The selected row's writes, as last rendered. */
-  private readonly writes = new Writes((task, action, ok) => {
-    if (ok && action.kind === "comment") this.handles?.comment.set_value("");
-    this.tick(task, true);
+  private readonly writes = new Writes((task, target, action, ok) => {
+    if (ok && action.kind === "comment" && action.pr.key === this.draftFor) {
+      this.handles?.comment.set_value("");
+      this.draftFor = null;
+    }
+    this.loader.refresh(target.key);
+    this.tick(task, false);
+    sharedForge().refresh(target.account.id);
   });
+  /** The row the comment box's text was written on. */
+  private draftFor: string | null = null;
   /** The key list is shown. */
   private help = false;
+  /** A tick waits for the selection to settle. */
+  private tickQueued = false;
 
   // A tab's copy gets no `given` props, only `props()`. Read them once, here:
   // a later `props()` can answer for another copy (docs/platform.md, Props).
   override init(given: unknown, cx: AsyncContext): void {
-    const parsed = parseProps(given ?? props());
+    const raw: unknown = given ?? props();
+    const parsed = parseProps(raw);
     this.pending = parsed.select ?? null;
     this.overlay = parsed.overlay ?? null;
-    this.keepsCache = this.pending === null;
+    // Herdr keeps one storage file per props; the next start reads the one without.
+    this.keepsCache = raw === null || raw === undefined;
     this.dev = appHome().endsWith("/.dev/home");
     this.handles = {
       input: this.filterInput(),
@@ -205,6 +218,9 @@ export default class Forge extends View {
     box.set_auto_grow(3, 12);
     box.on("focus", (_event, cx) => {
       this.composing = true;
+      // A draft belongs to the row it was started on.
+      if (box.value().trim() === "" || this.draftFor === null)
+        this.draftFor = this.writes.target?.key ?? null;
       cx.notify();
     });
     box.on("blur", (_event, cx) => {
@@ -217,10 +233,13 @@ export default class Forge extends View {
     return box;
   }
 
+  /** Sends the draft, only to the row it was written on. */
   private sendComment(cx: Context): void {
     const body = this.handles?.comment.value().trim() ?? "";
     const pr = prOf(this.writes.target);
-    if (pr !== null && body !== "") this.writes.press({ kind: "comment", pr, body }, cx);
+    if (pr === null || body === "") return;
+    if (this.draftFor !== null && this.draftFor !== pr.key) return;
+    this.writes.press({ kind: "comment", pr, body }, cx);
   }
 
   /** The selected row's detail, as last fetched. */
@@ -233,6 +252,16 @@ export default class Forge extends View {
   /** The selected row's job `id`, as last fetched. */
   private fetchedJob(id: string): Job | null {
     return this.fetchedDetail()?.jobs.find((job) => job.id === id) ?? null;
+  }
+
+  /** Ticks once the selection settled; a held key queues one tick, not one per repeat. */
+  private tickSoon(cx: Context): void {
+    if (this.tickQueued) return;
+    this.tickQueued = true;
+    cx.timer.after(DETAIL_DELAY + 50, (timer) => {
+      this.tickQueued = false;
+      this.tick(timer, false);
+    });
   }
 
   /** Marks this copy alive, polls what is due, and redraws when something changed. */
@@ -283,9 +312,9 @@ export default class Forge extends View {
   }
 
   /** Folds or unfolds a stack, keeping the selection on its bottom row. */
-  private fold(root: PrKey, row: string, view: ListView, cx: Context): void {
+  private fold(root: PrKey, row: string | null, view: ListView, cx: Context): void {
     foldStack(root);
-    this.selection = select(view.rows, { id: row });
+    if (row !== null) this.selection = select(view.rows, { id: row });
     cx.notify();
   }
 
@@ -438,7 +467,9 @@ export default class Forge extends View {
     const key = keyName(event.key, event.modifiers, event.key_char);
     const command = keyCommand(key, this.keyState(selected, fetched));
     if (command === null) return;
-    if (command !== "used") this.perform(command, cx, handles, view);
+    // A held key repeats moves only: a repeat must not be a write's second press.
+    if (command !== "used" && (event.is_held !== true || REPEATS.has(command.kind)))
+      this.perform(command, cx, handles, view);
     cx.stop_propagation();
     cx.notify();
   }
@@ -454,7 +485,7 @@ export default class Forge extends View {
         this.pending = null;
         this.cursor = null;
         this.keyFocus = "list";
-        cx.timer.after(DETAIL_DELAY + 50, (timer) => this.tick(timer, false));
+        this.tickSoon(cx);
         return;
       case "cursor":
         this.cursor = command.id;
@@ -565,6 +596,9 @@ export default class Forge extends View {
       }
     }
     const selected = current(view.rows, this.selection);
+    // Keep what is shown: a row that left and comes back must not take the selection back.
+    if (selected !== null && selected.id !== this.selection.id)
+      this.selection = select(view.rows, selected);
     const target = selected === null ? null : targetOf(input.accounts, selected);
     const source = target === null ? null : detailSource(target);
     this.nearby = nearbySources(input.accounts, view.rows, selected);
@@ -590,30 +624,33 @@ export default class Forge extends View {
     const shown = selected === null ? null : detailView(selected, prOf(target), now);
     const cursorJob =
       this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
-    const pane = detail(
-      shown,
-      fetched,
-      {
-        pickJob: (job, clickCx) => this.pickJob(job, clickCx),
-        toggleThread: (id, clickCx) => this.toggleThread(id, clickCx),
-        cursor: this.keyFocus === "detail" ? this.cursor : null,
-      },
-      {
-        actions: writes.bar(
-          shown?.url ?? null,
-          selected === null || selected.kind === "inbox" ? null : (selected.spaces[0]?.id ?? null),
-          () => this.fetchedDetail(),
-          t,
-        ),
-        status: writes.status(t),
-        jobs: cursorJob === null ? null : writes.jobButtons(cursorJob, t),
-        composer: writes.offered.comment
-          ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t)
-          : null,
-      },
-      t,
-    );
-    const layout = this.layout(view, selected, pane, fetched, handles, t);
+    const pane = (): Element =>
+      detail(
+        shown,
+        fetched,
+        {
+          pickJob: (job, clickCx) => this.pickJob(job, clickCx),
+          toggleThread: (id, clickCx) => this.toggleThread(id, clickCx),
+          cursor: this.keyFocus === "detail" ? this.cursor : null,
+        },
+        {
+          actions: writes.bar(
+            shown?.url ?? null,
+            selected === null || selected.kind === "inbox"
+              ? null
+              : (selected.spaces[0]?.id ?? null),
+            () => this.fetchedDetail(),
+            t,
+          ),
+          status: writes.status(t),
+          jobs: cursorJob === null ? null : writes.jobButtons(cursorJob, t),
+          composer: writes.offered.comment
+            ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t)
+            : null,
+        },
+        t,
+      );
+    const layout = this.layout(view, selected, pane, handles, t);
 
     return v_flex()
       .flex_1()
@@ -638,8 +675,7 @@ export default class Forge extends View {
   private layout(
     view: ListView,
     selected: Row | null,
-    pane: Element,
-    fetched: ExtraView,
+    pane: () => Element,
     handles: Handles,
     t: Theme,
   ): Element {
@@ -648,7 +684,7 @@ export default class Forge extends View {
     if (openLog !== null) {
       const key = logKey(openLog.source.key, openLog.job);
       const shown = logView(this.loader.logs.state(key));
-      if (shown.kind === "text" && this.scrolledLog !== key) {
+      if (shown.kind === "text" && shown.lines.length > 0 && this.scrolledLog !== key) {
         this.scrolledLog = key;
         handles.logScroll.scroll_to_item(shown.lines.length - 1);
       }
@@ -672,9 +708,9 @@ export default class Forge extends View {
     }
     const body =
       this.narrow() && this.screen.kind === "detail"
-        ? pane
+        ? pane()
         : this.listPane(view, selected, handles, t);
-    return this.narrow() ? body : besides(body, pane, this.keyFocus === "detail", t);
+    return this.narrow() ? body : besides(body, pane(), this.keyFocus === "detail", t);
   }
 
   private listPane(view: ListView, selected: Row | null, handles: Handles, t: Theme): Element {

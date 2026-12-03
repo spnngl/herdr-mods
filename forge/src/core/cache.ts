@@ -38,8 +38,8 @@ export const CACHE_PREFIX = "forge.cache.";
 /** Where `account`'s cache lives in `localStorage`. */
 export const cacheKey = (account: AccountId): string => `${CACHE_PREFIX}${account}`;
 
-/** Under Herdr's 1 MiB per `localStorage` value. */
-export const CACHE_MAX_BYTES = 900_000;
+/** Under Herdr's 1 MiB per `localStorage` value, as `stored` counts it. */
+export const CACHE_MAX_BYTES = 1_000_000;
 
 const FORMAT = 1;
 
@@ -201,18 +201,25 @@ export function utf8Bytes(text: string): number {
 }
 
 /**
+ * The bytes Herdr counts for `value` written as text: it keeps the text as a
+ * JSON string, so every quote, backslash and newline is escaped once more.
+ */
+export const stored = (value: unknown): number =>
+  utf8Bytes(JSON.stringify(JSON.stringify(value))) - 2;
+
+/**
  * `cache` as stored, within `max` bytes: details, then logs, are kept newest
  * first while they fit. `null` when the listing alone does not fit.
  */
 export function cacheText(cache: AccountCache, max: number = CACHE_MAX_BYTES): string | null {
   const { listing } = cache;
-  let room = max - utf8Bytes(JSON.stringify({ format: FORMAT, listing, details: [], logs: [] }));
+  let room = max - stored({ format: FORMAT, listing, details: [], logs: [] });
   if (room < 0) return null;
   const fitting = <V>(entries: readonly Entry<V>[]): Entry<V>[] => {
     const kept: Entry<V>[] = [];
     for (const one of sorted([...entries], (a, b) => b.at - a.at)) {
       // The entry, and the comma before it.
-      const size = utf8Bytes(JSON.stringify(one)) + 1;
+      const size = stored(one) + 1;
       if (size > room) continue;
       room -= size;
       kept.push(one);

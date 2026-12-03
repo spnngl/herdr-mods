@@ -161,6 +161,8 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
   keeps it in memory and writes it in the background, atomically, to
   `data/<mod>/store.json` in the app home. Limits: 1 MiB per value, 4096
   keys, 8 MiB per store (herdr-app `crates/herdr-shell/src/storage.rs`).
+  A value counts as Herdr writes it, a JSON string: text holding JSON
+  pays its quotes and backslashes twice. A refused `setItem` throws.
   forge keeps each account's last listing, details and logs there
   (`forge.cache.<account>`), written by copies without props.
 - No database: no SQLite, no IndexedDB.

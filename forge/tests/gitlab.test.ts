@@ -908,6 +908,13 @@ describe("gitlab.log", () => {
 
 const done = () => server(() => json({}));
 
+const refusal = (what: string) =>
+  err<ForgeError>({
+    kind: "http",
+    status: 401,
+    message: `GitLab will not let you ${what} this MR, or it is done already`,
+  });
+
 describe("gitlab writes", () => {
   test("merges with the head sha, squash and branch deletion", async () => {
     const { http, seen } = done();
@@ -956,6 +963,12 @@ describe("gitlab writes", () => {
     expect(await gitlab.merge(gl, http, fresh, "merge", false)).toEqual(refused);
     expect(await gitlab.approve(gl, http, fresh)).toEqual(refused);
     expect(seen).toEqual([]);
+  });
+
+  test("tells a 401 on a merge or approval as a refusal, not a bad token", async () => {
+    const { http } = server(() => json({ message: "401 Unauthorized" }, 401));
+    expect(await gitlab.merge(gl, http, PR, "merge", false)).toEqual(refusal("merge"));
+    expect(await gitlab.approve(gl, http, PR)).toEqual(refusal("approve"));
   });
 
   test("approves the head sha", async () => {

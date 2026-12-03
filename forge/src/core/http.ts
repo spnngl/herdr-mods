@@ -1,7 +1,7 @@
 import type { Tokens } from "./auth";
 import type { Account } from "./model";
 import type { Fetch, Http, HttpRequest } from "./ports";
-import { err } from "./result";
+import { err, ok } from "./result";
 
 const USER_AGENT = "herdr-forge";
 
@@ -16,7 +16,10 @@ export function authedHttp(fetch: Fetch, tokens: Tokens, account: Account): Http
       ...request,
       headers: { ...request.headers, Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT },
     });
-    return answer.ok ? answer : err({ kind: "network", message: tokens.redact(answer.error) });
+    if (!answer.ok) return err({ kind: "network", message: tokens.redact(answer.error) });
+    // A refusal's text becomes an error on screen; a page that echoes headers must not show the token.
+    const { status, text } = answer.value;
+    return status < 300 ? answer : ok({ status, text: tokens.redact(text) });
   };
 
   return async (request) => {

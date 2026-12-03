@@ -13,7 +13,9 @@ import {
   press,
   settle,
 } from "./core/actions";
-import type { Action, ActionState, OfferInput, Offers } from "./core/actions";
+import type { Action, ActionError, ActionState, OfferInput, Offers } from "./core/actions";
+import { err } from "./core/result";
+import type { Result } from "./core/result";
 import { DEFAULT_KEYS } from "./core/keymap";
 import type { Keys } from "./core/keymap";
 import type { Detail, Job } from "./core/model";
@@ -27,6 +29,8 @@ import type { ActionHandlers } from "./ui/actions";
 export const selectSpace = (id: string): void => {
   run("space.select", { id });
 };
+
+type Answered = (task: AsyncContext, target: Target, action: Action, ok: boolean) => void;
 
 /**
  * One copy's writes on its selected row: what is offered, armed or
@@ -43,10 +47,10 @@ export class Writes {
   offered: Offers = NO_OFFERS;
   /** The keys the buttons name, from forge.json. */
   keys: Keys = DEFAULT_KEYS;
-  /** Called once a write answered: refresh, clear the comment box. */
-  private readonly answered: (task: AsyncContext, action: Action, ok: boolean) => void;
+  /** Called once a write answered: refresh its row, clear the comment box. */
+  private readonly answered: Answered;
 
-  constructor(answered: (task: AsyncContext, action: Action, ok: boolean) => void) {
+  constructor(answered: Answered) {
     this.answered = answered;
   }
 
@@ -122,11 +126,14 @@ export class Writes {
   }
 
   private async run(task: AsyncContext, target: Target, action: Action): Promise<void> {
-    const result = await runAction(target.account, action);
-    this.actions = settle(this.actions, result, Date.now());
+    const result = await runAction(target.account, action).catch(
+      (error: unknown): Result<void, ActionError> =>
+        err({ kind: "local", message: error instanceof Error ? error.message : String(error) }),
+    );
+    this.actions = settle(this.actions, action, result, Date.now());
     this.redrawWhenAskingEnds(task);
     if (result.ok && action.kind === "handoff") this.menu = null;
-    this.answered(task, action, result.ok);
+    this.answered(task, target, action, result.ok);
     task.notify();
   }
 

@@ -32,11 +32,12 @@ export const nextRetry = (failures: number, now: number): number =>
   now + Math.min(MINUTE * 2 ** Math.max(failures - 1, 0), MAX_DELAY);
 
 /**
- * A copy that has not ticked for this long is gone. Herdr never settles a
+ * A copy that has not ticked for this long is gone: ten of its 1 s ticks, so
+ * late timers do not make copies restart each other's loads. Herdr never settles a
  * gone copy's pending `fetch` or `exec` (crates/herdr-shell/src/host_modules.rs,
  * async_function), so its loads must be dropped, not awaited.
  */
-export const COPY_TIMEOUT = 3000;
+export const COPY_TIMEOUT = 10_000;
 
 /**
  * A load running longer than this is lost, and starts again. Herdr stops a
@@ -158,18 +159,24 @@ export function createStore<V, E>(now: () => number): Store<V, E> {
     const { signature } = job;
     if (result.ok) {
       states.set(job.key, { status: "ok", value: result.value, at, signature });
-      job.commit?.(result.value);
-    } else {
-      const failures = !force && prev.status === "error" ? prev.failures + 1 : 1;
-      states.set(job.key, {
-        status: "error",
-        error: result.error,
-        last: shownValue(prev),
-        failures,
-        retryAt: nextRetry(failures, at),
-        signature,
-      });
+      version += 1;
+      // The value is in: a throwing commit is the caller's bug, not a failed load.
+      try {
+        job.commit?.(result.value);
+      } catch (error) {
+        console.warn(`forge: after loading ${job.key}: ${String(error)}`);
+      }
+      return;
     }
+    const failures = !force && prev.status === "error" ? prev.failures + 1 : 1;
+    states.set(job.key, {
+      status: "error",
+      error: result.error,
+      last: shownValue(prev),
+      failures,
+      retryAt: nextRetry(failures, at),
+      signature,
+    });
     version += 1;
   };
 

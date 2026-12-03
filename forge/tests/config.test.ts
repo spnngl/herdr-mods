@@ -109,7 +109,10 @@ describe("parseConfig", () => {
 
   test.each([
     ["https://gh.local/api/", "https://gh.local/api"],
-    ["http://gh.local/api//", "http://gh.local/api"],
+    ["http://localhost:3300/api//", "http://localhost:3300/api"],
+    ["http://127.0.0.1/api", "http://127.0.0.1/api"],
+    ["http://localhost:3300", "http://localhost:3300"],
+    ["http://[::1]:8080/api", "http://[::1]:8080/api"],
   ])("keeps the given api %s, without trailing slashes", (api, expected) => {
     expect(config({ accounts: [{ ...gh, api }] }).accounts[0]?.api).toBe(expected);
   });
@@ -188,6 +191,31 @@ describe("parseConfig", () => {
       "an api with a prefixed scheme",
       { accounts: [{ ...gh, api: "xhttp://x.io" }] },
       ["accounts[0].api"],
+    ],
+    [
+      "an api over plain http elsewhere",
+      { accounts: [{ ...gh, api: "http://gh.local/api" }] },
+      ["accounts[0].api", "in clear"],
+    ],
+    [
+      "an api whose host only starts as localhost",
+      { accounts: [{ ...gh, api: "http://localhost.evil.io/api" }] },
+      ["accounts[0].api", "in clear"],
+    ],
+    [
+      "an api with a query",
+      { accounts: [{ ...gh, api: "https://x.io/api?a=1" }] },
+      ["accounts[0].api", "no user"],
+    ],
+    [
+      "an api with a fragment",
+      { accounts: [{ ...gh, api: "https://x.io/api#a" }] },
+      ["accounts[0].api", "no user"],
+    ],
+    [
+      "an api with a user",
+      { accounts: [{ ...gh, api: "https://me:pw@x.io/api" }] },
+      ["accounts[0].api", "no user"],
     ],
     [
       "clones without {path}",

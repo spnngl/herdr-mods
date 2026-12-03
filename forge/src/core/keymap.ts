@@ -176,7 +176,7 @@ const KEY_FORM = /^((?:(?:ctrl|alt|shift|cmd)-)*)(.*)$/;
 export function parseKey(text: string): Result<string, string> {
   // The form matches any text: the modifiers in front, then the rest.
   const [, mods = "", key = ""] = KEY_FORM.exec(text) ?? [];
-  const lower = key.length === 1 ? key : key.toLowerCase();
+  const lower = key === " " ? "space" : key.length === 1 ? key : key.toLowerCase();
   const named = lower === "esc" ? "escape" : lower;
   if (named.length !== 1 && !NAMED.has(named))
     return err(`"${text}" is not a key: use a character, or a name like enter, escape, up`);
@@ -248,6 +248,7 @@ export function resolveKeys(overrides: KeyOverrides): Result<Keys, readonly stri
       }
     }
   }
+  if (resolved.back.length === 0) problems.push("back needs a key: it leaves the filter");
   const unique = [...new Set(problems)];
   return unique.length === 0 ? ok(resolved) : err(unique);
 }

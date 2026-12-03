@@ -48,6 +48,8 @@ describe("parseRemote", () => {
     ["a leading slash", "https://github.com//o/r"],
     ["text before a URL", "see https://github.com/o/r"],
     ["a path before a colon", "./dir:o/r"],
+    ["a host that ssh would read as an option", "-oProxyCommand=x:o/r"],
+    ["a URL host that ssh would read as an option", "ssh://-oProxyCommand=x/o/r"],
     ["no path", "https://github.com"],
     ["empty", ""],
   ])("rejects %s", (_name, url) => {

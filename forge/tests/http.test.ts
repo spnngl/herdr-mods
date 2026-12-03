@@ -99,6 +99,17 @@ describe("authedHttp", () => {
     );
   });
 
+  test("redacts a refusal's text, not a success's", async () => {
+    const { fetch } = fakeFetch(
+      ok({ status: 400, text: "you sent Bearer secret" }),
+      ok({ status: 200, text: "secret" }),
+    );
+    const { tokens } = fakeTokens(ok("secret"));
+    const http = authedHttp(fetch, tokens, gh);
+    expect(await http(request)).toEqual(ok({ status: 400, text: "you sent Bearer ***" }));
+    expect(await http(request)).toEqual(ok({ status: 200, text: "secret" }));
+  });
+
   test("does not retry a failed fetch", async () => {
     const { fetch, seen } = fakeFetch(err("down"));
     const { tokens, log } = fakeTokens(ok("t"));

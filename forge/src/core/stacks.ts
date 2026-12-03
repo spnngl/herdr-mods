@@ -30,7 +30,11 @@ function forest(prs: readonly PullRequest[]): [PrKey, Place][] {
   for (const pr of ordered) {
     const parent = heads.get(pr.base);
     if (parent === undefined) roots.push(pr);
-    else children.set(parent.key, [...(children.get(parent.key) ?? []), pr]);
+    else {
+      const siblings = children.get(parent.key);
+      if (siblings === undefined) children.set(parent.key, [pr]);
+      else siblings.push(pr);
+    }
   }
 
   const visited = new Set<PrKey>();
@@ -60,31 +64,53 @@ function forest(prs: readonly PullRequest[]): [PrKey, Place][] {
  * its head branch is in the fork.
  */
 export function stackPlaces(prs: readonly PullRequest[]): ReadonlyMap<PrKey, Place> {
+  const known = placed.get(prs);
+  if (known !== undefined) return known;
   const groups = new Map<string, PullRequest[]>();
   for (const pr of prs) {
     const group = `${pr.account}\0${repoKey(pr.repo)}`;
-    groups.set(group, [...(groups.get(group) ?? []), pr]);
+    const members = groups.get(group);
+    if (members === undefined) groups.set(group, [pr]);
+    else members.push(pr);
   }
-  return new Map([...groups.values()].flatMap(forest));
+  const places = new Map([...groups.values()].flatMap(forest));
+  placed.set(prs, places);
+  return places;
 }
+
+/** Listings are read many times per redraw and never change: place each once. */
+const placed = new WeakMap<readonly PullRequest[], ReadonlyMap<PrKey, Place>>();
 
 /** A child still listed whose parent left the listing since `before`. */
 export interface Orphan {
   readonly child: PullRequest;
   /** As `before` listed it. */
   readonly parent: PullRequest;
+  /**
+   * Where the child goes now: the base of the lowest of its gone ancestors,
+   * so a parent and grandparent merged together lead to the grandparent's base.
+   */
+  readonly base: string;
 }
 
 /** The PRs of `now` whose parent in `before` is no longer in `now`. */
 export function orphans(before: readonly PullRequest[], now: readonly PullRequest[]): Orphan[] {
   const listed = new Map(now.map((pr) => [pr.key, pr]));
   const earlier = new Map(before.map((pr) => [pr.key, pr]));
-  return [...stackPlaces(before)].flatMap(([key, place]) => {
+  const places = stackPlaces(before);
+  const above = (pr: PullRequest): PullRequest | undefined => {
+    const key = places.get(pr.key)?.parent ?? null;
+    return key === null ? undefined : earlier.get(key);
+  };
+  return [...places.keys()].flatMap((key) => {
     const child = listed.get(key);
-    const parent = place.parent === null ? undefined : earlier.get(place.parent);
-    return child === undefined || parent === undefined || listed.has(parent.key)
-      ? []
-      : [{ child, parent }];
+    const was = earlier.get(key);
+    const parent = was === undefined ? undefined : above(was);
+    if (child === undefined || parent === undefined || listed.has(parent.key)) return [];
+    let lowest = parent;
+    for (let next = above(lowest); next !== undefined && !listed.has(next.key); next = above(next))
+      lowest = next;
+    return [{ child, parent, base: lowest.base }];
   });
 }
 
@@ -98,7 +124,10 @@ export function pendingRestacks(
 }
 
 /** The restack an orphan needs, once the forge says its parent was merged or closed. */
-export function restackOf({ child, parent }: Orphan, state: PrState | undefined): Restack | null {
+export function restackOf(
+  { child, parent, base }: Orphan,
+  state: PrState | undefined,
+): Restack | null {
   if (state === undefined || state === "open") return null;
   return {
     child: child.key,
@@ -109,7 +138,7 @@ export function restackOf({ child, parent }: Orphan, state: PrState | undefined)
       forge: parent.forge,
       branch: parent.head.branch,
       sha: parent.head.sha,
-      base: parent.base,
+      base,
       state,
     },
   };

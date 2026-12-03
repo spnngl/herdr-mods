@@ -4,6 +4,7 @@ import { checkout, checkoutPlan, cloneDir } from "../core/checkout";
 import type { CheckoutError, Landing } from "../core/checkout";
 import { adapterFor } from "../core/forges/adapter";
 import { createGitReader } from "../core/git";
+import { keepTail } from "../core/log";
 import { branchKey } from "../core/model";
 import type { Account } from "../core/model";
 import { buildPrompt, failingJobs } from "../core/prompts";
@@ -35,7 +36,8 @@ async function failingLogs(account: Account, handoff: Handoff): Promise<Map<stri
   const read = await Promise.all(
     failingJobs(handoff.detail).map(async (job) => {
       const ahead = shownValue(sharedDetails().logs.state(logKey(key, job)));
-      const log = ahead ?? (await adapter.log(account, ports, job));
+      // Cut like a log read ahead: the prompt is built in one step Herdr may stop.
+      const log = ahead ?? keepTail(await adapter.log(account, ports, job));
       return log.kind === "text" ? [{ id: job.id, text: log.text }] : [];
     }),
   );

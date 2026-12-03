@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fixture from "./fixtures/github/list.json";
 import { createGithub, github, graphqlUrl } from "../src/core/forges/github";
 import { ROLES } from "../src/core/model";
-import type { Role } from "../src/core/model";
+import type { ControlledJob, Role } from "../src/core/model";
 import type { Http, HttpRequest } from "../src/core/ports";
 import { err, ok } from "../src/core/result";
 import { KEPT_MS } from "../src/core/forges/rest";
@@ -445,8 +445,25 @@ function polled(nodes: Record<string, unknown>) {
     if (!listing.ok) throw new Error("failed");
     return { asked: asked(seen), titles: listing.value.prs.map((pr) => pr.title) };
   };
-  return { clock, searches, poll };
+  return { clock, searches, poll, adapter, http };
 }
+
+const FAILED = { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } };
+
+const RUN_JOB: ControlledJob = {
+  id: "check:1",
+  name: "build",
+  group: "CI",
+  state: "failure",
+  url: "",
+  control: {
+    kind: "run",
+    repo: { host: "github.com", path: "org/repo" },
+    runId: 2,
+    jobId: 3,
+    playable: false,
+  },
+};
 
 describe("list, polled again", () => {
   test("reads again only the PRs whose update time moved", async () => {
@@ -489,6 +506,53 @@ describe("list, polled again", () => {
     const { poll } = polled({ a1: prNode("a1", fields) });
     await poll();
     expect((await poll()).asked).toEqual([]);
+  });
+
+  test.each(["retry", "cancel"] as const)(
+    "reads the repo's PRs again after a %s: it moves no update time",
+    async (write) => {
+      const { poll, adapter, http } = polled({ a1: prNode("a1", FAILED) });
+      await poll();
+      const posted: Http = async (request) =>
+        request.method === "POST" ? ok({ status: 201, text: "" }) : http(request);
+      const done =
+        write === "retry"
+          ? await adapter.retry(gh, posted, RUN_JOB, "failed")
+          : await adapter.cancel(gh, posted, RUN_JOB);
+      expect(done).toEqual(ok(undefined));
+      expect((await poll()).asked).toEqual(["a1"]);
+    },
+  );
+
+  test("a re-run reads again only that repo's PRs", async () => {
+    const other = prNode("b2", {
+      ...FAILED,
+      repository: { ...prNode("b2").repository, nameWithOwner: "Org/Other" },
+    });
+    const { poll, adapter, http } = polled({ a1: prNode("a1", FAILED), b2: other });
+    await poll();
+    const posted: Http = async (request) =>
+      request.method === "POST" ? ok({ status: 201, text: "" }) : http(request);
+    await adapter.retry(gh, posted, RUN_JOB, "failed");
+    expect((await poll()).asked).toEqual(["a1"]);
+  });
+
+  test("keeps the chunks that answered when another fails", async () => {
+    const ids = Array.from({ length: 11 }, (_, i) => `a${i + 1}`);
+    const { poll, adapter, http } = polled(
+      Object.fromEntries(ids.map((id) => [id, prNode(id, FAILED)])),
+    );
+    let flaking = true;
+    const flaky: Http = async (request) => {
+      if (flaking && request.body?.includes('"a11"') === true) {
+        flaking = false;
+        return ok({ status: 502, text: "<title>502 Bad Gateway</title>" });
+      }
+      return http(request);
+    };
+    const first = await adapter.list(gh, flaky, { roles: ["author"], inbox: false });
+    expect(first.ok).toBe(false);
+    expect((await poll()).asked).toEqual(["a11"]);
   });
 
   test("reads everything again after 10 minutes", async () => {

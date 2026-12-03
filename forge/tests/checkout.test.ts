@@ -198,7 +198,7 @@ describe("checkout", () => {
         [LIST]: out("worktree /r\nbranch refs/heads/main\n"),
         [FETCH]: out(),
         [LOCAL]: out("", 1),
-        "/r: git branch --track feature refs/remotes/origin/feature": out(),
+        "/r: git branch --track -- feature refs/remotes/origin/feature": out(),
       },
       { "/r": ORIGIN },
     );
@@ -208,7 +208,7 @@ describe("checkout", () => {
     expect(calls.slice(2)).toEqual([
       FETCH,
       LOCAL,
-      "/r: git branch --track feature refs/remotes/origin/feature",
+      "/r: git branch --track -- feature refs/remotes/origin/feature",
     ]);
   });
 
@@ -239,7 +239,7 @@ describe("checkout", () => {
         [LIST]: out(""),
         "/r: git fetch up +refs/pull/4/head:refs/forge/pr/4": out(),
         "/r: git rev-parse --verify --quiet refs/heads/pr/4": out("", 1),
-        "/r: git branch pr/4 refs/forge/pr/4": out(),
+        "/r: git branch -- pr/4 refs/forge/pr/4": out(),
       },
       { "/r": git({ mine: "git@github.com:me/repo.git", up: "https://github.com/org/repo" }) },
     );
@@ -250,7 +250,7 @@ describe("checkout", () => {
     expect(await checkout(ports, { ...REQUEST, plan })).toEqual(
       ok({ kind: "new", main: "/r", machine: null, branch: "pr/4", kept: false }),
     );
-    expect(calls.at(-1)).toBe("/r: git branch pr/4 refs/forge/pr/4");
+    expect(calls.at(-1)).toBe("/r: git branch -- pr/4 refs/forge/pr/4");
   });
 
   test("a fork's PR already fetched moves forward only: local commits stay", async () => {
@@ -341,7 +341,7 @@ describe("checkout", () => {
   });
 
   test("no clone: asks first, then clones over ssh into the clones folder", async () => {
-    const clone = "git clone git@github.com:org/repo.git /src/org/repo";
+    const clone = "git clone -- git@github.com:org/repo.git /src/org/repo";
     const asked = machine({}, {});
     const lone = { ...REQUEST, candidates: [] };
     expect(await checkout(asked.ports, lone)).toEqual(
@@ -357,7 +357,7 @@ describe("checkout", () => {
         ),
         "/src/org/repo: git fetch origin +refs/heads/feature:refs/remotes/origin/feature": out(),
         "/src/org/repo: git rev-parse --verify --quiet refs/heads/feature": out("", 1),
-        "/src/org/repo: git branch --track feature refs/remotes/origin/feature": out(),
+        "/src/org/repo: git branch --track -- feature refs/remotes/origin/feature": out(),
       },
       {},
     );
@@ -376,7 +376,7 @@ describe("checkout", () => {
     ["does not run", err("cannot run git: not found"), "cannot run git: not found"],
   ])("a clone that %s fails", async (_, answer, message) => {
     const { ports } = machine(
-      { "git clone git@github.com:org/repo.git /src/org/repo": answer },
+      { "git clone -- git@github.com:org/repo.git /src/org/repo": answer },
       {},
     );
     expect(await checkout(ports, { ...REQUEST, candidates: [], clone: true })).toEqual(
@@ -394,7 +394,7 @@ describe("checkout", () => {
     ],
     [
       { [LIST]: out(""), [FETCH]: out(), [LOCAL]: out("", 1) },
-      "git branch failed: fatal: no answer for /r: git branch --track feature refs/remotes/origin/feature",
+      "git branch failed: fatal: no answer for /r: git branch --track -- feature refs/remotes/origin/feature",
     ],
   ])("says which git failed %#", async (answers, message) => {
     const { ports } = machine({ [COMMON]: out("/r/.git"), ...answers }, { "/r": ORIGIN });

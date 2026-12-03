@@ -40,7 +40,7 @@ export interface StackCell {
   /** The bottom PR, which a fold is kept by. */
   readonly root: PrKey;
   /** The bottom PR's row in this section: where a fold leaves the selection. */
-  readonly rootRow: string;
+  readonly rootRow: string | null;
   /** On the bottom PR's row: whether the stack is folded, and how many rows that hides. */
   readonly fold: { readonly folded: boolean; readonly hidden: number } | null;
 }
@@ -251,20 +251,26 @@ function stacked(
     rootOf(pr) !== pr.key && cx.folds.has(rootOf(pr)) && present.has(rootOf(pr));
   const hidden = new Map<PrKey, number>();
   for (const pr of ordered.filter(hides)) hidden.set(rootOf(pr), (hidden.get(rootOf(pr)) ?? 0) + 1);
+  const members = new Map<PrKey, number>();
+  for (const pr of ordered) members.set(rootOf(pr), (members.get(rootOf(pr)) ?? 0) + 1);
   return ordered
     .filter((pr) => !hides(pr))
     .map((pr) => {
       const place = cx.places.get(pr.key);
       if (place === undefined || place.size < 2) return { pr, stack: null };
-      const isRoot = place.root === pr.key;
+      // Only a bottom PR shown here, with more of its stack beside it, folds.
+      const folds = present.has(place.root) && (members.get(place.root) ?? 0) > 1;
       return {
         pr,
         stack: {
           depth: place.depth,
           position: `${place.index + 1}/${place.size}`,
           root: place.root,
-          rootRow: `${section}:${place.root}`,
-          fold: isRoot ? { folded: cx.folds.has(pr.key), hidden: hidden.get(pr.key) ?? 0 } : null,
+          rootRow: folds ? `${section}:${place.root}` : null,
+          fold:
+            folds && place.root === pr.key
+              ? { folded: cx.folds.has(pr.key), hidden: hidden.get(pr.key) ?? 0 }
+              : null,
         },
       };
     });

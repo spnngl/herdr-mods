@@ -298,7 +298,7 @@ describe("list", () => {
       "GET /notifications?status-types=unread&limit=50&page=1",
       "GET /repos/Org/Repo/pulls/1",
       "GET /repos/Org/Repo/pulls/1/reviews?limit=50&page=1",
-      "GET /repos/Org/Repo/commits/sha1/status",
+      "GET /repos/Org/Repo/commits/sha1/status?limit=50",
     ]);
   });
 
@@ -382,9 +382,9 @@ describe("list", () => {
     expect(headers.length).toBe(FIRST_POLL.length);
   });
 
-  test("names a deleted author ghost, and reads a draft with conflicts", async () => {
+  test("names a deleted author ghost, and reads a draft as blocked, never conflicting", async () => {
     const found = await onlyPr(withPull({ user: null, draft: true, mergeable: false }));
-    expect([found.author, found.draft, found.mergeable]).toEqual(["ghost", true, "conflicts"]);
+    expect([found.author, found.draft, found.mergeable]).toEqual(["ghost", true, "blocked"]);
   });
 
   test.each([
@@ -620,6 +620,32 @@ describe("list keeps what did not change", () => {
     expect(asked()).toEqual([...QUIET_POLL, "GET /repos/Org/Repo/commits/sha1/status"]);
     await adapter.list(fj, http, MINE);
     expect(asked()).toEqual(QUIET_POLL);
+  });
+
+  test("a young unmergeable PR is read again: Forgejo may still be checking it", async () => {
+    const young = new Date(NOW - 60_000).toISOString();
+    const forge = data();
+    forge.search["created"] = [issue(1, young)];
+    forge.pulls["org/repo/1"] = pull(1, { updated_at: young, mergeable: false });
+    const { adapter, http, asked } = fake(forge);
+    await adapter.list(fj, http, MINE);
+    asked();
+    forge.pulls["org/repo/1"] = pull(1, { updated_at: young });
+    const answer = await adapter.list(fj, http, MINE);
+    expect(asked()).toContain("GET /repos/Org/Repo/pulls/1");
+    expect(answer.ok && answer.value.prs.map((found) => found.mergeable)).toEqual(["clean"]);
+  });
+
+  test("an unmergeable PR untouched for a while is a conflict, not read again", async () => {
+    const old = new Date(NOW - MAX_AGE).toISOString();
+    const forge = data();
+    forge.search["created"] = [issue(1, old)];
+    forge.pulls["org/repo/1"] = pull(1, { updated_at: old, mergeable: false });
+    const { adapter, http, asked } = fake(forge);
+    await adapter.list(fj, http, MINE);
+    asked();
+    await adapter.list(fj, http, MINE);
+    expect(asked()).not.toContain("GET /repos/Org/Repo/pulls/1");
   });
 
   test("a young PR without statuses is asked again: CI posts after the push", async () => {
@@ -1102,6 +1128,15 @@ describe("writes", () => {
     forge.answers["POST /repos/org/repo/pulls/1/merge"] = refusal(409, "head out of date");
     const { adapter, http } = fake(forge);
     expect(await adapter.merge(fj, http, PR, "merge", false)).toEqual(err({ kind: "changed" }));
+  });
+
+  test("another 409, such as a conflict, says the forge's message", async () => {
+    const forge = data();
+    forge.answers["POST /repos/org/repo/pulls/1/merge"] = refusal(409, "merge conflict");
+    const { adapter, http } = fake(forge);
+    expect(await adapter.merge(fj, http, PR, "merge", false)).toEqual(
+      err({ kind: "http", status: 409, message: "merge conflict" }),
+    );
   });
 
   test("other refusals say the forge's message", async () => {

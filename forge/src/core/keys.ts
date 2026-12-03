@@ -109,8 +109,9 @@ export const backStep = (state: KeyState): BackStep => {
 const is = (state: KeyState, command: Command, key: string): boolean =>
   state.keys[command].includes(key);
 
-/** A key that types a character: the filter and the comment box keep it. */
-const types = (key: string): boolean => key.length === 1;
+/** A key that edits text: the filter and the comment box keep it. */
+const types = (key: string): boolean =>
+  key.length === 1 || key === "space" || key === "backspace" || key === "delete";
 
 /** How far `key` moves a list (rows, either way), or null when it is no move. */
 const moveBy = (key: string, state: KeyState): number | null => {
@@ -139,14 +140,16 @@ const jobKey = (key: string, job: Job, state: KeyState): KeyCommand | "used" | n
 };
 
 /** Keys while the agent menu is open: the moves, a digit, open. */
-const menuKey = (key: string, at: number, state: KeyState): KeyCommand | null => {
+const menuKey = (key: string, at: number, state: KeyState): KeyCommand | "used" | null => {
   const prompts = state.offered.handoff?.prompts ?? [];
   if (prompts.length === 0) return null;
   const delta = moveBy(key, state);
   if (delta !== null) return { kind: "menu", at: clamp(at, delta, prompts.length) };
   const index = is(state, "open", key) ? at : digit(key);
   const prompt = prompts[index];
-  return prompt === undefined ? null : { kind: "handoff", prompt, at: index };
+  if (prompt !== undefined) return { kind: "handoff", prompt, at: index };
+  // Digits belong to the menu while it is open, even past its prompts.
+  return /^[0-9]$/.test(key) ? "used" : null;
 };
 
 /** Keys while a log is open. */
@@ -181,13 +184,16 @@ const actionKey = (key: string, state: KeyState): KeyCommand | null => {
   if (is(state, "approve", key) && pr !== null && offered.approve)
     return { kind: "press", action: { kind: "approve", pr } };
   if (is(state, "merge", key) && pr !== null && merge !== null) {
-    // A second press runs the merge it armed, whichever method was clicked.
+    // A second press runs the method it armed, whichever was clicked, with the box as it is
+    // now: a box changed since asks again.
     const armed =
       actions.kind === "armed" && actions.target === target.key && actions.action.kind === "merge"
-        ? actions.action
+        ? actions.action.method
         : null;
-    const action = armed ?? mergeAction(pr, merge, merge.method, state.deleteBranch);
-    return { kind: "press", action };
+    return {
+      kind: "press",
+      action: mergeAction(pr, merge, armed ?? merge.method, state.deleteBranch),
+    };
   }
   if (is(state, "checkout", key) && handoff !== null)
     return { kind: "handoff", prompt: null, at: null };
@@ -221,8 +227,9 @@ const listKey = (key: string, state: KeyState): KeyCommand | null => {
   const space = selected === null || selected.kind === "inbox" ? undefined : selected.spaces[0];
   if (is(state, "space", key) && space !== undefined) return { kind: "space", id: space.id };
   if (is(state, "refresh", key)) return { kind: "refresh" };
-  if (is(state, "fold", key) && selected?.kind === "pr" && selected.stack !== null)
-    return { kind: "fold", root: selected.stack.root, row: selected.stack.rootRow };
+  const stack = selected?.kind === "pr" ? selected.stack : null;
+  if (is(state, "fold", key) && stack !== null && stack.rootRow !== null)
+    return { kind: "fold", root: stack.root, row: stack.rootRow };
   if (is(state, "filter", key)) return { kind: "filter" };
   if (key === "0") return { kind: "accounts", index: null };
   const index = digit(key);

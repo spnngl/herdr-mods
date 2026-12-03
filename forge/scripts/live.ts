@@ -26,7 +26,7 @@ const requests: string[] = [];
 const fetch = fetchThen((request, status, text) => {
   requests.push(`${request.method} ${request.url} → ${status}, ${text.length} bytes`);
 });
-const http = authedHttp(fetch, createTokens(exec), account);
+const http = authedHttp(fetch, createTokens(exec, Date.now), account);
 const adapter = adapterFor(account.forge);
 const failed = (what: string, error: ForgeError): never => {
   throw new Error(`${what}: ${describeError(error)}\n${requests.join("\n")}`);
