@@ -7322,15 +7322,18 @@ var prSource = (account, pr) => ({
   account,
   target: { kind: "pr", pr }
 });
-function detailSource({ key, account, subject }) {
+var branchSource = (account, branch) => ({
+  key: branchKey(branch.ref),
+  signature: `${branch.url}\x00${ciState(branch.ci) ?? "none"}`,
+  account,
+  target: { kind: "branch", ref: branch.ref }
+});
+function detailSource({ account, subject }) {
   switch (subject.kind) {
     case "pr":
       return prSource(account, subject.pr);
-    case "branch": {
-      const { branch } = subject;
-      const signature = `${branch.url}\x00${ciState(branch.ci) ?? "none"}`;
-      return { key, signature, account, target: { kind: "branch", ref: branch.ref } };
-    }
+    case "branch":
+      return branchSource(account, subject.branch);
     case "inbox":
       return null;
     default:
@@ -7448,7 +7451,10 @@ var NEARBY = 2;
 var PREFETCH_LOGS = 3;
 var wanted = (pr) => actionable(pr) || pr.roles.includes("assignee");
 var prefetchSources = (account, listing) => sorted(listing.prs.filter((pr) => wanted(pr)), (a, b) => byTime(b.updatedAt, a.updatedAt)).slice(0, PREFETCH_PER_ACCOUNT).map((pr) => prSource(account, pr));
-var cachedSources = (account, listing, keys) => listing.prs.filter((pr) => keys.has(pr.key)).map((pr) => prSource(account, pr));
+var cachedSources = (account, listing, keys) => [
+  ...listing.prs.filter((pr) => keys.has(pr.key)).map((pr) => prSource(account, pr)),
+  ...listing.branches.filter((branch) => keys.has(branchKey(branch.ref))).map((branch) => branchSource(account, branch))
+];
 function nearbySources(accounts, rows, selected) {
   if (selected === null)
     return [];
