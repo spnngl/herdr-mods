@@ -9328,10 +9328,16 @@ function withMergeMethod(state, repo, method) {
     return state;
   return { ...state, mergeMethods: { ...state.mergeMethods, [key]: method } };
 }
-function withSeen(state, account, seen) {
-  if (JSON.stringify(state.seen[account]) === JSON.stringify(seen))
+function withSeen(state, account, seen, accounts) {
+  const next = {};
+  for (const id of accounts) {
+    const kept = id === account ? seen : state.seen[id];
+    if (kept !== undefined)
+      next[id] = kept;
+  }
+  if (JSON.stringify(state.seen) === JSON.stringify(next))
     return state;
-  return { ...state, seen: { ...state.seen, [account]: seen } };
+  return { ...state, seen: next };
 }
 var MAX_FOLDS = 100;
 function toggleFold(state, root) {
@@ -9798,9 +9804,9 @@ function updateState(change) {
 }
 
 // src/host/notify.ts
-function reportListing(account, listing, wanted) {
+function reportListing(account, listing, wanted, accounts) {
   const { events, seen } = transitions(readState().seen[account], listing, wanted);
-  updateState((state) => withSeen(state, account, seen));
+  updateState((state) => withSeen(state, account, seen, accounts));
   for (const toast of toasts(events)) {
     notify({
       title: toast.title,
@@ -9899,7 +9905,7 @@ function createForge() {
             load: async () => {
               const listing = await fetchListing(adapterFor(account.forge), account, authedHttp(herdrFetch, tokens, account), query, shownValue(accounts.state(account.id)));
               if (listing.ok)
-                reportListing(account.id, listing.value, current.notify);
+                reportListing(account.id, listing.value, current.notify, current.accounts.map((one) => one.id));
               return listing;
             }
           }

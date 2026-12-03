@@ -145,7 +145,13 @@ function createForge(): Forge {
                   query,
                   shownValue(accounts.state(account.id)),
                 );
-                if (listing.ok) reportListing(account.id, listing.value, current.notify);
+                if (listing.ok)
+                  reportListing(
+                    account.id,
+                    listing.value,
+                    current.notify,
+                    current.accounts.map((one) => one.id),
+                  );
                 return listing;
               },
             },
