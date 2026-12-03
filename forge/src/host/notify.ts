@@ -19,21 +19,7 @@ export function reportListing(
 ): void {
   const { events, seen } = transitions(readState().seen[account], listing, wanted);
   updateState((state) => withSeen(state, account, seen, accounts));
-  for (const toast of toasts(events)) {
-    notify({
-      title: toast.title,
-      body: toast.body,
-      level: toast.level,
-      action: {
-        name: "tab.new",
-        args: {
-          mod: "forge",
-          name: "Forge",
-          props: toast.select === null ? {} : { select: toast.select },
-        },
-      },
-    });
-  }
+  for (const toast of toasts(events)) notify(toast);
 }
 
 /**

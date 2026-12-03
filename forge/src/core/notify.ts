@@ -98,8 +98,24 @@ export interface Toast {
   readonly title: string;
   readonly body: string;
   readonly level: "info" | "success" | "warning" | "error";
-  readonly select: PrKey | null;
+  /** Opens a forge tab on the PR, if there is one. */
+  readonly action: OpenForge;
 }
+
+/** The Herdr command a toast runs when clicked: a forge tab, selecting `select`. */
+export interface OpenForge {
+  readonly name: "tab.new";
+  readonly args: {
+    readonly mod: "forge";
+    readonly name: "Forge";
+    readonly props: { readonly select?: PrKey };
+  };
+}
+
+export const openForge = (select: PrKey | null): OpenForge => ({
+  name: "tab.new",
+  args: { mod: "forge", name: "Forge", props: select === null ? {} : { select } },
+});
 
 /** Toasts posted at most per refresh; the rest come as one more. */
 export const MAX_TOASTS = 3;
@@ -119,14 +135,14 @@ function toast(event: Event): Toast {
     return {
       ...TOAST.mentioned,
       body: `${item.repo.path}: ${item.title}`,
-      select: item.subject.kind === "pr" ? item.subject.key : null,
+      action: openForge(item.subject.kind === "pr" ? item.subject.key : null),
     };
   }
   const { pr } = event;
   return {
     ...TOAST[event.kind],
     body: `${pr.repo.path}${numberLabel(pr)} ${pr.title}`,
-    select: pr.key,
+    action: openForge(pr.key),
   };
 }
 
@@ -137,7 +153,12 @@ export function toasts(events: readonly Event[]): Toast[] {
   if (rest <= 0) return shown;
   return [
     ...shown,
-    { title: `${rest} more`, body: "Open forge to see them.", level: "info", select: null },
+    {
+      title: `${rest} more`,
+      body: "Open forge to see them.",
+      level: "info",
+      action: openForge(null),
+    },
   ];
 }
 

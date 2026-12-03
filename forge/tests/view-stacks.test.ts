@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { SECTIONS } from "../src/core/config";
 import type { PrKey, PullRequest, Restack } from "../src/core/model";
-import { detailView, listView } from "../src/core/view";
+import { listView } from "../src/core/view";
 import type { ListInput, PrRow } from "../src/core/view";
-import { NOW, fetched, gh, listing, stackPr } from "./rows";
+import { NOW, detailIn, fetched, gh, listing, stackPr } from "./rows";
 
 const key = (number: number): PrKey => stackPr(number).key;
 const RED = { kind: "known", state: "failure", url: "u" } as const;
@@ -109,11 +109,11 @@ describe("restacks in the list", () => {
     expect(child?.restack).toBe("#1 was merged");
     expect(above?.restack).toBeNull();
     if (child === undefined) throw new Error("no row");
-    expect(detailView(accounts, child, NOW)?.facts).toContainEqual({
+    expect(detailIn(accounts, child, NOW)?.facts).toContainEqual({
       label: "Restack",
       value: "#1 was merged: its commits are still here",
     });
-    expect(detailView(accounts, child, NOW)?.facts).toContainEqual({
+    expect(detailIn(accounts, child, NOW)?.facts).toContainEqual({
       label: "Stack",
       value: "1/2",
     });

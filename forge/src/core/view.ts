@@ -475,11 +475,7 @@ function prDetail(pr: PullRequest, row: PrRow, now: number): DetailView {
 }
 
 /** What the detail pane shows for `row`; `null` once its PR left the listings. */
-export function detailView(
-  accounts: readonly AccountInput[],
-  row: Row,
-  now: number,
-): DetailView | null {
+export function detailView(row: Row, pr: PullRequest | null, now: number): DetailView | null {
   switch (row.kind) {
     case "inbox":
       return {
@@ -501,12 +497,8 @@ export function detailView(
           { label: "Spaces", value: spaceNames(row.spaces) },
         ],
       };
-    case "pr": {
-      const pr = listings(accounts)
-        .flatMap((listing) => listing.prs)
-        .find((candidate) => candidate.key === row.key);
-      return pr === undefined ? null : prDetail(pr, row, now);
-    }
+    case "pr":
+      return pr === null ? null : prDetail(pr, row, now);
     default:
       row satisfies never;
       throw new Error("unknown row");
