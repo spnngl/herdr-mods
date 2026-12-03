@@ -73,7 +73,7 @@ const STATE: KeyState = {
   log: null,
 };
 
-const LOG: LogKeys = { job: FAILED, copy: "the log", url: "https://ci/1/log" };
+const LOG: LogKeys = { job: FAILED, copy: "the log" };
 
 const MERGE: Extract<Action, { kind: "merge" }> = {
   kind: "merge",
@@ -153,7 +153,7 @@ describe("backStep", () => {
 describe("an open log", () => {
   test.each([
     ["c", { kind: "copy", text: "the log" }],
-    ["o", { kind: "open", url: "https://ci/1/log" }],
+    ["o", { kind: "open", url: "https://ci/1" }],
     ["r", { kind: "reload_log" }],
     ["R", { kind: "press", action: { kind: "retry", job: FAILED, scope: "failed" } }],
     ["x", null],
@@ -368,8 +368,8 @@ describe("the list", () => {
     expect<unknown>(keyOf("z", { selected: branchRow("b") })).toBeNull();
   });
 
-  test("tab in the detail pane goes back", () => {
-    expect<unknown>(keyOf("tab", { focus: "detail", jobs: [] })).toEqual({
+  test("tab in the detail pane goes back to the list, even with the menu open", () => {
+    expect<unknown>(keyOf("tab", { focus: "detail", jobs: [], menu: 0 })).toEqual({
       kind: "back",
       step: "leave_detail",
     });

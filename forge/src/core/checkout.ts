@@ -1,5 +1,5 @@
 import type { SpaceFolder, SpaceGit } from "./git";
-import { repoKey } from "./model";
+import { repoKey, sameRepoHead } from "./model";
 import type { Account, BranchCi, PullRequest, RepoRef } from "./model";
 import type { Exec } from "./ports";
 import { aliasHosts, parseRemote } from "./remotes";
@@ -33,7 +33,7 @@ export function checkoutPlan(
     return { repo: ref.repo, source: { kind: "branch", branch: ref.branch } };
   }
   const { pr } = subject;
-  if (repoKey(pr.head.repo) === repoKey(pr.repo))
+  if (sameRepoHead(pr))
     return { repo: pr.repo, source: { kind: "branch", branch: pr.head.branch } };
   return {
     repo: pr.repo,
@@ -201,23 +201,13 @@ async function fetchBranch(
 ): Promise<Result<string, string>> {
   const space = { folder: clone.main, machine: clone.machine };
   const { remote } = clone;
-  if (source.kind === "pull") {
-    const fetched = await git(
-      exec,
-      space,
-      ["fetch", remote, `+${source.ref}:refs/heads/${source.branch}`],
-      FETCH_TIMEOUT,
-    );
-    return fetched.ok ? ok(source.branch) : fetched;
-  }
   const { branch } = source;
-  const tracking = `refs/remotes/${remote}/${branch}`;
-  const fetched = await git(
-    exec,
-    space,
-    ["fetch", remote, `+refs/heads/${branch}:${tracking}`],
-    FETCH_TIMEOUT,
-  );
+  // A fork's PR lands outside refs/remotes: nothing may push it back.
+  const [from, tracking] =
+    source.kind === "pull"
+      ? [source.ref, `refs/forge/${branch}`]
+      : [`refs/heads/${branch}`, `refs/remotes/${remote}/${branch}`];
+  const fetched = await git(exec, space, ["fetch", remote, `+${from}:${tracking}`], FETCH_TIMEOUT);
   if (!fetched.ok) return fetched;
   const local = await git(exec, space, [
     "rev-parse",
@@ -230,7 +220,11 @@ async function fetchBranch(
     await git(exec, space, ["fetch", ".", `${tracking}:refs/heads/${branch}`]);
     return ok(branch);
   }
-  const made = await git(exec, space, ["branch", "--track", branch, `${remote}/${branch}`]);
+  const made = await git(
+    exec,
+    space,
+    source.kind === "pull" ? ["branch", branch, tracking] : ["branch", "--track", branch, tracking],
+  );
   return made.ok ? ok(branch) : made;
 }
 

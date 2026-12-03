@@ -231,4 +231,80 @@ describe("createStore", () => {
       signature: "",
     });
   });
+
+  test("commits only the answer it keeps", async () => {
+    const { store, calls, at, job } = harness();
+    const kept: string[] = [];
+    const a = { ...job("a"), commit: (value: string) => kept.push(value) };
+    store.poll({}, [a], at(0));
+    store.poll({}, [a], at(COPY_TIMEOUT));
+    await calls[0]?.answer(ok("late"));
+    await calls[1]?.answer(ok("v"));
+    expect(kept).toEqual(["v"]);
+  });
+
+  test("a load that throws frees its key, and waits a minute before it runs again", async () => {
+    const { store, at } = harness();
+    let runs = 0;
+    const crash = {
+      key: "a",
+      signature: "",
+      load: async (): Promise<Answer> => {
+        runs += 1;
+        throw new Error("bug");
+      },
+    };
+    const copy = {};
+    store.poll(copy, [crash], at(0));
+    await Bun.sleep(0);
+    expect(store.busy("a")).toBe(false);
+    store.poll(copy, [crash], at(MINUTE - 1));
+    expect(runs).toBe(1);
+    store.poll(copy, [crash], at(MINUTE));
+    await Bun.sleep(0);
+    expect(runs).toBe(2);
+    store.poll(copy, [crash], { ...at(MINUTE + 1), force: true });
+    await Bun.sleep(0);
+    expect(runs).toBe(3);
+    store.poll(copy, [], at(MINUTE + 2));
+    store.poll(copy, [crash], at(MINUTE + 2));
+    expect(runs).toBe(4);
+  });
+
+  test("a load that recovers clears the wait, and a stale crash leaves the new load be", async () => {
+    const { store, calls, at, job } = harness();
+    let crash = true;
+    const flaky = {
+      ...job("a"),
+      load: async (): Promise<Answer> => {
+        if (crash) throw new Error("bug");
+        return job("a").load();
+      },
+    };
+    const copy = {};
+    const before = store.version;
+    store.poll(copy, [flaky], at(0));
+    await Bun.sleep(0);
+    expect(store.version).toBe(before + 2);
+    crash = false;
+    store.poll(copy, [flaky], { ...at(1), force: true });
+    await calls[0]?.answer(ok("v"));
+    store.poll(copy, [{ ...flaky, signature: "new" }], at(2));
+    expect(store.busy("a")).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a gone copy's load that throws late leaves the new one in flight", async () => {
+    const { store, at, job } = harness();
+    const fails: ((error: Error) => void)[] = [];
+    const first = {
+      ...job("a"),
+      load: () => new Promise<Answer>((_, reject) => fails.push(reject)),
+    };
+    store.poll({}, [first], at(0));
+    store.poll({}, [job("a")], at(COPY_TIMEOUT));
+    fails[0]?.(new Error("bug"));
+    await Bun.sleep(0);
+    expect(store.busy("a")).toBe(true);
+  });
 });

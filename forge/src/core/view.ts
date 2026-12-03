@@ -2,7 +2,7 @@ import type { Section } from "./config";
 import type { SpaceRepos } from "./git";
 import { onSpaceBranch, spaceTracks } from "./links";
 import { SECTION_ROLES } from "./listing";
-import { branchKey, numberLabel } from "./model";
+import { branchKey, numberLabel, sameRepoHead } from "./model";
 import type {
   Account,
   AccountId,
@@ -19,7 +19,7 @@ import type {
   Review,
   Role,
 } from "./model";
-import { sorted } from "./sorted";
+import { byTime, sorted } from "./sorted";
 import { stackPlaces } from "./stacks";
 import type { Place } from "./stacks";
 import { shownValue } from "./store";
@@ -211,7 +211,7 @@ const matches = (filter: string, ...fields: readonly string[]): boolean =>
 
 /** Actionable first, then the most recently updated. Stable. */
 const byPriority = (a: PullRequest, b: PullRequest): number =>
-  Number(actionable(b)) - Number(actionable(a)) || b.updatedAt.localeCompare(a.updatedAt);
+  Number(actionable(b)) - Number(actionable(a)) || byTime(b.updatedAt, a.updatedAt);
 
 /** What lists rows: the input's spaces with known repos, stacks, folds, and the time. */
 interface Context {
@@ -314,7 +314,7 @@ function branchRows(section: Section, branches: readonly BranchCi[], cx: Context
 
 function inboxRows(items: readonly InboxItem[], cx: Context): InboxRow[] {
   const shown = items.filter((item) => matches(cx.filter, item.repo.path, item.title));
-  return sorted(shown, (a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => ({
+  return sorted(shown, (a, b) => byTime(b.updatedAt, a.updatedAt)).map((item) => ({
     kind: "inbox",
     id: `inbox:${item.account}:${item.id}`,
     account: item.account,
@@ -447,7 +447,8 @@ const spaceNames = (spaces: readonly SpaceChip[]): string =>
   spaces.length === 0 ? "none" : spaces.map((space) => space.name).join(", ");
 
 function prDetail(pr: PullRequest, row: PrRow, now: number): DetailView {
-  const fork = pr.head.repo.path === pr.repo.path ? "" : `${pr.head.repo.path}:`;
+  const head = pr.head.repo;
+  const fork = head === null ? "deleted fork:" : sameRepoHead(pr) ? "" : `${head.path}:`;
   return {
     title: pr.draft ? `[draft] ${pr.title}` : pr.title,
     ref: `${pr.repo.path}${numberLabel(pr)}`,

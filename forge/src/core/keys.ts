@@ -14,8 +14,6 @@ export interface LogKeys {
   readonly job: Job;
   /** The text `c` copies, once the log is read. */
   readonly copy: string | null;
-  /** The page `o` opens. */
-  readonly url: string;
 }
 
 /** What a key press may act on: a snapshot of one copy. */
@@ -116,7 +114,7 @@ const menuKey = (key: string, at: number, state: KeyState): KeyCommand | null =>
 /** Keys while a log is open. */
 const logKey = (key: string, log: LogKeys, state: KeyState): KeyCommand | "used" | null => {
   if (key === "c" && log.copy !== null) return { kind: "copy", text: log.copy };
-  if (key === "o") return { kind: "open", url: log.url };
+  if (key === "o") return { kind: "open", url: log.job.url };
   if (key === "r") return { kind: "reload_log" };
   return jobKey(key, log.job, state);
 };
@@ -171,7 +169,7 @@ const listKey = (key: string, state: KeyState): KeyCommand | null => {
   if (key === "up" && !state.composing) return { kind: "move", delta: -1 };
   if (key === "down" && !state.composing) return { kind: "move", delta: 1 };
   if (state.typing || state.composing) return null;
-  if (key === "tab" && state.focus === "detail") return { kind: "back", step: backStep(state) };
+  if (key === "tab" && state.focus === "detail") return { kind: "back", step: "leave_detail" };
   if (key === "tab" && selected !== null && selected.kind !== "inbox")
     return { kind: "enter_detail" };
   if (key === "k") return { kind: "move", delta: -1 };

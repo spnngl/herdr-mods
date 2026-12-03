@@ -35,8 +35,8 @@ describe("checkoutPlan", () => {
     });
   });
 
-  test("a fork's PR is fetched by its pull ref into pr/N", () => {
-    const fork = pr(4, { head: { repo: FORK, branch: "feature", sha: "abc" } });
+  test.each([FORK, null])("a PR from fork %p is fetched by its pull ref into pr/N", (repo) => {
+    const fork = pr(4, { head: { repo, branch: "feature", sha: "abc" } });
     expect(checkoutPlan({ kind: "pr", pr: fork }, pullRef)).toEqual({
       repo: REPO,
       source: { kind: "pull", ref: "refs/pull/4/head", branch: "pr/4" },
@@ -198,14 +198,18 @@ describe("checkout", () => {
         [LIST]: out("worktree /r\nbranch refs/heads/main\n"),
         [FETCH]: out(),
         [LOCAL]: out("", 1),
-        "/r: git branch --track feature origin/feature": out(),
+        "/r: git branch --track feature refs/remotes/origin/feature": out(),
       },
       { "/r": ORIGIN },
     );
     expect(await checkout(ports, REQUEST)).toEqual(
       ok({ kind: "new", main: "/r", machine: null, branch: "feature" }),
     );
-    expect(calls.slice(2)).toEqual([FETCH, LOCAL, "/r: git branch --track feature origin/feature"]);
+    expect(calls.slice(2)).toEqual([
+      FETCH,
+      LOCAL,
+      "/r: git branch --track feature refs/remotes/origin/feature",
+    ]);
   });
 
   test("a local branch is fast-forwarded, and kept when it cannot be", async () => {
@@ -230,7 +234,9 @@ describe("checkout", () => {
       {
         "/w/space: git rev-parse --path-format=absolute --git-common-dir": out("/r/.git"),
         [LIST]: out(""),
-        "/r: git fetch up +refs/pull/4/head:refs/heads/pr/4": out(),
+        "/r: git fetch up +refs/pull/4/head:refs/forge/pr/4": out(),
+        "/r: git rev-parse --verify --quiet refs/heads/pr/4": out("", 1),
+        "/r: git branch pr/4 refs/forge/pr/4": out(),
       },
       { "/r": git({ mine: "git@github.com:me/repo.git", up: "https://github.com/org/repo" }) },
     );
@@ -241,7 +247,29 @@ describe("checkout", () => {
     expect(await checkout(ports, { ...REQUEST, plan })).toEqual(
       ok({ kind: "new", main: "/r", machine: null, branch: "pr/4" }),
     );
-    expect(calls).toHaveLength(3);
+    expect(calls.at(-1)).toBe("/r: git branch pr/4 refs/forge/pr/4");
+  });
+
+  test("a fork's PR already fetched moves forward only: local commits stay", async () => {
+    const forward = "/r: git fetch . refs/forge/pr/4:refs/heads/pr/4";
+    const { ports, calls } = machine(
+      {
+        [COMMON]: out("/r/.git"),
+        [LIST]: out(""),
+        "/r: git fetch origin +refs/pull/4/head:refs/forge/pr/4": out(),
+        "/r: git rev-parse --verify --quiet refs/heads/pr/4": out("abc"),
+        [forward]: out("", 1, "rejected (non-fast-forward)"),
+      },
+      { "/r": ORIGIN },
+    );
+    const plan = {
+      repo: REPO,
+      source: { kind: "pull", ref: "refs/pull/4/head", branch: "pr/4" },
+    } as const;
+    expect(await checkout(ports, { ...REQUEST, plan })).toEqual(
+      ok({ kind: "new", main: "/r", machine: null, branch: "pr/4" }),
+    );
+    expect(calls.at(-1)).toBe(forward);
   });
 
   test("a space on another machine checks out there, fetches given longer", async () => {
@@ -325,7 +353,7 @@ describe("checkout", () => {
         ),
         "/src/org/repo: git fetch origin +refs/heads/feature:refs/remotes/origin/feature": out(),
         "/src/org/repo: git rev-parse --verify --quiet refs/heads/feature": out("", 1),
-        "/src/org/repo: git branch --track feature origin/feature": out(),
+        "/src/org/repo: git branch --track feature refs/remotes/origin/feature": out(),
       },
       {},
     );
@@ -362,7 +390,7 @@ describe("checkout", () => {
     ],
     [
       { [LIST]: out(""), [FETCH]: out(), [LOCAL]: out("", 1) },
-      "git branch failed: fatal: no answer for /r: git branch --track feature origin/feature",
+      "git branch failed: fatal: no answer for /r: git branch --track feature refs/remotes/origin/feature",
     ],
   ])("says which git failed %#", async (answers, message) => {
     const { ports } = machine({ [COMMON]: out("/r/.git"), ...answers }, { "/r": ORIGIN });
@@ -379,7 +407,7 @@ describe("checkout", () => {
       err({
         kind: "local",
         message:
-          "git fetch failed: fatal: no answer for /r: git fetch origin +refs/pull/4/head:refs/heads/pr/4",
+          "git fetch failed: fatal: no answer for /r: git fetch origin +refs/pull/4/head:refs/forge/pr/4",
       }),
     );
   });

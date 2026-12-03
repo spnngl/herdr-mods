@@ -13,6 +13,7 @@ import type {
   Verdict,
 } from "./model";
 import { sorted } from "./sorted";
+import { shownValue } from "./store";
 import type { EntryState } from "./store";
 import { age, describeError } from "./view";
 import type { AccountInput, Row } from "./view";
@@ -35,8 +36,7 @@ const ciText = (ci: Ci): string => (ci.kind === "known" ? ci.state : "none");
 export function detailSource(accounts: readonly AccountInput[], row: Row): DetailSource | null {
   if (row.kind === "inbox") return null;
   for (const { account, state } of accounts) {
-    const listing =
-      state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
+    const listing = shownValue(state);
     if (listing === null) continue;
     if (row.kind === "pr") {
       const pr = listing.prs.find((candidate) => candidate.key === row.key);

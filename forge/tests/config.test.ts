@@ -112,6 +112,13 @@ describe("parseConfig", () => {
     expect(config({ accounts: [{ ...gh, api }] }).accounts[0]?.api).toBe(expected);
   });
 
+  test("shows a section once, where it first appears", () => {
+    expect(config({ accounts: [gh], sections: ["inbox", "mine", "inbox"] }).sections).toEqual([
+      "inbox",
+      "mine",
+    ]);
+  });
+
   test("reads a host with a port", () => {
     expect(config({ accounts: [{ ...gh, host: "ghe.io:8443" }] }).accounts[0]).toMatchObject({
       host: "ghe.io:8443",

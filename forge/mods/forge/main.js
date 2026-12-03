@@ -6082,6 +6082,7 @@ var AccountIdSchema = string2().regex(/^[a-z0-9-]+$/, "use lowercase letters, di
 var PrKeySchema = string2().regex(/^[a-z0-9-]+:[^!]+![1-9][0-9]*$/).brand();
 var MERGE_METHODS = ["merge", "squash", "rebase"];
 var repoKey = (repo) => `${repo.host}/${repo.path}`;
+var sameRepoHead = (pr) => pr.head.repo !== null && repoKey(pr.head.repo) === repoKey(pr.repo);
 var branchKey = (ref) => `${repoKey(ref.repo)}@${ref.branch}`;
 var prKey = (account, repo, number) => PrKeySchema.parse(`${account}:${repo.path}!${number}`);
 var CI_STATES = [
@@ -6116,6 +6117,7 @@ var prRef = ({ key, id, number, forge, repo, title }) => ({
 });
 var numberLabel = (pr) => `${pr.forge === "gitlab" ? "!" : "#"}${pr.number}`;
 var controlled = (job) => job.control.kind !== "external";
+var openedAt = (item) => item.kind === "thread" ? item.comments[0].createdAt : item.comment.createdAt;
 var byCiRank = (a, b) => CI_RANK[a] - CI_RANK[b];
 function rollupCi(states) {
   let worst = null;
@@ -6137,13 +6139,17 @@ function accountFor(repo, accounts) {
   return byGlob ?? onHost[0] ?? null;
 }
 var sameRepo = (a, b) => repoKey(a) === repoKey(b);
-var onSpaceBranch = (pr, space) => space.branch !== null && pr.head.branch === space.branch.name && space.remotes.some((remote) => sameRepo(remote, pr.head.repo));
+function onSpaceBranch(pr, space) {
+  const { repo, branch } = pr.head;
+  return repo !== null && branch === space.branch?.name && space.remotes.some((remote) => sameRepo(remote, repo));
+}
 var spaceTracks = (space, ref) => space.branch !== null && space.branch.upstream !== null && space.branch.name === ref.branch && sameRepo(space.branch.upstream, ref.repo);
 
 // src/core/sorted.ts
 function sorted(fresh, compare) {
   return fresh.sort(compare);
 }
+var byTime = (a, b) => Date.parse(a) - Date.parse(b);
 
 // src/core/stacks.ts
 var byNumber = (a, b) => a.number - b.number;
@@ -6151,7 +6157,7 @@ function forest(prs) {
   const ordered = sorted([...prs], byNumber);
   const heads = new Map;
   for (const pr of ordered) {
-    if (repoKey(pr.head.repo) === repoKey(pr.repo) && !heads.has(pr.head.branch))
+    if (sameRepoHead(pr) && !heads.has(pr.head.branch))
       heads.set(pr.head.branch, pr);
   }
   const children = new Map;
@@ -6244,6 +6250,15 @@ function stackFacts(listing, pr) {
 // src/core/result.ts
 var ok = (value) => ({ ok: true, value });
 var err = (error) => ({ ok: false, error });
+function all(results) {
+  const values = [];
+  for (const result of results) {
+    if (!result.ok)
+      return result;
+    values.push(result.value);
+  }
+  return ok(values);
+}
 
 // src/core/listing.ts
 var SECTION_ROLES = {
@@ -6351,16 +6366,10 @@ function due(state, { signature, maxAgeMs: own }, { now, maxAgeMs, force }) {
       throw new Error("unknown entry state");
   }
 }
-function lastValue(state) {
-  if (state.status === "ok")
-    return state.value;
-  if (state.status === "error")
-    return state.last;
-  return null;
-}
 function createStore(now) {
   const states = new Map;
   const flights = new Map;
+  const crashed = new Map;
   const seen = new WeakMap;
   let version = 0;
   const alive = (copy, at) => at - (seen.get(copy) ?? -Infinity) < COPY_TIMEOUT;
@@ -6375,12 +6384,13 @@ function createStore(now) {
     const { signature } = job;
     if (result.ok) {
       states.set(job.key, { status: "ok", value: result.value, at, signature });
+      job.commit?.(result.value);
     } else {
       const failures = !force && prev.status === "error" ? prev.failures + 1 : 1;
       states.set(job.key, {
         status: "error",
         error: result.error,
-        last: lastValue(prev),
+        last: shownValue(prev),
         failures,
         retryAt: nextRetry(failures, at),
         signature
@@ -6406,16 +6416,29 @@ function createStore(now) {
       for (const key of flights.keys())
         if (!keys.has(key))
           flights.delete(key);
+      for (const key of crashed.keys())
+        if (!keys.has(key))
+          crashed.delete(key);
       for (const job of jobs) {
         const flying = flights.get(job.key);
         if (flying !== undefined && alive(flying.copy, options.now))
           continue;
         if (flying === undefined && !due(state(job.key), job, options))
           continue;
+        const retryAt = crashed.get(job.key) ?? -Infinity;
+        if (!options.force && options.now < retryAt)
+          continue;
         const flight = { copy };
         flights.set(job.key, flight);
+        crashed.delete(job.key);
         version += 1;
-        start(job, flight, options.force);
+        start(job, flight, options.force).catch(() => {
+          if (flights.get(job.key) !== flight)
+            return;
+          flights.delete(job.key);
+          crashed.set(job.key, nextRetry(1, now()));
+          version += 1;
+        });
       }
     }
   };
@@ -6466,7 +6489,7 @@ function age(iso, now) {
 }
 var actionable = (pr) => pr.roles.includes("reviewer") || pr.roles.includes("author") && (pr.ci.kind === "known" && pr.ci.state === "failure" || pr.review === "changes_requested") || pr.unread > 0;
 var matches = (filter, ...fields) => filter === "" || fields.some((field) => field.toLowerCase().includes(filter));
-var byPriority = (a, b) => Number(actionable(b)) - Number(actionable(a)) || b.updatedAt.localeCompare(a.updatedAt);
+var byPriority = (a, b) => Number(actionable(b)) - Number(actionable(a)) || byTime(b.updatedAt, a.updatedAt);
 var chipsOf = (spaces, has) => spaces.filter((space) => has(space.repos)).map(({ id, name }) => ({ id, name }));
 var restackText = (restack) => restack === undefined ? null : `${numberLabel(restack.parent)} was ${restack.parent.state}`;
 function stacked(section, prs, cx) {
@@ -6537,7 +6560,7 @@ function branchRows(section, branches, cx) {
 }
 function inboxRows(items, cx) {
   const shown = items.filter((item) => matches(cx.filter, item.repo.path, item.title));
-  return sorted(shown, (a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((item) => ({
+  return sorted(shown, (a, b) => byTime(b.updatedAt, a.updatedAt)).map((item) => ({
     kind: "inbox",
     id: `inbox:${item.account}:${item.id}`,
     account: item.account,
@@ -6640,7 +6663,8 @@ var MERGEABLE_TEXT = {
 };
 var spaceNames = (spaces) => spaces.length === 0 ? "none" : spaces.map((space) => space.name).join(", ");
 function prDetail(pr, row, now) {
-  const fork = pr.head.repo.path === pr.repo.path ? "" : `${pr.head.repo.path}:`;
+  const head = pr.head.repo;
+  const fork = head === null ? "deleted fork:" : sameRepoHead(pr) ? "" : `${head.path}:`;
   return {
     title: pr.draft ? `[draft] ${pr.title}` : pr.title,
     ref: `${pr.repo.path}${numberLabel(pr)}`,
@@ -6796,7 +6820,7 @@ var ciFailed = (subject) => {
   const { ci } = subject.kind === "pr" ? subject.pr : subject.branch;
   return ci.kind === "known" && ci.state === "failure";
 };
-var restackable = (pr, stack) => repoKey(pr.head.repo) === repoKey(pr.repo) && (stack.restack !== null || stack.parent !== null && pr.mergeable === "behind");
+var restackable = (pr, stack) => sameRepoHead(pr) && (stack.restack !== null || stack.parent !== null && pr.mergeable === "behind");
 function promptKinds(subject, detail, stack) {
   const offered = {
     review: subject.kind === "pr",
@@ -6957,6 +6981,7 @@ function press(state, target, action, now) {
   return { kind: "armed", target, action, until: now + CONFIRM_MS };
 }
 var disarm = (state) => state.kind === "armed" ? IDLE : state;
+var unexpired = (state, now) => state.kind === "armed" && now >= state.until ? IDLE : state;
 function describeActionError(error) {
   switch (error.kind) {
     case "changed":
@@ -7147,7 +7172,7 @@ function offers(target, input) {
     merge: pr.draft || method === undefined ? null : {
       methods: pr.mergeMethods,
       method,
-      canDeleteBranch: repoKey(pr.head.repo) === repoKey(pr.repo),
+      canDeleteBranch: sameRepoHead(pr),
       parent: target.stack.parent === null ? null : numberLabel(target.stack.parent)
     },
     approve: !pr.roles.includes("author"),
@@ -7222,7 +7247,7 @@ function detailSource(accounts, row) {
   if (row.kind === "inbox")
     return null;
   for (const { account, state } of accounts) {
-    const listing = state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
+    const listing = shownValue(state);
     if (listing === null)
       continue;
     if (row.kind === "pr") {
@@ -7394,7 +7419,7 @@ var logKey = (key, log, state) => {
   if (key === "c" && log.copy !== null)
     return { kind: "copy", text: log.copy };
   if (key === "o")
-    return { kind: "open", url: log.url };
+    return { kind: "open", url: log.job.url };
   if (key === "r")
     return { kind: "reload_log" };
   return jobKey(key, log.job, state);
@@ -7452,7 +7477,7 @@ var listKey = (key, state) => {
   if (state.typing || state.composing)
     return null;
   if (key === "tab" && state.focus === "detail")
-    return { kind: "back", step: backStep(state) };
+    return { kind: "back", step: "leave_detail" };
   if (key === "tab" && selected !== null && selected.kind !== "inbox")
     return { kind: "enter_detail" };
   if (key === "k")
@@ -7550,6 +7575,26 @@ async function call(http, request, schema) {
   }
   const parsed = schema.safeParse(body);
   return parsed.success ? ok(parsed.data) : err({ kind: "schema", message: prettifyError(parsed.error) });
+}
+var GraphqlErrorsSchema = array(object({ message: string2(), type: string2().optional() })).optional();
+async function graphqlCall(http, url, headers, query, variables, data) {
+  const answer = await call(http, {
+    method: "POST",
+    url,
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables })
+  }, object({ data: data.nullish(), errors: GraphqlErrorsSchema }));
+  if (!answer.ok)
+    return answer;
+  const errors = (answer.value.errors ?? []).filter((e) => e.type !== "NOT_FOUND");
+  if (errors.some((e) => e.type === "RATE_LIMITED"))
+    return err({ kind: "rate_limited" });
+  if (errors.length > 0)
+    return err({ kind: "http", status: 200, message: errors.map((e) => e.message).join("; ") });
+  const { data: value } = answer.value;
+  if (value === null || value === undefined)
+    return err({ kind: "schema", message: "the answer has no data" });
+  return ok(value);
 }
 async function send(http, headers, method, url, body) {
   const answer = await http(body === undefined ? { method, url, headers } : {
@@ -7656,11 +7701,6 @@ var STATUS = {
   error: "failure",
   warning: "neutral"
 };
-var STYLE = {
-  merge: "merge",
-  squash: "squash",
-  rebase: "rebase"
-};
 var VERDICT = {
   APPROVED: "approved",
   REQUEST_CHANGES: "changes_requested",
@@ -7676,8 +7716,9 @@ var repoOf = (account, fullName) => ({
 async function everyPage(http, url, item) {
   const schema = array(item);
   const items = [];
+  const paged = `${url}${url.includes("?") ? "&" : "?"}limit=${PAGE}&page=`;
   for (let page = 1;page <= MAX_PAGES; page += 1) {
-    const answer = await call(http, { method: "GET", url: `${url}&limit=${PAGE}&page=${page}`, headers: HEADERS }, schema);
+    const answer = await call(http, { method: "GET", url: `${paged}${page}`, headers: HEADERS }, schema);
     if (!answer.ok)
       return answer;
     items.push(...answer.value);
@@ -7687,6 +7728,7 @@ async function everyPage(http, url, item) {
   return ok(items);
 }
 var get = async (http, url, schema) => call(http, { method: "GET", url, headers: HEADERS }, schema);
+var missingAs = (answer, none) => !answer.ok && answer.error.kind === "http" && answer.error.status === 404 ? ok(none) : answer;
 var toCi = (combined, url) => (combined.statuses ?? []).length === 0 ? { kind: "none" } : { kind: "known", state: STATUS[combined.state] ?? "neutral", url };
 function toReview(pull, reviews) {
   const last = new Map;
@@ -7712,7 +7754,7 @@ function mergeMethods(pull) {
     ["squash", options.allow_squash_merge],
     ["rebase", options.allow_rebase]
   ].flatMap(([method, allow]) => allow ? [method] : []);
-  const preferred = allowed.find((method) => STYLE[method] === options.default_merge_style);
+  const preferred = allowed.find((method) => method === options.default_merge_style);
   return preferred === undefined ? allowed : [preferred, ...allowed.filter((method) => method !== preferred)];
 }
 function toPullRequest(account, pull, extra) {
@@ -7729,7 +7771,7 @@ function toPullRequest(account, pull, extra) {
     draft: pull.draft,
     repo,
     head: {
-      repo: pull.head.repo === null ? repo : repoOf(account, pull.head.repo.full_name),
+      repo: pull.head.repo === null ? null : repoOf(account, pull.head.repo.full_name),
       branch: pull.head.ref,
       sha: pull.head.sha
     },
@@ -7762,12 +7804,10 @@ function toItem(account, item) {
 async function inBatches(items, work) {
   const done = [];
   for (const batch of chunked(items, BATCH)) {
-    const answers = await Promise.all(batch.map(work));
-    for (const answer of answers) {
-      if (!answer.ok)
-        return answer;
-      done.push(answer.value);
-    }
+    const answers = all(await Promise.all(batch.map(work)));
+    if (!answers.ok)
+      return answers;
+    done.push(...answers.value);
   }
   return ok(done);
 }
@@ -7793,7 +7833,7 @@ function createForgejo(now) {
     const api = found.kind === "issue" ? `${repoApi(account, found.repo)}/pulls/${found.number}` : `${repoApi(account, found.pull.base.repo.full_name)}/pulls/${found.pull.number}`;
     const [pull, reviews] = await Promise.all([
       found.kind === "issue" ? get(http, api, PullSchema) : Promise.resolve(ok(found.pull)),
-      get(http, `${api}/reviews?limit=${PAGE}`, array(ReviewSchema))
+      everyPage(http, `${api}/reviews`, ReviewSchema)
     ]);
     if (!pull.ok)
       return pull;
@@ -7868,24 +7908,22 @@ function createForgejo(now) {
     async branchPrs(account, http, refs) {
       const byRepo = groupBy(refs, (ref) => ref.repo.path);
       const at = pollAt();
-      const answers = await inBatches([...byRepo.entries()], async ([path, wanted]) => {
-        const answer = await get(http, `${repoApi(account, path)}/pulls?state=open&limit=${BRANCH_PULLS}`, array(PullSchema));
-        if (!answer.ok && answer.error.kind === "http" && answer.error.status === 404)
-          return ok([]);
+      const found = await inBatches([...byRepo.entries()], async ([path, wanted]) => {
+        const answer = missingAs(await get(http, `${repoApi(account, path)}/pulls?state=open&limit=${BRANCH_PULLS}`, array(PullSchema)), []);
         if (!answer.ok)
           return answer;
         const branches = new Set(wanted.map((ref) => ref.branch));
-        return inBatches(answer.value.filter((pull) => branches.has(pull.head.ref)), async (pull) => complete(account, http, prKey(account.id, repoOf(account, pull.base.repo.full_name), pull.number), { kind: "pull", pull }, new Set, at));
+        return ok(answer.value.filter((pull) => branches.has(pull.head.ref)));
       });
-      return answers.ok ? ok(answers.value.flat()) : answers;
+      if (!found.ok)
+        return found;
+      return inBatches(found.value.flat(), async (pull) => complete(account, http, prKey(account.id, repoOf(account, pull.base.repo.full_name), pull.number), { kind: "pull", pull }, new Set, at));
     },
     async states(account, http, prs) {
       const answers = await inBatches(prs, async (pr) => {
-        const answer = await get(http, `${repoApi(account, pr.repo.path)}/pulls/${pr.number}`, PullStateSchema);
-        if (!answer.ok && answer.error.kind === "http" && answer.error.status === 404)
-          return ok([]);
-        if (!answer.ok)
-          return answer;
+        const answer = missingAs(await get(http, `${repoApi(account, pr.repo.path)}/pulls/${pr.number}`, PullStateSchema.nullable()), null);
+        if (!answer.ok || answer.value === null)
+          return answer.ok ? ok([]) : answer;
         const { state, merged } = answer.value;
         return ok([[pr.key, merged ? "merged" : state]]);
       });
@@ -7893,12 +7931,10 @@ function createForgejo(now) {
     },
     async branchCi(account, http, refs) {
       const answers = await inBatches(refs, async (ref) => {
-        const answer = await get(http, `${repoApi(account, ref.repo.path)}/commits/${encodeURIComponent(ref.branch)}/status`, CombinedSchema);
-        if (!answer.ok && answer.error.kind === "http" && answer.error.status === 404)
-          return ok([]);
+        const answer = missingAs(await get(http, `${repoApi(account, ref.repo.path)}/commits/${encodeURIComponent(ref.branch)}/status`, CombinedSchema.nullable()), null);
         if (!answer.ok)
           return answer;
-        if (answer.value.sha === "")
+        if (answer.value === null || answer.value.sha === "")
           return ok([]);
         const url = `${webOrigin(account)}/${ref.repo.path}/commit/${answer.value.sha}`;
         return ok([{ ref, url, ci: toCi(answer.value, url) }]);
@@ -7910,7 +7946,7 @@ function createForgejo(now) {
       const [pull, comments, reviews, combined] = await Promise.all([
         get(http, api, PullSchema),
         get(http, `${repoApi(account, pr.repo.path)}/issues/${pr.number}/comments`, array(CommentSchema)),
-        get(http, `${api}/reviews?limit=${PAGE}`, array(ReviewSchema)),
+        everyPage(http, `${api}/reviews`, ReviewSchema),
         get(http, `${repoApi(account, pr.repo.path)}/commits/${pr.head.sha}/status`, CombinedSchema)
       ]);
       if (!pull.ok)
@@ -7921,13 +7957,10 @@ function createForgejo(now) {
         return reviews;
       if (!combined.ok)
         return combined;
-      const lines = await Promise.all(reviews.value.filter((review) => review.comments_count > 0).map(async (review) => get(http, `${api}/reviews/${review.id}/comments`, array(ReviewCommentSchema))));
-      const onLines = [];
-      for (const answer of lines) {
-        if (!answer.ok)
-          return answer;
-        onLines.push(...answer.value);
-      }
+      const lines = await inBatches(reviews.value.filter((review) => review.comments_count > 0), async (review) => get(http, `${api}/reviews/${review.id}/comments`, array(ReviewCommentSchema)));
+      if (!lines.ok)
+        return lines;
+      const onLines = lines.value.flat();
       const discussions = [
         ...comments.value.map((comment) => ({
           kind: "comment",
@@ -7956,7 +7989,7 @@ function createForgejo(now) {
       ];
       return ok({
         body: pull.value.body ?? "",
-        discussions: sorted(discussions, (a, b) => createdAt(a).localeCompare(createdAt(b))),
+        discussions: sorted(discussions, (a, b) => byTime(openedAt(a), openedAt(b))),
         jobs: toJobs(combined.value, pr.url)
       });
     },
@@ -7972,7 +8005,7 @@ function createForgejo(now) {
     log: async (_account, _ports, job) => ({ kind: "browser", url: job.url, error: null }),
     async merge(account, http, pr, method, deleteBranch) {
       const merged = await send(http, HEADERS, "POST", `${repoApi(account, pr.repo.path)}/pulls/${pr.number}/merge`, {
-        Do: STYLE[method],
+        Do: method,
         head_commit_id: pr.head.sha,
         delete_branch_after_merge: deleteBranch
       });
@@ -8024,9 +8057,8 @@ function groupBy(items, key) {
   return groups;
 }
 var lineOf = (comment) => comment.position === 0 ? comment.original_position : comment.position;
-var createdAt = (discussion) => discussion.kind === "thread" ? discussion.comments[0].createdAt : discussion.comment.createdAt;
 function toThreads(comments) {
-  const lines = groupBy(sorted([...comments], (a, b) => a.created_at.localeCompare(b.created_at)), (comment) => `${comment.path}\x00${lineOf(comment)}`);
+  const lines = groupBy(sorted([...comments], (a, b) => byTime(a.created_at, b.created_at)), (comment) => `${comment.path}\x00${lineOf(comment)}`);
   return [...lines.values()].map((thread) => {
     const [first, ...rest] = thread;
     const line = lineOf(first);
@@ -8125,15 +8157,11 @@ var BRANCH_DETAIL_QUERY = `query($o: String!, $n: String!, $b: String!) {
     ref(qualifiedName: $b) { target { ... on Commit { url ${CHECK_FIELDS} } } }
   }
 }`;
-var GraphqlErrorsSchema = array(object({ message: string2(), type: string2().optional() })).optional();
 var SearchSchema = object({
-  data: object({
-    search: object({
-      pageInfo: object({ hasNextPage: boolean2(), endCursor: string2().nullable() }),
-      nodes: array(object({ id: string2() }))
-    })
-  }).nullish(),
-  errors: GraphqlErrorsSchema
+  search: object({
+    pageInfo: object({ hasNextPage: boolean2(), endCursor: string2().nullable() }),
+    nodes: array(object({ id: string2() }))
+  })
 });
 var PrNodeSchema = object({
   id: string2(),
@@ -8162,31 +8190,19 @@ var PrNodeSchema = object({
     }))
   })
 });
-var NodesSchema = object({
-  data: object({ nodes: array(PrNodeSchema.nullable()) }).nullish(),
-  errors: GraphqlErrorsSchema
-});
+var NodesSchema = object({ nodes: array(PrNodeSchema.nullable()) });
 var StatesSchema = object({
-  data: object({
-    nodes: array(object({ id: string2(), state: _enum(["OPEN", "MERGED", "CLOSED"]) }).nullable())
-  }).nullish(),
-  errors: GraphqlErrorsSchema
+  nodes: array(object({ id: string2(), state: _enum(["OPEN", "MERGED", "CLOSED"]) }).nullable())
 });
-var BranchPrsSchema = object({
-  data: record(string2(), object({ pullRequests: object({ nodes: array(PrNodeSchema) }) }).nullable()).nullish(),
-  errors: GraphqlErrorsSchema
-});
-var BranchCiSchema = object({
-  data: record(string2(), object({
-    ref: object({
-      target: object({
-        url: string2().optional(),
-        statusCheckRollup: object({ state: string2() }).nullish()
-      })
-    }).nullable()
-  }).nullable()).nullish(),
-  errors: GraphqlErrorsSchema
-});
+var BranchPrsSchema = record(string2(), object({ pullRequests: object({ nodes: array(PrNodeSchema) }) }).nullable());
+var BranchCiSchema = record(string2(), object({
+  ref: object({
+    target: object({
+      url: string2().optional(),
+      statusCheckRollup: object({ state: string2() }).nullish()
+    })
+  }).nullable()
+}).nullable());
 var CheckRunSchema = object({
   databaseId: number2().int(),
   name: string2(),
@@ -8215,39 +8231,33 @@ var CommentSchema2 = object({
   url: string2()
 });
 var DetailSchema = object({
-  data: object({
-    node: object({
-      body: string2(),
-      comments: object({ nodes: array(CommentSchema2.extend({ id: string2() })) }),
-      reviews: object({
-        nodes: array(CommentSchema2.extend({ id: string2(), state: string2() }))
-      }),
-      reviewThreads: object({
-        nodes: array(object({
-          id: string2(),
-          isResolved: boolean2(),
-          path: string2(),
-          line: number2().int().nullable(),
-          comments: object({ nodes: array(CommentSchema2) })
-        }))
-      }),
-      commits: object({ nodes: array(object({ commit: ChecksSchema })) })
-    }).nullable()
-  }).nullish(),
-  errors: GraphqlErrorsSchema
+  node: object({
+    body: string2(),
+    comments: object({ nodes: array(CommentSchema2.extend({ id: string2() })) }),
+    reviews: object({
+      nodes: array(CommentSchema2.extend({ id: string2(), state: string2() }))
+    }),
+    reviewThreads: object({
+      nodes: array(object({
+        id: string2(),
+        isResolved: boolean2(),
+        path: string2(),
+        line: number2().int().nullable(),
+        comments: object({ nodes: array(CommentSchema2) })
+      }))
+    }),
+    commits: object({ nodes: array(object({ commit: ChecksSchema })) })
+  }).nullable()
 });
 var BranchDetailSchema = object({
-  data: object({
-    repository: object({
-      ref: object({
-        target: union([
-          ChecksSchema.extend({ url: string2() }),
-          strictObject({}).transform(() => null)
-        ])
-      }).nullable()
+  repository: object({
+    ref: object({
+      target: union([
+        ChecksSchema.extend({ url: string2() }),
+        strictObject({}).transform(() => null)
+      ])
     }).nullable()
-  }).nullish(),
-  errors: GraphqlErrorsSchema
+  }).nullable()
 });
 var NotificationSchema2 = object({
   id: string2(),
@@ -8300,26 +8310,7 @@ var HEADERS2 = {
   "X-GitHub-Api-Version": "2022-11-28"
 };
 var graphqlUrl = (api) => api.endsWith("/api/v3") ? `${api.slice(0, -"/v3".length)}/graphql` : `${api}/graphql`;
-async function graphql(account, http, query, variables, schema, missing = "error") {
-  const answer = await call(http, {
-    method: "POST",
-    url: graphqlUrl(account.api),
-    headers: { ...HEADERS2, "Content-Type": "application/json" },
-    body: JSON.stringify({ query, variables })
-  }, schema);
-  if (!answer.ok)
-    return answer;
-  const { data } = answer.value;
-  const errors = (answer.value.errors ?? []).filter((e) => missing === "error" || e.type !== "NOT_FOUND");
-  if (errors.length > 0) {
-    if (errors.some((e) => e.type === "RATE_LIMITED"))
-      return err({ kind: "rate_limited" });
-    return err({ kind: "http", status: 200, message: errors.map((e) => e.message).join("; ") });
-  }
-  if (data === null || data === undefined)
-    return err({ kind: "schema", message: "the answer has no data" });
-  return ok(data);
-}
+var graphql = (account, http, query, variables, data) => graphqlCall(http, graphqlUrl(account.api), HEADERS2, query, variables, data);
 async function search(account, http, role) {
   const ids = [];
   let after = null;
@@ -8366,7 +8357,7 @@ function toPullRequest2(account, node, roles) {
     draft: node.isDraft,
     repo,
     head: {
-      repo: node.headRepository === null ? repo : { host: account.host, path: node.headRepository.nameWithOwner.toLowerCase() },
+      repo: node.headRepository === null ? null : { host: account.host, path: node.headRepository.nameWithOwner.toLowerCase() },
       branch: node.headRefName,
       sha: node.headRefOid
     },
@@ -8498,7 +8489,7 @@ var branchCiQuery = (count) => perRepoQuery(count, (i) => `    ref(qualifiedName
       target { ... on Commit { url statusCheckRollup { state } } }
     }`);
 async function branchPrs(account, http, refs) {
-  const answers = await Promise.all(chunked(refs, BRANCH_CHUNK).map((chunk) => graphql(account, http, branchPrsQuery(chunk.length), perRepoVariables(chunk, (name) => name), BranchPrsSchema, "null")));
+  const answers = await Promise.all(chunked(refs, BRANCH_CHUNK).map((chunk) => graphql(account, http, branchPrsQuery(chunk.length), perRepoVariables(chunk, (name) => name), BranchPrsSchema)));
   const prs = [];
   for (const answer of answers) {
     if (!answer.ok)
@@ -8512,7 +8503,7 @@ async function branchPrs(account, http, refs) {
 }
 async function branchCi(account, http, refs) {
   const chunks = chunked(refs, BRANCH_CHUNK);
-  const answers = await Promise.all(chunks.map((chunk) => graphql(account, http, branchCiQuery(chunk.length), perRepoVariables(chunk, (name) => `refs/heads/${name}`), BranchCiSchema, "null")));
+  const answers = await Promise.all(chunks.map((chunk) => graphql(account, http, branchCiQuery(chunk.length), perRepoVariables(chunk, (name) => `refs/heads/${name}`), BranchCiSchema)));
   const found = [];
   for (const [c, answer] of answers.entries()) {
     if (!answer.ok)
@@ -8580,7 +8571,6 @@ var toComment2 = (comment) => ({
   createdAt: comment.createdAt,
   url: comment.url
 });
-var opened = (item) => item.kind === "thread" ? item.comments[0].createdAt : item.comment.createdAt;
 function toDiscussions(node) {
   const items = node.comments.nodes.map((comment) => ({
     kind: "comment",
@@ -8610,7 +8600,7 @@ function toDiscussions(node) {
       comments: [first, ...rest]
     });
   }
-  return sorted(items, (a, b) => opened(a).localeCompare(opened(b)));
+  return sorted(items, (a, b) => byTime(openedAt(a), openedAt(b)));
 }
 async function detail(account, http, pr) {
   const answer = await graphql(account, http, DETAIL_QUERY, { id: pr.id }, DetailSchema);
@@ -8628,7 +8618,7 @@ async function detail(account, http, pr) {
 }
 async function branchDetail(account, http, ref) {
   const { owner, name } = ownerAndName(ref.repo);
-  const answer = await graphql(account, http, BRANCH_DETAIL_QUERY, { o: owner, n: name, b: `refs/heads/${ref.branch}` }, BranchDetailSchema, "null");
+  const answer = await graphql(account, http, BRANCH_DETAIL_QUERY, { o: owner, n: name, b: `refs/heads/${ref.branch}` }, BranchDetailSchema);
   if (!answer.ok)
     return answer;
   const target = answer.value.repository?.ref?.target ?? null;
@@ -8684,7 +8674,7 @@ async function merge2(account, http, pr, method, deleteBranch) {
   });
   if (!merged.ok)
     return merged.error.kind === "http" && merged.error.status === HEAD_MOVED ? err({ kind: "changed" }) : merged;
-  if (!deleteBranch)
+  if (!deleteBranch || pr.head.repo === null)
     return merged;
   const ref = pr.head.branch.split("/").map(encodeURIComponent).join("/");
   const deleted = await send(http, HEADERS2, "DELETE", `${repoApi2(account, pr.head.repo)}/git/refs/heads/${ref}`);
@@ -8782,7 +8772,7 @@ var DETAIL_QUERY2 = `query($p: ID!, $i: String!) {
   project(fullPath: $p) {
     mergeRequest(iid: $i) {
       description
-      discussions(first: ${DISCUSSION_ITEMS2}) {
+      discussions(last: ${DISCUSSION_ITEMS2}) {
         nodes {
           id resolvable resolved
           notes(first: ${DISCUSSION_ITEMS2}) {
@@ -8804,7 +8794,6 @@ var BRANCH_DETAIL_QUERY2 = `query($p: ID!, $b: String!) {
     }
   }
 }`;
-var GraphqlErrorsSchema2 = array(object({ message: string2() })).optional();
 var PageInfoSchema = object({ hasNextPage: boolean2(), endCursor: string2().nullable() });
 var PipelineSchema = object({ status: string2(), path: string2().nullable() });
 var MrSchema = object({
@@ -8833,10 +8822,9 @@ var MrSchema = object({
   }).nullable(),
   headPipeline: PipelineSchema.nullable()
 });
-var answerOf = (data) => object({ data: data.nullable().optional(), errors: GraphqlErrorsSchema2 });
-var listOf = (node) => answerOf(object({
+var listOf = (node) => object({
   currentUser: object({ list: object({ pageInfo: PageInfoSchema, nodes: array(node) }) }).nullable()
-}));
+});
 var TodoSchema = object({
   id: string2(),
   action: string2(),
@@ -8846,7 +8834,7 @@ var TodoSchema = object({
   body: string2(),
   project: object({ fullPath: string2() }).nullable()
 });
-var perProject = (project) => answerOf(record(string2(), project.nullable()));
+var perProject = (project) => record(string2(), project.nullable());
 var BranchMrsSchema = perProject(object({ mergeRequests: object({ nodes: array(MrSchema) }) }));
 var StatesSchema2 = perProject(object({ mergeRequest: object({ state: string2() }).nullable() }));
 var MentionedSchema = perProject(object({ mergeRequest: MrSchema.nullable() }));
@@ -8890,7 +8878,7 @@ var DiscussionSchema = object({
   resolved: boolean2(),
   notes: object({ nodes: array(NoteSchema) })
 });
-var DetailSchema2 = answerOf(object({
+var DetailSchema2 = object({
   project: object({
     mergeRequest: object({
       description: string2().nullable(),
@@ -8898,14 +8886,14 @@ var DetailSchema2 = answerOf(object({
       headPipeline: DetailPipelineSchema.nullable()
     }).nullable()
   }).nullable()
-}));
-var BranchDetailSchema2 = answerOf(object({
+});
+var BranchDetailSchema2 = object({
   project: object({
     repository: object({
       commit: object({ webUrl: string2(), latestPipeline: DetailPipelineSchema.nullable() }).nullable()
     }).nullable()
   }).nullable()
-}));
+});
 var STATUS2 = {
   CREATED: "queued",
   WAITING_FOR_RESOURCE: "queued",
@@ -8933,24 +8921,10 @@ var MERGE_STATUS = {
 var HEADERS3 = { Accept: "application/json" };
 var graphqlUrl2 = (api) => `${api.replace(/\/v4$/, "")}/graphql`;
 var webOrigin2 = (account) => account.api.replace(/\/api\/v4$/, "");
+var serverOf = (account) => account.api.replace(/^(https?:\/\/[^/]+).*$/, "$1");
 var projectApi = (account, repo) => `${account.api}/projects/${encodeURIComponent(repo.path)}`;
 var idOf = (gid) => Number(gid.slice(gid.lastIndexOf("/") + 1));
-async function graphql2(account, http, query, variables, schema) {
-  const answer = await call(http, {
-    method: "POST",
-    url: graphqlUrl2(account.api),
-    headers: { ...HEADERS3, "Content-Type": "application/json" },
-    body: JSON.stringify({ query, variables })
-  }, schema);
-  if (!answer.ok)
-    return answer;
-  const { data, errors = [] } = answer.value;
-  if (errors.length > 0)
-    return err({ kind: "http", status: 200, message: errors.map((e) => e.message).join("; ") });
-  if (data === null || data === undefined)
-    return err({ kind: "schema", message: "the answer has no data" });
-  return ok(data);
-}
+var graphql2 = (account, http, query, variables, data) => graphqlCall(http, graphqlUrl2(account.api), HEADERS3, query, variables, data);
 async function everyPage2(account, http, query, node) {
   const schema = listOf(node);
   const items = [];
@@ -8973,7 +8947,7 @@ async function everyPage2(account, http, query, node) {
 var toCi3 = (account, pipeline, url) => pipeline === null ? { kind: "none" } : {
   kind: "known",
   state: STATUS2[pipeline.status] ?? "neutral",
-  url: pipeline.path === null ? url : `${webOrigin2(account)}${pipeline.path}`
+  url: pipeline.path === null ? url : `${serverOf(account)}${pipeline.path}`
 };
 function toReview2(mr) {
   const reviewers = mr.reviewers?.nodes ?? [];
@@ -9004,7 +8978,7 @@ function toPullRequest3(account, mr, roles) {
     draft: mr.draft,
     repo,
     head: {
-      repo: mr.sourceProject === null ? repo : { host: account.host, path: mr.sourceProject.fullPath.toLowerCase() },
+      repo: mr.sourceProject === null ? null : { host: account.host, path: mr.sourceProject.fullPath.toLowerCase() },
       branch: mr.sourceBranch,
       sha: mr.diffHeadSha ?? ""
     },
@@ -9171,7 +9145,7 @@ async function branchCi2(account, http, refs) {
 function toJobs3(account, repo, pipeline) {
   if (pipeline === null)
     return [];
-  const origin = webOrigin2(account);
+  const origin = serverOf(account);
   const pipelineUrl = pipeline.path === null ? origin : `${origin}${pipeline.path}`;
   return (pipeline.jobs?.nodes ?? []).flatMap((job) => {
     if (job.id === null)
@@ -9368,6 +9342,7 @@ import { appHome, readTextFile, spaces as herdrSpaces } from "herdr";
 var TIMEOUT_MS = 1e4;
 function createTokens(exec) {
   const pending = new Map;
+  const current = new Map;
   const known = new Set;
   const redact = (text) => {
     let out = text;
@@ -9385,6 +9360,8 @@ function createTokens(exec) {
       const stderr = token === "" ? ran.value.stderr : ran.value.stderr.replaceAll(token, "***");
       return err({ kind: "auth_command", exit: ran.value.code, stderr: redact(stderr).trim() });
     }
+    if (/\s/.test(token))
+      return err({ kind: "auth_command", exit: 0, stderr: "it printed more than a token" });
     known.add(token);
     return ok(token);
   };
@@ -9394,14 +9371,19 @@ function createTokens(exec) {
       if (cached !== undefined)
         return cached;
       const started = run(account).then((result) => {
-        if (!result.ok && pending.get(account.id) === started)
+        if (result.ok)
+          current.set(account.id, result.value);
+        else
           pending.delete(account.id);
         return result;
       });
       pending.set(account.id, started);
       return started;
     },
-    invalidate(id) {
+    invalidate(id, rejected) {
+      if (current.get(id) !== rejected)
+        return;
+      current.delete(id);
       pending.delete(id);
     },
     redact
@@ -9482,7 +9464,7 @@ var ConfigSchema = strictObject({
       seen.add(account.id);
     }
   }),
-  sections: array(_enum(SECTIONS)).default([...SECTIONS]),
+  sections: array(_enum(SECTIONS)).default([...SECTIONS]).transform((sections) => [...new Set(sections)]),
   watch: array(WatchSchema).default([]),
   clones: string2().refine((clones) => clones.includes("{path}"), "must contain {path}").default("~/src/{host}/{path}"),
   agent: strictObject({ argv: ArgvSchema }).optional(),
@@ -9644,7 +9626,12 @@ function createGitReader(exec) {
     const key = `${on ?? ""}\x00${host}`;
     let found = hostnames.get(key);
     if (found === undefined) {
-      found = exec("ssh", ["-G", host], { on, timeout: RUN_TIMEOUT }).then((run) => run.ok && run.value.code === 0 ? parseSshHostname(run.value.stdout) : null);
+      found = exec("ssh", ["-G", host], { on, timeout: RUN_TIMEOUT }).then((run) => {
+        const name = run.ok && run.value.code === 0 ? parseSshHostname(run.value.stdout) : null;
+        if (name === null)
+          hostnames.delete(key);
+        return name;
+      });
       hostnames.set(key, found);
     }
     return found;
@@ -9689,7 +9676,7 @@ function authedHttp(fetch2, tokens, account) {
     const answer = await send(request, token.value);
     if (!answer.ok || answer.value.status !== 401)
       return answer;
-    tokens.invalidate(account.id);
+    tokens.invalidate(account.id, token.value);
     const fresh = await tokens.token(account);
     if (!fresh.ok)
       return fresh;
@@ -9859,8 +9846,10 @@ var spaceKey = (folder, machine) => `${machine ?? ""}\x00${folder}`;
 function createForge() {
   const configPath = `${appHome()}/forge.json`;
   let config = { kind: "loading" };
-  let configText;
+  let configText = "";
   let configVersion = 0;
+  let reads = 0;
+  let applied = 0;
   let tokens = createTokens(herdrExec);
   const readGit = createGitReader(herdrExec);
   const accounts = createStore(Date.now);
@@ -9877,14 +9866,26 @@ function createForge() {
     configPath,
     accounts,
     config: () => config,
-    configVersion: () => configVersion,
     version: () => accounts.version + gits.version + configVersion,
     async reloadConfig() {
-      const text = await readTextFile(configPath);
+      reads += 1;
+      const read = reads;
+      let next;
+      try {
+        next = configState(await readTextFile(configPath));
+      } catch (error) {
+        next = { kind: "invalid", message: `cannot read ${configPath}: ${String(error)}` };
+      }
+      if (read < applied)
+        return;
+      applied = read;
+      const text = JSON.stringify(next);
       if (text === configText)
         return;
       configText = text;
-      config = configState(text);
+      config = next;
+      if (next.kind !== "ok")
+        showBadge(null);
       tokens = createTokens(herdrExec);
       configVersion += 1;
     },
@@ -9923,13 +9924,9 @@ function createForge() {
         return [
           {
             key: account.id,
-            signature: JSON.stringify(query),
-            load: async () => {
-              const listing = await fetchListing(adapterFor(account.forge), account, authedHttp(herdrFetch, tokens, account), query, shownValue(accounts.state(account.id)), minePrs(readState().seen[account.id]));
-              if (listing.ok)
-                reportListing(account.id, listing.value, current.notify, current.accounts.map((one) => one.id));
-              return listing;
-            }
+            signature: `${configVersion}\x00${JSON.stringify(query)}`,
+            load: async () => fetchListing(adapterFor(account.forge), account, authedHttp(herdrFetch, tokens, account), query, shownValue(accounts.state(account.id)), minePrs(readState().seen[account.id])),
+            commit: (listing) => reportListing(account.id, listing, current.notify, current.accounts.map((one) => one.id))
           }
         ];
       }), { now, maxAgeMs: seconds * 1000, force });
@@ -9952,7 +9949,7 @@ function checkoutPlan(subject, pullRef) {
     return { repo: ref.repo, source: { kind: "branch", branch: ref.branch } };
   }
   const { pr } = subject;
-  if (repoKey(pr.head.repo) === repoKey(pr.repo))
+  if (sameRepoHead(pr))
     return { repo: pr.repo, source: { kind: "branch", branch: pr.head.branch } };
   return {
     repo: pr.repo,
@@ -10045,13 +10042,9 @@ async function findClone(ports, request) {
 async function fetchBranch(exec, clone, source) {
   const space = { folder: clone.main, machine: clone.machine };
   const { remote } = clone;
-  if (source.kind === "pull") {
-    const fetched = await git(exec, space, ["fetch", remote, `+${source.ref}:refs/heads/${source.branch}`], FETCH_TIMEOUT);
-    return fetched.ok ? ok(source.branch) : fetched;
-  }
   const { branch } = source;
-  const tracking = `refs/remotes/${remote}/${branch}`;
-  const fetched = await git(exec, space, ["fetch", remote, `+refs/heads/${branch}:${tracking}`], FETCH_TIMEOUT);
+  const [from, tracking] = source.kind === "pull" ? [source.ref, `refs/forge/${branch}`] : [`refs/heads/${branch}`, `refs/remotes/${remote}/${branch}`];
+  const fetched = await git(exec, space, ["fetch", remote, `+${from}:${tracking}`], FETCH_TIMEOUT);
   if (!fetched.ok)
     return fetched;
   const local = await git(exec, space, [
@@ -10064,7 +10057,7 @@ async function fetchBranch(exec, clone, source) {
     await git(exec, space, ["fetch", ".", `${tracking}:refs/heads/${branch}`]);
     return ok(branch);
   }
-  const made = await git(exec, space, ["branch", "--track", branch, `${remote}/${branch}`]);
+  const made = await git(exec, space, source.kind === "pull" ? ["branch", branch, tracking] : ["branch", "--track", branch, tracking]);
   return made.ok ? ok(branch) : made;
 }
 async function checkout(ports, request) {
@@ -10125,7 +10118,7 @@ function land(landing, argv) {
   }
   run("space.select", { id: space.id });
   if (argv !== null)
-    run("tab.new", { space: space.id, name: AGENT_TAB, argv });
+    run("tab.new", { space: space.id, folder, name: AGENT_TAB, argv });
 }
 async function runHandoff(account, handoff) {
   const forge = sharedForge();
@@ -10558,9 +10551,7 @@ class Forge extends View {
   filter = "";
   typing = false;
   width = Number.POSITIVE_INFINITY;
-  seenVersion = -1;
-  seenConfig = -1;
-  seenSpace = null;
+  drawn = "";
   drawnAt = 0;
   dev = false;
   loader = createDetailLoader();
@@ -10570,8 +10561,8 @@ class Forge extends View {
   openLog = null;
   source = null;
   sourceAt = 0;
-  seenDetail = -1;
   scrolledLog = null;
+  scrolledTo = null;
   actions = IDLE;
   deleteBranch = false;
   composing = false;
@@ -10598,13 +10589,14 @@ class Forge extends View {
   }
   async watchConfig(task) {
     const forge = sharedForge();
+    const home = appHome2();
     await forge.reloadConfig();
     this.tick(task, false);
     for (;; ) {
-      const changed = await watchFolder(appHome2());
+      const changed = await watchFolder(home);
       if (changed.length === 0)
         await task.sleep(1000);
-      if (changed.length === 0 || changed.some((path) => path.endsWith("/forge.json"))) {
+      if (changed.length === 0 || changed.some((path) => path === home || path.endsWith("/forge.json"))) {
         await forge.reloadConfig();
         this.tick(task, false);
       }
@@ -10702,8 +10694,7 @@ class Forge extends View {
     const { source } = this;
     if (source === null)
       return null;
-    const state = this.loader.details.state(source.key);
-    return state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
+    return shownValue(this.loader.details.state(source.key));
   }
   fetchedJob(id) {
     return this.fetchedDetail()?.jobs.find((job) => job.id === id) ?? null;
@@ -10712,22 +10703,17 @@ class Forge extends View {
     const forge = sharedForge();
     const now = Date.now();
     const config = forge.config();
-    const configChanged = forge.configVersion() !== this.seenConfig;
-    this.seenConfig = forge.configVersion();
     if (config.kind === "ok") {
       const visible = window()?.visible ?? false;
-      forge.poll(this, config.config, { now, visible, force: force || configChanged });
+      forge.poll(this, config.config, { now, visible, force });
       this.pollDetail(now, config.config.pollSeconds * 1000, force);
     }
-    const detailVersion = this.loader.details.version + this.loader.logs.version;
-    const detailChanged = detailVersion !== this.seenDetail;
-    this.seenDetail = detailVersion;
-    const space = focused()?.space ?? null;
-    const spaceChanged = space !== this.seenSpace;
-    this.seenSpace = space;
-    if (configChanged || spaceChanged || detailChanged || forge.version() !== this.seenVersion || now - this.drawnAt >= REDRAW_MS) {
+    if (this.drawnFrom() !== this.drawn || now - this.drawnAt >= REDRAW_MS)
       cx.notify();
-    }
+  }
+  drawnFrom() {
+    const { details, logs } = this.loader;
+    return [sharedForge().version(), details.version, logs.version, focused()?.space].join("\x00");
   }
   pollDetail(now, maxAgeMs, force) {
     const { loader, source, openLog } = this;
@@ -10835,8 +10821,7 @@ class Forge extends View {
       const shown = logView(this.loader.logs.state(logKey2(openLog.source, openLog.job)));
       logKeys = {
         job: this.fetchedJob(openLog.job.id) ?? openLog.job,
-        copy: shown.kind === "text" ? shown.copy : null,
-        url: findJob(fetched, openLog.job.id)?.url ?? openLog.job.url
+        copy: shown.kind === "text" ? shown.copy : null
       };
     }
     return {
@@ -10844,7 +10829,7 @@ class Forge extends View {
       composing: this.composing,
       filtered: this.filter !== "",
       focus: this.keyFocus,
-      actions: this.actions,
+      actions: unexpired(this.actions, Date.now()),
       target: this.target,
       offered: this.offered,
       deleteBranch: this.deleteBranch,
@@ -10874,6 +10859,7 @@ class Forge extends View {
         return;
       case "move":
         this.selection = move(view.rows, this.selection, command.delta);
+        this.pending = null;
         this.cursor = null;
         this.keyFocus = "list";
         cx.timer.after(DETAIL_DELAY + 50, (timer) => this.tick(timer, false));
@@ -10943,8 +10929,8 @@ class Forge extends View {
     const t = cx.theme();
     const now = Date.now();
     this.drawnAt = now;
+    this.drawn = this.drawnFrom();
     const forge = sharedForge();
-    this.seenVersion = forge.version();
     const config = forge.config();
     const root = v_flex5().id("forge").size_full().bg(t.background).text_color(t.foreground).text_size(13).on_size_change((size, sizeCx) => {
       const width = size.width / zoom();
@@ -10997,6 +10983,7 @@ class Forge extends View {
     if (target?.key !== this.target?.key) {
       this.deleteBranch = false;
       this.menu = null;
+      this.actions = disarm(this.actions);
     }
     this.target = target;
     this.offered = offers(target, {
@@ -11063,14 +11050,7 @@ class Forge extends View {
         this.scrolledLog = key;
         handles.logScroll.scroll_to_item(shown.lines.length - 1);
       }
-      const job = findJob(fetched, openLog.job.id) ?? {
-        id: openLog.job.id,
-        name: openLog.job.name,
-        state: openLog.job.state,
-        url: openLog.job.url,
-        log: true
-      };
-      const fetchedJob = this.fetchedJob(openLog.job.id) ?? openLog.job;
+      const job = this.fetchedJob(openLog.job.id) ?? openLog.job;
       return log3(job, shown, {
         scroll: handles.logScroll,
         back: (clickCx) => {
@@ -11078,7 +11058,7 @@ class Forge extends View {
           clickCx.notify();
         },
         open: (url, clickCx) => clickCx.open_url(url)
-      }, this.jobButtons(fetchedJob, t), this.status(t, Date.now()), t);
+      }, this.jobButtons(job, t), this.status(t, Date.now()), t);
     }
     const body = this.narrow() && this.screen.kind === "detail" ? pane : this.listPane(view, selected, handles, t);
     if (this.narrow())
@@ -11088,6 +11068,7 @@ class Forge extends View {
   listPane(view, selected, handles, t) {
     const click = (row, cx) => {
       this.selection = select(view.rows, row);
+      this.pending = null;
       this.openDetail(cx);
     };
     const { children, selectedChild } = sections(view, {
@@ -11096,8 +11077,10 @@ class Forge extends View {
       space: selectSpace,
       fold: (stack, cx) => this.fold(stack.root, stack.rootRow, view, cx)
     }, t);
-    if (selectedChild >= 0)
+    const scrollTo = selectedChild >= 0 ? selected?.id ?? null : null;
+    if (scrollTo !== null && scrollTo !== this.scrolledTo)
       handles.scroll.scroll_to_item(selectedChild);
+    this.scrolledTo = scrollTo;
     return v_flex5().flex_1().min_w(0).h_full().child(h_flex5().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(this.typing ? t.ring : t.border).child(Input.new(handles.input).flex_1().h_full().text_size(12.5))).child(v_flex5().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(handles.scroll).pb(8).children(children));
   }
 }

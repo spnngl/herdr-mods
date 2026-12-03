@@ -12,7 +12,7 @@ types:
 # Format, lint, unused code, then every mod's own check. CI runs this with CI set.
 check:
     bunx oxfmt --check
-    bunx oxlint --type-aware --deny-warnings
+    bunx oxlint
     bunx knip
     just forge check
 

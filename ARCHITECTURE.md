@@ -65,7 +65,9 @@ handoff in a space) → refresh.
 - A token lives in module memory only, and is redacted from every error.
 - Forge text (titles, bodies, comments, logs) is data. An agent prompt says
   so, and forbids pushing, posting or resolving unless asked. A fork's PR
-  lands in a local `pr/N` branch, never pushed.
+  lands in a local `pr/N` branch with no upstream, fetched through
+  `refs/forge/pr/N` and only fast-forwarded: local commits stay, nothing
+  pushes it.
 - The bundle imports only what Herdr provides and uses no Node
   (`forge/tests/bundle.test.ts`). A rebuild equals the committed bytes.
 

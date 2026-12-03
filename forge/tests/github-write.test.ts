@@ -95,6 +95,13 @@ describe("merge", () => {
     ]);
   });
 
+  test("never deletes a branch of a deleted fork: the name may be the base repo's", async () => {
+    const { http, asked } = server(NO_CONTENT);
+    const gone = { ...PR, head: { ...PR.head, repo: null } };
+    expect(await github.merge(gh, http, gone, "merge", true)).toEqual(ok(undefined));
+    expect(asked()).toEqual([`PUT ${API}/repos/org/repo/pulls/7/merge`]);
+  });
+
   test("a branch already gone counts as deleted", async () => {
     const { http } = server(NO_CONTENT, status(422, "Reference does not exist"));
     expect(await github.merge(gh, http, PR, "merge", true)).toEqual(ok(undefined));

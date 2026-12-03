@@ -1,6 +1,6 @@
 import type { HandoffSubject } from "./checkout";
 import { logLines } from "./log";
-import { numberLabel, repoKey } from "./model";
+import { numberLabel, repoKey, sameRepoHead } from "./model";
 import type { Comment, Detail, Discussion, Job, PullRequest } from "./model";
 import type { StackFacts } from "./stacks";
 
@@ -42,7 +42,7 @@ const ciFailed = (subject: HandoffSubject): boolean => {
  * branch of the repo, which the agent can push.
  */
 const restackable = (pr: PullRequest, stack: StackFacts): boolean =>
-  repoKey(pr.head.repo) === repoKey(pr.repo) &&
+  sameRepoHead(pr) &&
   (stack.restack !== null || (stack.parent !== null && pr.mergeable === "behind"));
 
 /** The prompts that make sense now. A branch with no PR can only have its CI fixed. */

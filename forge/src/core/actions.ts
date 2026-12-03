@@ -1,5 +1,5 @@
 import type { CheckoutError, HandoffSubject } from "./checkout";
-import { branchKey, controlled, numberLabel, repoKey } from "./model";
+import { branchKey, controlled, numberLabel, repoKey, sameRepoHead } from "./model";
 import type {
   Account,
   BranchCi,
@@ -137,6 +137,10 @@ export function press(
 
 /** Esc: forgets an armed action. */
 export const disarm = (state: ActionState): ActionState => (state.kind === "armed" ? IDLE : state);
+
+/** `state` without an arming that ran out: Esc and a second press must not reach it. */
+export const unexpired = (state: ActionState, now: number): ActionState =>
+  state.kind === "armed" && now >= state.until ? IDLE : state;
 
 export function describeActionError(error: ActionError): string {
   switch (error.kind) {
@@ -424,7 +428,7 @@ export function offers(target: ActionTarget | null, input: OfferInput): Offers {
         : {
             methods: pr.mergeMethods,
             method,
-            canDeleteBranch: repoKey(pr.head.repo) === repoKey(pr.repo),
+            canDeleteBranch: sameRepoHead(pr),
             parent: target.stack.parent === null ? null : numberLabel(target.stack.parent),
           },
     approve: !pr.roles.includes("author"),

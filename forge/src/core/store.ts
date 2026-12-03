@@ -53,6 +53,8 @@ export interface Job<V, E> {
   /** What `load` asks for. A new signature makes the job due. */
   readonly signature: string;
   readonly load: () => Promise<Result<V, E>>;
+  /** Runs once a loaded value is kept: not for a load another copy took over. */
+  readonly commit?: (value: V) => void;
   /** Overrides `PollOptions.maxAgeMs` for this job. */
   readonly maxAgeMs?: number;
 }
@@ -106,15 +108,11 @@ function due<V, E>(
   }
 }
 
-function lastValue<V, E>(state: EntryState<V, E>): V | null {
-  if (state.status === "ok") return state.value;
-  if (state.status === "error") return state.last;
-  return null;
-}
-
 export function createStore<V, E>(now: () => number): Store<V, E> {
   const states = new Map<string, EntryState<V, E>>();
   const flights = new Map<string, Flight>();
+  // Keys whose load threw, and when to try again.
+  const crashed = new Map<string, number>();
   const seen = new WeakMap<Copy, number>();
   let version = 0;
 
@@ -131,12 +129,13 @@ export function createStore<V, E>(now: () => number): Store<V, E> {
     const { signature } = job;
     if (result.ok) {
       states.set(job.key, { status: "ok", value: result.value, at, signature });
+      job.commit?.(result.value);
     } else {
       const failures = !force && prev.status === "error" ? prev.failures + 1 : 1;
       states.set(job.key, {
         status: "error",
         error: result.error,
-        last: lastValue(prev),
+        last: shownValue(prev),
         failures,
         retryAt: nextRetry(failures, at),
         signature,
@@ -159,14 +158,24 @@ export function createStore<V, E>(now: () => number): Store<V, E> {
       const keys = new Set(jobs.map((job) => job.key));
       for (const key of states.keys()) if (!keys.has(key)) states.delete(key);
       for (const key of flights.keys()) if (!keys.has(key)) flights.delete(key);
+      for (const key of crashed.keys()) if (!keys.has(key)) crashed.delete(key);
       for (const job of jobs) {
         const flying = flights.get(job.key);
         if (flying !== undefined && alive(flying.copy, options.now)) continue;
         if (flying === undefined && !due(state(job.key), job, options)) continue;
+        const retryAt = crashed.get(job.key) ?? -Infinity;
+        if (!options.force && options.now < retryAt) continue;
         const flight: Flight = { copy };
         flights.set(job.key, flight);
+        crashed.delete(job.key);
         version += 1;
-        void start(job, flight, options.force);
+        // A load that throws is a bug: wait as after a failure, not for ever, nor every tick.
+        start(job, flight, options.force).catch(() => {
+          if (flights.get(job.key) !== flight) return;
+          flights.delete(job.key);
+          crashed.set(job.key, nextRetry(1, now()));
+          version += 1;
+        });
       }
     },
   };
