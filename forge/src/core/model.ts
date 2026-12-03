@@ -121,6 +121,19 @@ export interface PullRequest {
   readonly unread: number;
 }
 
+/** Enough of a PR to ask its forge about it, and to name it. */
+export type PrRef = Pick<PullRequest, "key" | "id" | "number" | "forge" | "repo" | "title">;
+
+/** `pr`'s `PrRef` alone, to keep without the rest. */
+export const prRef = ({ key, id, number, forge, repo, title }: PrRef): PrRef => ({
+  key,
+  id,
+  number,
+  forge,
+  repo,
+  title,
+});
+
 /** The number as its forge writes it: `#12`, or `!12` on GitLab. */
 export const numberLabel = (pr: Pick<PullRequest, "forge" | "number">): string =>
   `${pr.forge === "gitlab" ? "!" : "#"}${pr.number}`;
@@ -289,8 +302,8 @@ export interface Listing {
   /** The pipelines asked for; a branch the forge does not have is left out. */
   readonly branches: readonly BranchCi[];
   readonly restacks: readonly Restack[];
-  /** Your PRs gone since the previous listing that the forge says were merged. */
-  readonly merged: readonly PullRequest[];
+  /** Your PRs gone since last seen that the forge says were merged. */
+  readonly merged: readonly PrRef[];
 }
 
 /** Orders CI states worst first, as the rollup ranks them. */

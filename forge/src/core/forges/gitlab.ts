@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ROLES, prKey } from "../model";
 import type {
+  PrRef,
   Account,
   BranchCi,
   BranchRef,
@@ -537,7 +538,7 @@ const MR_STATE: Readonly<Record<string, PrState>> = { merged: "merged", closed: 
 async function states(
   account: Account,
   http: Http,
-  prs: readonly PullRequest[],
+  prs: readonly PrRef[],
 ): Promise<Result<ReadonlyMap<PrKey, PrState>, ForgeError>> {
   const chunks = chunked(prs, CHUNK);
   const answers = await Promise.all(

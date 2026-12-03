@@ -16,14 +16,32 @@ const valid = {
   folds: ["gh:o/r!12", "gh-oss:a/b/c!7"],
   seen: {
     gh: {
-      prs: { "gh:o/r!12": { ci: "failure", review: "approved", reviewer: false } },
+      prs: {
+        "gh:o/r!12": {
+          ci: "failure",
+          review: "approved",
+          reviewer: false,
+          mine: {
+            key: "gh:o/r!12",
+            id: "PR_1",
+            number: 12,
+            forge: "github",
+            repo: { host: "github.com", path: "o/r" },
+            title: "Fix it",
+          },
+        },
+      },
       inbox: ["1", "2"],
     },
-    lab: { prs: { "lab:g/p!3": { ci: null, review: "none", reviewer: true } }, inbox: [] },
+    lab: {
+      prs: { "lab:g/p!3": { ci: null, review: "none", reviewer: true, mine: null } },
+      inbox: [],
+    },
   },
 };
 
-const SEEN_PR = { ci: "success", review: "none", reviewer: false };
+const SEEN_PR = { ci: "success", review: "none", reviewer: false, mine: null };
+const MINE = valid.seen.gh.prs["gh:o/r!12"].mine;
 
 describe("parseState", () => {
   test("reads a valid value", () => {
@@ -51,12 +69,45 @@ describe("parseState", () => {
       { ...valid, seen: { gh: { prs: { "gh:o/r!1": { ...SEEN_PR, review: "ok" } }, inbox: [] } } },
     ],
     ["seen without its inbox", { ...valid, seen: { gh: { prs: {} } } }],
+    [
+      "a mine of another forge",
+      {
+        ...valid,
+        seen: {
+          gh: { prs: { "gh:o/r!1": { ...SEEN_PR, mine: { ...MINE, forge: "gitea" } } }, inbox: [] },
+        },
+      },
+    ],
+    [
+      "a mine numbered 0",
+      {
+        ...valid,
+        seen: {
+          gh: { prs: { "gh:o/r!1": { ...SEEN_PR, mine: { ...MINE, number: 0 } } }, inbox: [] },
+        },
+      },
+    ],
   ])("gives the empty state when %s", (_name, value) => {
     expect(parseState(value)).toEqual(EMPTY_STATE);
   });
 
   test("fills fields an older value lacks, and drops unknown ones", () => {
     expect(parseState({ version: 1, later: true })).toEqual(EMPTY_STATE);
+  });
+
+  test("reads a seen PR written before forge kept your PRs", () => {
+    const old = {
+      ...valid,
+      seen: {
+        gh: { prs: { "gh:o/r!1": { ci: null, review: "none", reviewer: false } }, inbox: [] },
+      },
+    };
+    expect<unknown>(parseState(old).seen).toEqual({
+      gh: {
+        prs: { "gh:o/r!1": { ci: null, review: "none", reviewer: false, mine: null } },
+        inbox: [],
+      },
+    });
   });
 
   test("never throws, and what it gives parses to itself", () => {

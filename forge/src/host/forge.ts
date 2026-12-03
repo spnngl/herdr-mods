@@ -14,9 +14,10 @@ import type { Http } from "../core/ports";
 import { createStore, shownValue } from "../core/store";
 import type { Copy, Store } from "../core/store";
 import type { SpaceInput } from "../core/view";
-import { badgeText } from "../core/notify";
+import { badgeText, minePrs } from "../core/notify";
 import { herdrExec, herdrFetch } from "./herdr";
 import { reportListing, showBadge } from "./notify";
+import { readState } from "./state";
 
 /** A space's git is read again this often, and when its branch changes. */
 const SPACE_MAX_AGE = 5 * 60_000;
@@ -144,6 +145,7 @@ function createForge(): Forge {
                   authedHttp(herdrFetch, tokens, account),
                   query,
                   shownValue(accounts.state(account.id)),
+                  minePrs(readState().seen[account.id]),
                 );
                 if (listing.ok)
                   reportListing(

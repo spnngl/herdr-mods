@@ -1,6 +1,6 @@
 import type { Badge, NotifyEvent } from "./config";
-import { numberLabel } from "./model";
-import type { CiState, InboxItem, Listing, PrKey, PullRequest, Review } from "./model";
+import { numberLabel, prRef } from "./model";
+import type { CiState, InboxItem, Listing, PrKey, PrRef, PullRequest, Review } from "./model";
 import { actionable } from "./view";
 
 /** What forge last saw of one PR, to tell what changed since. */
@@ -8,6 +8,8 @@ export interface SeenPr {
   readonly ci: CiState | null;
   readonly review: Review;
   readonly reviewer: boolean;
+  /** Yours: kept to ask the forge whether it was merged once gone, even after a restart. */
+  readonly mine: PrRef | null;
 }
 
 /** What forge last saw of one account: its PRs, and the ids of its unread inbox items. */
@@ -20,7 +22,7 @@ export interface SeenAccount {
 export type Event =
   | {
       readonly kind: Exclude<NotifyEvent, "mentioned">;
-      readonly pr: PullRequest;
+      readonly pr: PrRef;
     }
   | { readonly kind: "mentioned"; readonly item: InboxItem };
 
@@ -34,13 +36,22 @@ const MENTIONS: ReadonlySet<string> = new Set([
 
 const ciOf = (pr: PullRequest): CiState | null => (pr.ci.kind === "known" ? pr.ci.state : null);
 
+/** Your PRs in `seen`, to ask about those gone. */
+export const minePrs = (seen: SeenAccount | undefined): PrRef[] =>
+  Object.values(seen?.prs ?? {}).flatMap((pr) => (pr?.mine ? [pr.mine] : []));
+
 /** What `listing` leaves to remember. */
 export function seenOf(listing: Listing): SeenAccount {
   return {
     prs: Object.fromEntries(
       listing.prs.map((pr) => [
         pr.key,
-        { ci: ciOf(pr), review: pr.review, reviewer: pr.roles.includes("reviewer") },
+        {
+          ci: ciOf(pr),
+          review: pr.review,
+          reviewer: pr.roles.includes("reviewer"),
+          mine: pr.roles.includes("author") ? prRef(pr) : null,
+        },
       ]),
     ),
     inbox: listing.inbox.map((item) => item.id),
@@ -76,9 +87,7 @@ export function transitions(
   const known = new Set(seen.inbox);
   const events = [
     ...listing.prs.flatMap((pr) => prEvents(pr, seen.prs[pr.key])),
-    ...listing.merged.flatMap((pr): Event[] =>
-      pr.key in seen.prs ? [{ kind: "merged", pr }] : [],
-    ),
+    ...listing.merged.map((pr): Event => ({ kind: "merged", pr })),
     ...listing.inbox.flatMap((item): Event[] =>
       !known.has(item.id) && MENTIONS.has(item.reason) ? [{ kind: "mentioned", item }] : [],
     ),

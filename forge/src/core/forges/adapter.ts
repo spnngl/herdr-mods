@@ -1,4 +1,5 @@
 import type {
+  PrRef,
   Account,
   BranchCi,
   BranchRef,
@@ -55,7 +56,7 @@ export interface Adapter {
   states(
     account: Account,
     http: Http,
-    prs: readonly PullRequest[],
+    prs: readonly PrRef[],
   ): Promise<Result<ReadonlyMap<PrKey, PrState>, ForgeError>>;
   /** The head commit CI of each ref; a repo or branch that does not exist is left out. */
   branchCi(
