@@ -96,8 +96,8 @@ export interface PullRequest {
   /** The forge's own id (a GraphQL node id on GitHub). */
   readonly id: string;
   readonly number: number;
-  /** The number as the forge writes it: `#12`, or `!12` on GitLab. */
-  readonly numberLabel: string;
+  /** The forge it lives on, which writes its number (`numberLabel`). */
+  readonly forge: ForgeKind;
   readonly title: string;
   readonly url: string;
   readonly author: string;
@@ -117,6 +117,10 @@ export interface PullRequest {
   /** Unread inbox items about it. */
   readonly unread: number;
 }
+
+/** The number as its forge writes it: `#12`, or `!12` on GitLab. */
+export const numberLabel = (pr: Pick<PullRequest, "forge" | "number">): string =>
+  `${pr.forge === "gitlab" ? "!" : "#"}${pr.number}`;
 
 export type Subject =
   | { readonly kind: "pr"; readonly key: PrKey; readonly url: string }

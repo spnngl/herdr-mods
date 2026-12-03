@@ -15,7 +15,7 @@ const PR: PullRequest = {
   account: gh.id,
   id: "PR_7",
   number: 7,
-  numberLabel: "#7",
+  forge: "github",
   title: "Seven",
   url: PR_URL,
   author: "me",

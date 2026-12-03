@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { repoKey, rollupCi } from "../src/core/model";
+import { numberLabel, repoKey, rollupCi } from "../src/core/model";
 import type { CiState } from "../src/core/model";
 
 const ORDER: readonly CiState[] = [
@@ -45,4 +45,14 @@ test("repoKey", () => {
   expect(repoKey({ host: "gitlab.example.io:8443", path: "a/b/c" })).toBe(
     "gitlab.example.io:8443/a/b/c",
   );
+});
+
+describe("numberLabel", () => {
+  test.each([
+    ["github", "#12"],
+    ["gitlab", "!12"],
+    ["forgejo", "#12"],
+  ] as const)("%s writes %s", (forge, label) => {
+    expect(numberLabel({ forge, number: 12 })).toBe(label);
+  });
 });

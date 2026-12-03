@@ -1,6 +1,6 @@
 import type { HandoffSubject } from "./checkout";
 import { logLines } from "./log";
-import { repoKey } from "./model";
+import { numberLabel, repoKey } from "./model";
 import type { Comment, Detail, Discussion, Job } from "./model";
 
 /** What an agent is asked to do, in menu order. */
@@ -72,7 +72,7 @@ function about({ subject, branch, readOnly }: PromptInput): string {
   const lines =
     subject.kind === "pr"
       ? [
-          `PR ${subject.pr.numberLabel} in ${repoKey(subject.pr.repo)}: ${subject.pr.url}`,
+          `PR ${numberLabel(subject.pr)} in ${repoKey(subject.pr.repo)}: ${subject.pr.url}`,
           `Title: ${subject.pr.title}`,
           `It merges into \`${subject.pr.base}\`. You are on its head, in the local branch \`${branch}\`.`,
         ]

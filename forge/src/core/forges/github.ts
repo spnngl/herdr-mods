@@ -448,7 +448,7 @@ function toPullRequest(account: Account, node: PrNode, roles: ReadonlySet<Role>)
     account: account.id,
     id: node.id,
     number: node.number,
-    numberLabel: `#${node.number}`,
+    forge: "github",
     title: node.title,
     url: node.url,
     author: node.author?.login ?? "ghost",

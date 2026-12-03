@@ -6086,6 +6086,7 @@ var CI_RANK = {
   skipped: 7
 };
 var ROLES = ["author", "reviewer", "assignee", "mentioned"];
+var numberLabel = (pr) => `${pr.forge === "gitlab" ? "!" : "#"}${pr.number}`;
 var controlled = (job) => job.control.kind !== "external";
 var byCiRank = (a, b) => CI_RANK[a] - CI_RANK[b];
 function rollupCi(states) {
@@ -6237,13 +6238,13 @@ var matches = (filter, ...fields) => filter === "" || fields.some((field) => fie
 var byPriority = (a, b) => Number(actionable(b)) - Number(actionable(a)) || b.updatedAt.localeCompare(a.updatedAt);
 var chipsOf = (spaces, has) => spaces.filter((space) => has(space.repos)).map(({ id, name }) => ({ id, name }));
 function prRows(section, prs, cx) {
-  const shown = prs.filter((pr) => matches(cx.filter, pr.repo.path, pr.title, pr.author, pr.numberLabel, `#${pr.number}`));
+  const shown = prs.filter((pr) => matches(cx.filter, pr.repo.path, pr.title, pr.author, numberLabel(pr), `#${pr.number}`));
   return sorted(shown, byPriority).map((pr) => ({
     kind: "pr",
     id: `${section}:${pr.key}`,
     key: pr.key,
     repo: pr.repo.path,
-    numberLabel: pr.numberLabel,
+    numberLabel: numberLabel(pr),
     title: pr.title,
     author: pr.author,
     draft: pr.draft,
@@ -6380,7 +6381,7 @@ function prDetail(pr, row, now) {
   const fork = pr.head.repo.path === pr.repo.path ? "" : `${pr.head.repo.path}:`;
   return {
     title: pr.draft ? `[draft] ${pr.title}` : pr.title,
-    ref: `${pr.repo.path}${pr.numberLabel}`,
+    ref: `${pr.repo.path}${numberLabel(pr)}`,
     url: pr.url,
     facts: [
       { label: "Author", value: pr.author },
@@ -6545,7 +6546,7 @@ var quote = (text) => text.trim().split(`
 `);
 function about({ subject, branch, readOnly }) {
   const lines = subject.kind === "pr" ? [
-    `PR ${subject.pr.numberLabel} in ${repoKey(subject.pr.repo)}: ${subject.pr.url}`,
+    `PR ${numberLabel(subject.pr)} in ${repoKey(subject.pr.repo)}: ${subject.pr.url}`,
     `Title: ${subject.pr.title}`,
     `It merges into \`${subject.pr.base}\`. You are on its head, in the local branch \`${branch}\`.`
   ] : [
@@ -6703,7 +6704,7 @@ function actionLabel(action, asking) {
       return action.deleteBranch ? `${into} and delete ${action.pr.head.branch}?` : `${into}?`;
     }
     case "approve":
-      return asking ? `Approve ${action.pr.numberLabel}?` : "Approve";
+      return asking ? `Approve ${numberLabel(action.pr)}?` : "Approve";
     case "retry":
       if (action.scope === "failed")
         return asking ? "Re-run failed jobs?" : "Re-run failed";
@@ -7399,7 +7400,7 @@ function toPullRequest(account, pull, extra) {
     account: account.id,
     id: String(pull.id),
     number: pull.number,
-    numberLabel: `#${pull.number}`,
+    forge: "forgejo",
     title: pull.title,
     url: pull.html_url,
     author: pull.user?.login ?? "ghost",
@@ -8015,7 +8016,7 @@ function toPullRequest2(account, node, roles) {
     account: account.id,
     id: node.id,
     number: node.number,
-    numberLabel: `#${node.number}`,
+    forge: "github",
     title: node.title,
     url: node.url,
     author: node.author?.login ?? "ghost",
@@ -8635,7 +8636,7 @@ function toPullRequest3(account, mr, roles) {
     account: account.id,
     id: mr.id,
     number,
-    numberLabel: `!${number}`,
+    forge: "gitlab",
     title: mr.title,
     url: mr.webUrl,
     author: mr.author?.username ?? "ghost",

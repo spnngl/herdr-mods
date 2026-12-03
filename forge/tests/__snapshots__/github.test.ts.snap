@@ -16,6 +16,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user1/repo4/pull/324/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch22",
           "repo": {
@@ -31,7 +32,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 324,
-        "numberLabel": "#324",
         "repo": {
           "host": "github.com",
           "path": "user1/repo4",
@@ -55,6 +55,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user4/repo5/pull/1601/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch24",
           "repo": {
@@ -72,7 +73,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "clean",
         "number": 1601,
-        "numberLabel": "#1601",
         "repo": {
           "host": "github.com",
           "path": "user4/repo5",
@@ -96,6 +96,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user5/repo7/pull/7667/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch26",
           "repo": {
@@ -111,7 +112,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 7667,
-        "numberLabel": "#7667",
         "repo": {
           "host": "github.com",
           "path": "user5/repo7",
@@ -135,6 +135,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user6/repo9/pull/250/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch28",
           "repo": {
@@ -152,7 +153,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 250,
-        "numberLabel": "#250",
         "repo": {
           "host": "github.com",
           "path": "user6/repo9",
@@ -176,6 +176,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user1/repo11/pull/174/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch30",
           "repo": {
@@ -191,7 +192,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "conflicts",
         "number": 174,
-        "numberLabel": "#174",
         "repo": {
           "host": "github.com",
           "path": "user1/repo11",
@@ -215,6 +215,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user1/repo11/pull/173/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch32",
           "repo": {
@@ -230,7 +231,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "conflicts",
         "number": 173,
-        "numberLabel": "#173",
         "repo": {
           "host": "github.com",
           "path": "user1/repo11",
@@ -252,6 +252,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "kind": "none",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch34",
           "repo": {
@@ -268,7 +269,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "conflicts",
         "number": 88,
-        "numberLabel": "#88",
         "repo": {
           "host": "github.com",
           "path": "user7/repo12",
@@ -293,6 +293,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user7/repo13/pull/416/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch36",
           "repo": {
@@ -309,7 +310,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "clean",
         "number": 416,
-        "numberLabel": "#416",
         "repo": {
           "host": "github.com",
           "path": "user7/repo13",
@@ -334,6 +334,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user7/repo13/pull/410/checks",
         },
         "draft": true,
+        "forge": "github",
         "head": {
           "branch": "branch38",
           "repo": {
@@ -350,7 +351,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "clean",
         "number": 410,
-        "numberLabel": "#410",
         "repo": {
           "host": "github.com",
           "path": "user7/repo13",
@@ -374,6 +374,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user8/repo14/pull/1136/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch40",
           "repo": {
@@ -389,7 +390,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 1136,
-        "numberLabel": "#1136",
         "repo": {
           "host": "github.com",
           "path": "user8/repo14",
@@ -413,6 +413,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user8/repo14/pull/1135/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch42",
           "repo": {
@@ -428,7 +429,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "conflicts",
         "number": 1135,
-        "numberLabel": "#1135",
         "repo": {
           "host": "github.com",
           "path": "user8/repo14",
@@ -452,6 +452,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user8/repo14/pull/1134/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch44",
           "repo": {
@@ -467,7 +468,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 1134,
-        "numberLabel": "#1134",
         "repo": {
           "host": "github.com",
           "path": "user8/repo14",
@@ -491,6 +491,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user9/repo16/pull/15310/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch46",
           "repo": {
@@ -506,7 +507,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 15310,
-        "numberLabel": "#15310",
         "repo": {
           "host": "github.com",
           "path": "user9/repo16",
@@ -531,6 +531,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user10/repo18/pull/14460/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch48",
           "repo": {
@@ -548,7 +549,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 14460,
-        "numberLabel": "#14460",
         "repo": {
           "host": "github.com",
           "path": "user10/repo18",
@@ -573,6 +573,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user7/repo13/pull/385/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch50",
           "repo": {
@@ -589,7 +590,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "clean",
         "number": 385,
-        "numberLabel": "#385",
         "repo": {
           "host": "github.com",
           "path": "user7/repo13",
@@ -614,6 +614,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user11/repo20/pull/10465/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch52",
           "repo": {
@@ -631,7 +632,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 10465,
-        "numberLabel": "#10465",
         "repo": {
           "host": "github.com",
           "path": "user11/repo20",
@@ -656,6 +656,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user7/repo13/pull/361/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch54",
           "repo": {
@@ -672,7 +673,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "conflicts",
         "number": 361,
-        "numberLabel": "#361",
         "repo": {
           "host": "github.com",
           "path": "user7/repo13",
@@ -697,6 +697,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user12/repo22/pull/4398/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch56",
           "repo": {
@@ -713,7 +714,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "conflicts",
         "number": 4398,
-        "numberLabel": "#4398",
         "repo": {
           "host": "github.com",
           "path": "user12/repo22",
@@ -738,6 +738,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user13/repo24/pull/40/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch58",
           "repo": {
@@ -755,7 +756,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "conflicts",
         "number": 40,
-        "numberLabel": "#40",
         "repo": {
           "host": "github.com",
           "path": "user13/repo24",
@@ -777,6 +777,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "kind": "none",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch60",
           "repo": {
@@ -793,7 +794,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "clean",
         "number": 812,
-        "numberLabel": "#812",
         "repo": {
           "host": "github.com",
           "path": "user7/repo26",
@@ -816,6 +816,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "kind": "none",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch2",
           "repo": {
@@ -831,7 +832,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "conflicts",
         "number": 1595,
-        "numberLabel": "#1595",
         "repo": {
           "host": "github.com",
           "path": "user2/repo1",
@@ -855,6 +855,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user1/repo3/pull/363/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch4",
           "repo": {
@@ -870,7 +871,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 363,
-        "numberLabel": "#363",
         "repo": {
           "host": "github.com",
           "path": "user1/repo3",
@@ -892,6 +892,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "kind": "none",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch6",
           "repo": {
@@ -907,7 +908,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 362,
-        "numberLabel": "#362",
         "repo": {
           "host": "github.com",
           "path": "user1/repo3",
@@ -929,6 +929,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "kind": "none",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch8",
           "repo": {
@@ -944,7 +945,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 358,
-        "numberLabel": "#358",
         "repo": {
           "host": "github.com",
           "path": "user1/repo3",
@@ -966,6 +966,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "kind": "none",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch10",
           "repo": {
@@ -981,7 +982,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 356,
-        "numberLabel": "#356",
         "repo": {
           "host": "github.com",
           "path": "user1/repo3",
@@ -1003,6 +1003,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "kind": "none",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch12",
           "repo": {
@@ -1018,7 +1019,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 316,
-        "numberLabel": "#316",
         "repo": {
           "host": "github.com",
           "path": "user1/repo3",
@@ -1040,6 +1040,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "kind": "none",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch14",
           "repo": {
@@ -1055,7 +1056,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 279,
-        "numberLabel": "#279",
         "repo": {
           "host": "github.com",
           "path": "user1/repo3",
@@ -1077,6 +1077,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "kind": "none",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch16",
           "repo": {
@@ -1092,7 +1093,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 276,
-        "numberLabel": "#276",
         "repo": {
           "host": "github.com",
           "path": "user1/repo3",
@@ -1116,6 +1116,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user1/repo3/pull/232/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch18",
           "repo": {
@@ -1131,7 +1132,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 232,
-        "numberLabel": "#232",
         "repo": {
           "host": "github.com",
           "path": "user1/repo3",
@@ -1155,6 +1155,7 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
           "url": "https://github.com/user1/repo3/pull/231/checks",
         },
         "draft": false,
+        "forge": "github",
         "head": {
           "branch": "branch20",
           "repo": {
@@ -1170,7 +1171,6 @@ exports[`list, from the recorded fixture parses a real answer into pull requests
         ],
         "mergeable": "blocked",
         "number": 231,
-        "numberLabel": "#231",
         "repo": {
           "host": "github.com",
           "path": "user1/repo3",
