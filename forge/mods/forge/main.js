@@ -7232,13 +7232,16 @@ function move(rows, selection, delta) {
 }
 
 // src/core/detail.ts
+var prSource = (account, pr) => ({
+  key: pr.key,
+  signature: `${pr.updatedAt}\x00${ciState(pr.ci) ?? "none"}`,
+  account,
+  target: { kind: "pr", pr }
+});
 function detailSource({ key, account, subject }) {
   switch (subject.kind) {
-    case "pr": {
-      const { pr } = subject;
-      const signature = `${pr.updatedAt}\x00${ciState(pr.ci) ?? "none"}`;
-      return { key, signature, account, target: { kind: "pr", pr } };
-    }
+    case "pr":
+      return prSource(account, subject.pr);
     case "branch": {
       const { branch } = subject;
       const signature = `${branch.url}\x00${ciState(branch.ci) ?? "none"}`;
@@ -10118,49 +10121,77 @@ async function runAction(account, action) {
 }
 
 // src/host/detail.ts
-var KEPT = 20;
+var KEPT = 40;
 var logKey2 = (source, job) => `${source.key}\x00${job.id}`;
+function byKey(items) {
+  const seen = new Set;
+  return items.filter((item) => {
+    if (seen.has(item.key))
+      return false;
+    seen.add(item.key);
+    return true;
+  });
+}
 function createDetailLoader() {
   const details = createStore(Date.now);
   const logs = createStore(Date.now);
+  const copies = new Map;
   let kept = [];
   const refreshes = new Map;
-  const job = (source, maxAgeMs) => {
+  const signed = (key, signature) => `${signature}\x00${refreshes.get(key) ?? 0}`;
+  const detailJob = (source, maxAgeMs) => {
     const { account, target } = source;
     const adapter = adapterFor(account.forge);
     const http = sharedForge().http(account);
     return {
       key: source.key,
-      signature: `${source.signature}\x00${refreshes.get(source.key) ?? 0}`,
+      signature: signed(source.key, source.signature),
       maxAgeMs,
       load: async () => target.kind === "pr" ? adapter.detail(account, http, target.pr) : adapter.branchDetail(account, http, target.ref)
+    };
+  };
+  const logJob = ({ source, job }) => {
+    const { account } = source;
+    const key = logKey2(source, job);
+    const ports = { http: sharedForge().http(account), fetch: herdrFetch, exec: herdrExec };
+    return {
+      key,
+      signature: signed(key, ""),
+      load: async () => ok(keepTail(await adapterFor(account.forge).log(account, ports, job)))
     };
   };
   return {
     details,
     logs,
-    pollDetail(copy, selected, now, maxAgeMs) {
-      kept = [selected, ...kept.filter((source) => source.key !== selected.key)].slice(0, KEPT);
+    poll(copy, wanted, now, maxAgeMs) {
+      copies.set(copy, { wanted, at: now });
+      for (const [other, { at }] of copies)
+        if (now - at >= COPY_TIMEOUT)
+          copies.delete(other);
+      const shown = [...copies.values()].map((live) => live.wanted);
+      const selected = shown.flatMap((one) => one.selected ?? []);
+      kept = byKey([...selected, ...kept]).slice(0, KEPT);
+      const detailJobs = byKey([
+        ...selected.map((source) => detailJob(source, maxAgeMs)),
+        ...kept.map((source) => detailJob(source, Number.POSITIVE_INFINITY))
+      ]);
+      const logJobs = byKey(shown.flatMap((one) => one.log === null ? [] : [logJob(one.log)]));
+      const keys = new Set([...detailJobs, ...logJobs].map((job) => job.key));
       for (const key of refreshes.keys())
-        if (!kept.some((source) => source.key === key))
+        if (!keys.has(key))
           refreshes.delete(key);
-      details.poll(copy, kept.map((source) => job(source, source === selected ? maxAgeMs : Number.POSITIVE_INFINITY)), { now, maxAgeMs, force: false });
+      details.poll(copy, detailJobs, { now, maxAgeMs, force: false });
+      logs.poll(copy, logJobs, { now, maxAgeMs: Number.POSITIVE_INFINITY, force: false });
     },
-    refreshDetail(source) {
-      refreshes.set(source.key, (refreshes.get(source.key) ?? 0) + 1);
-    },
-    pollLog(copy, source, picked, now, force) {
-      const { account } = source;
-      const ports = { http: sharedForge().http(account), fetch: herdrFetch, exec: herdrExec };
-      logs.poll(copy, [
-        {
-          key: logKey2(source, picked),
-          signature: "",
-          load: async () => ok(keepTail(await adapterFor(account.forge).log(account, ports, picked)))
-        }
-      ], { now, maxAgeMs: Number.POSITIVE_INFINITY, force });
+    refresh(key) {
+      refreshes.set(key, (refreshes.get(key) ?? 0) + 1);
     }
   };
+}
+var loader;
+function sharedDetails() {
+  loader ??= createDetailLoader();
+  return loader;
 }
 
 // src/ui/actions.ts
@@ -10495,7 +10526,7 @@ class Forge extends View {
   drawn = "";
   drawnAt = 0;
   dev = false;
-  loader = createDetailLoader();
+  loader = sharedDetails();
   keyFocus = "list";
   cursor = null;
   expanded = new Set;
@@ -10660,15 +10691,9 @@ class Forge extends View {
   pollDetail(now, maxAgeMs, force) {
     const { loader, source, openLog } = this;
     if (source !== null && force)
-      loader.refreshDetail(source);
-    if (source !== null && now - this.sourceAt >= DETAIL_DELAY)
-      loader.pollDetail(this, source, now, maxAgeMs);
-    else
-      loader.details.tick(this, now);
-    if (openLog !== null)
-      loader.pollLog(this, openLog.source, openLog.job, now, force);
-    else
-      loader.logs.tick(this, now);
+      loader.refresh(source.key);
+    const selected = source !== null && now - this.sourceAt >= DETAIL_DELAY ? source : null;
+    loader.poll(this, { selected, log: openLog }, now, maxAgeMs);
   }
   pickJob(picked, cx) {
     const { source } = this;
@@ -10681,7 +10706,7 @@ class Forge extends View {
       return;
     this.cursor = picked.id;
     this.openLog = { source, job };
-    this.loader.pollLog(this, source, job, Date.now(), false);
+    this.tick(cx, false);
     cx.notify();
   }
   fold(root, row, view, cx) {
@@ -10840,7 +10865,8 @@ class Forge extends View {
         return;
       case "reload_log":
         if (openLog !== null)
-          this.loader.pollLog(this, openLog.source, openLog.job, Date.now(), true);
+          this.loader.refresh(logKey2(openLog.source, openLog.job));
+        this.tick(cx, false);
         return;
       case "enter_detail":
         this.keyFocus = "detail";

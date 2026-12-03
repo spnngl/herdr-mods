@@ -46,7 +46,8 @@ import { detailView, listView } from "./core/view";
 import type { ListInput, ListView, Row } from "./core/view";
 import { foldStack, runAction } from "./host/actions";
 import { readState } from "./host/state";
-import { createDetailLoader, logKey } from "./host/detail";
+import { logKey, sharedDetails } from "./host/detail";
+import type { OpenLog } from "./host/detail";
 import { sharedForge } from "./host/forge";
 import { fetchCount } from "./host/herdr";
 import { actionBar, composer, jobButtons, statusLine } from "./ui/actions";
@@ -75,12 +76,6 @@ interface Handles {
 /** What this copy shows once the config is read. A narrow copy drills down. */
 type Screen = { readonly kind: "list" } | { readonly kind: "detail" };
 
-/** The job whose log replaces the list and detail. */
-interface OpenLog {
-  readonly source: DetailSource;
-  readonly job: Job;
-}
-
 const findJob = (view: ExtraView, id: string | null): JobView | null =>
   jobOrder(view).find((job) => job.id === id) ?? null;
 
@@ -108,7 +103,7 @@ export default class Forge extends View {
   private drawnAt = 0;
   /** The `just forge dev` window: shows the fetch counter. */
   private dev = false;
-  private readonly loader = createDetailLoader();
+  private readonly loader = sharedDetails();
   private keyFocus: KeyFocus = "list";
   /** The job up and down are on in the detail pane. */
   private cursor: string | null = null;
@@ -301,12 +296,9 @@ export default class Forge extends View {
   /** Keeps the selected detail and the open log loaded, and marks this copy alive in both stores. */
   private pollDetail(now: number, maxAgeMs: number, force: boolean): void {
     const { loader, source, openLog } = this;
-    if (source !== null && force) loader.refreshDetail(source);
-    if (source !== null && now - this.sourceAt >= DETAIL_DELAY)
-      loader.pollDetail(this, source, now, maxAgeMs);
-    else loader.details.tick(this, now);
-    if (openLog !== null) loader.pollLog(this, openLog.source, openLog.job, now, force);
-    else loader.logs.tick(this, now);
+    if (source !== null && force) loader.refresh(source.key);
+    const selected = source !== null && now - this.sourceAt >= DETAIL_DELAY ? source : null;
+    loader.poll(this, { selected, log: openLog }, now, maxAgeMs);
   }
 
   /** Shows a job's log, or opens a job the forge serves no log for. */
@@ -320,7 +312,7 @@ export default class Forge extends View {
     if (job === null) return;
     this.cursor = picked.id;
     this.openLog = { source, job };
-    this.loader.pollLog(this, source, job, Date.now(), false);
+    this.tick(cx, false);
     cx.notify();
   }
 
@@ -493,8 +485,8 @@ export default class Forge extends View {
         cx.write_to_clipboard(command.text);
         return;
       case "reload_log":
-        if (openLog !== null)
-          this.loader.pollLog(this, openLog.source, openLog.job, Date.now(), true);
+        if (openLog !== null) this.loader.refresh(logKey(openLog.source, openLog.job));
+        this.tick(cx, false);
         return;
       case "enter_detail":
         this.keyFocus = "detail";
