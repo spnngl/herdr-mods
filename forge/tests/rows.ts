@@ -46,7 +46,7 @@ export const listing = (
   prs: readonly PullRequest[],
   branches: readonly BranchCi[] = [],
   inbox: Listing["inbox"] = [],
-): Listing => ({ prs, inbox, branches });
+): Listing => ({ prs, inbox, branches, restacks: [] });
 
 export const fetched = (value: Listing): EntryState<Listing, ForgeError> => ({
   status: "ok",
@@ -72,6 +72,8 @@ export const prRow = (number: number): PrRow => ({
   url: "",
   actionable: false,
   spaces: [],
+  stack: null,
+  restack: null,
 });
 
 export const branchRow = (key: string): BranchRow => ({
@@ -98,3 +100,11 @@ export const inboxRow = (thread: string): InboxRow => ({
   account: gh.id,
   thread,
 });
+
+/** PR `number` on branch `b<number>` at `s<number>`, into `base`: `stackPr(2, "b1")` sits on `stackPr(1)`. */
+export const stackPr = (
+  number: number,
+  base = "main",
+  fields: Partial<PullRequest> = {},
+): PullRequest =>
+  pr(number, { head: { repo: REPO, branch: `b${number}`, sha: `s${number}` }, base, ...fields });

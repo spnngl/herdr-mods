@@ -39,3 +39,14 @@ export function withMergeMethod(state: State, repo: RepoRef, method: MergeMethod
   if (state.mergeMethods[key] === method) return state;
   return { ...state, mergeMethods: { ...state.mergeMethods, [key]: method } };
 }
+
+/** Folds kept; the oldest go first, so stacks long merged do not pile up. */
+export const MAX_FOLDS = 100;
+
+/** Folds the stack whose bottom PR is `root`, or unfolds it. */
+export function toggleFold(state: State, root: PrKey): State {
+  const folds = state.folds.includes(root)
+    ? state.folds.filter((key) => key !== root)
+    : [...state.folds, root].slice(-MAX_FOLDS);
+  return { ...state, folds };
+}

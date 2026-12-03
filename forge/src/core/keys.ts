@@ -1,7 +1,7 @@
-import { JOB_KEYS, jobActions } from "./actions";
+import { JOB_KEYS, jobActions, mergeAction } from "./actions";
 import type { Action, ActionState, ActionTarget, Offers } from "./actions";
 import type { JobView } from "./detail";
-import type { Job } from "./model";
+import type { Job, PrKey } from "./model";
 import type { PromptKind } from "./prompts";
 import type { Row } from "./view";
 
@@ -72,6 +72,8 @@ export type KeyCommand =
   | { readonly kind: "open_detail" }
   | { readonly kind: "space"; readonly id: string }
   | { readonly kind: "refresh" }
+  /** Folds or unfolds the stack whose bottom PR is `root`; the selection moves to `row`. */
+  | { readonly kind: "fold"; readonly root: PrKey; readonly row: string }
   | { readonly kind: "filter" };
 
 /** Shift+r arrives as "r" with shift on some keyboards, "R" on others. */
@@ -150,12 +152,7 @@ const actionKey = (key: string, state: KeyState): KeyCommand | null => {
       actions.kind === "armed" && actions.target === target.key && actions.action.kind === "merge"
         ? actions.action
         : null;
-    const action: Action = armed ?? {
-      kind: "merge",
-      pr,
-      method: merge.method,
-      deleteBranch: state.deleteBranch,
-    };
+    const action = armed ?? mergeAction(pr, merge, merge.method, state.deleteBranch);
     return { kind: "press", action };
   }
   if (key === "w" && handoff !== null) return { kind: "handoff", prompt: null, at: null };
@@ -184,6 +181,8 @@ const listKey = (key: string, state: KeyState): KeyCommand | null => {
   const space = selected === null || selected.kind === "inbox" ? undefined : selected.spaces[0];
   if (key === "s" && space !== undefined) return { kind: "space", id: space.id };
   if (key === "r") return { kind: "refresh" };
+  if (key === "z" && selected?.kind === "pr" && selected.stack !== null)
+    return { kind: "fold", root: selected.stack.root, row: selected.stack.rootRow };
   if (key === "/") return { kind: "filter" };
   return null;
 };

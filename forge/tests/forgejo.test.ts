@@ -1157,3 +1157,35 @@ test("roles keep their order", async () => {
   const { prs } = await listed(forge, { roles, inbox: false });
   expect(prs.map((found) => found.roles)).toEqual([["author", "reviewer"]]);
 });
+
+const pullAt = (number: number) => pr(number, { repo: REPO });
+
+describe("states", () => {
+  test("open, merged or closed; a PR that is gone is left out", async () => {
+    const forge = data();
+    forge.pulls["org/repo/2"] = pull(2, { state: "closed", merged: true });
+    forge.pulls["org/repo/3"] = pull(3, { state: "closed", merged: false });
+    forge.pulls["org/repo/1"] = pull(1, { state: "open", merged: false });
+    const { adapter, http, asked } = fake(forge);
+    const found = await adapter.states(fj, http, [pullAt(1), pullAt(2), pullAt(3), pullAt(4)]);
+    expect(found).toEqual(
+      ok(
+        new Map([
+          [pullAt(1).key, "open"],
+          [pullAt(2).key, "merged"],
+          [pullAt(3).key, "closed"],
+        ]),
+      ),
+    );
+    expect(asked()).toEqual([1, 2, 3, 4].map((n) => `GET /repos/org/repo/pulls/${n}`));
+  });
+
+  test("fails on any other refusal", async () => {
+    const forge = data();
+    forge.answers["GET /repos/org/repo/pulls/1"] = refusal(500, "boom");
+    const { adapter, http } = fake(forge);
+    expect(await adapter.states(fj, http, [pullAt(1)])).toEqual(
+      err({ kind: "http", status: 500, message: "boom" }),
+    );
+  });
+});

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { EMPTY_STATE, parseState, withMergeMethod } from "../src/core/state";
+import { PrKeySchema } from "../src/core/model";
+import { EMPTY_STATE, MAX_FOLDS, parseState, toggleFold, withMergeMethod } from "../src/core/state";
 
 const valid = {
   version: 1,
@@ -53,5 +54,24 @@ describe("withMergeMethod", () => {
   test("returns the same state when nothing changes, so nothing is written", () => {
     const state = withMergeMethod(EMPTY_STATE, repo, "squash");
     expect(withMergeMethod(state, repo, "squash")).toBe(state);
+  });
+});
+
+const foldKey = (n: number) => PrKeySchema.parse(`gh:o/r!${n}`);
+
+describe("toggleFold", () => {
+  test("folds, then unfolds, and reads back", () => {
+    const folded = toggleFold(EMPTY_STATE, foldKey(1));
+    expect(folded.folds).toEqual([foldKey(1)]);
+    expect(parseState(folded)).toEqual(folded);
+    expect(toggleFold(toggleFold(folded, foldKey(2)), foldKey(1)).folds).toEqual([foldKey(2)]);
+  });
+
+  test("keeps the newest MAX_FOLDS", () => {
+    let state = EMPTY_STATE;
+    for (let n = 1; n <= MAX_FOLDS + 2; n += 1) state = toggleFold(state, foldKey(n));
+    expect(state.folds).toHaveLength(MAX_FOLDS);
+    expect(state.folds[0]).toBe(foldKey(3));
+    expect(state.folds.at(-1)).toBe(foldKey(MAX_FOLDS + 2));
   });
 });

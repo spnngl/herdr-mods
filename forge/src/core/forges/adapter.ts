@@ -10,6 +10,8 @@ import type {
   Job,
   LogResult,
   MergeMethod,
+  PrKey,
+  PrState,
   PullRequest,
   RetryScope,
   Role,
@@ -49,6 +51,12 @@ export interface Adapter {
     http: Http,
     refs: readonly BranchRef[],
   ): Promise<Result<readonly PullRequest[], ForgeError>>;
+  /** Where each PR is now; one the forge no longer has is left out. */
+  states(
+    account: Account,
+    http: Http,
+    prs: readonly PullRequest[],
+  ): Promise<Result<ReadonlyMap<PrKey, PrState>, ForgeError>>;
   /** The head commit CI of each ref; a repo or branch that does not exist is left out. */
   branchCi(
     account: Account,

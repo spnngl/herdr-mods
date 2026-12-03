@@ -6,6 +6,7 @@ import type { Role } from "../src/core/model";
 import type { Http, HttpRequest } from "../src/core/ports";
 import { err, ok } from "../src/core/result";
 import { account } from "./accounts";
+import { pr as openPr } from "./rows";
 
 const gh = account("gh");
 const ALL = { roles: ROLES, inbox: true };
@@ -653,5 +654,56 @@ describe("branchCi", () => {
     expect(await github.branchCi(gh, http, [ref("org/repo", "main")])).toEqual(
       err({ kind: "http", status: 200, message: "boom" }),
     );
+  });
+});
+
+describe("states", () => {
+  const STATES = ["OPEN", "MERGED", "CLOSED"];
+
+  test("maps each PR it finds, 10 at a time, and leaves the gone ones out", async () => {
+    const prs = Array.from({ length: 12 }, (_, i) => openPr(i + 1));
+    const { http, seen } = server((request) => {
+      const ids = GraphqlBody(request.body).variables.get("ids");
+      if (!Array.isArray(ids)) throw new Error("no ids");
+      return json({
+        data: {
+          nodes: ids.map((id, i) =>
+            id === "id2" ? null : { id, state: STATES[i % STATES.length] },
+          ),
+        },
+      });
+    });
+    const found = await github.states(gh, http, prs);
+    if (!found.ok) throw new Error("failed");
+    expect([...found.value].map(([key, state]) => [key.split("!")[1], state])).toEqual([
+      ["1", "open"],
+      ["3", "closed"],
+      ["4", "open"],
+      ["5", "merged"],
+      ["6", "closed"],
+      ["7", "open"],
+      ["8", "merged"],
+      ["9", "closed"],
+      ["10", "open"],
+      ["11", "open"],
+      ["12", "merged"],
+    ]);
+    expect(seen.map((one) => GraphqlBody(one.body).variables.get("ids"))).toEqual([
+      prs.slice(0, 10).map((one) => one.id),
+      prs.slice(10).map((one) => one.id),
+    ]);
+    expect(GraphqlBody(seen[0]?.body).query).toContain("... on PullRequest { id state }");
+  });
+
+  test("fails when a chunk fails", async () => {
+    expect(await github.states(gh, down, [openPr(1)])).toEqual(
+      err({ kind: "network", message: "down" }),
+    );
+  });
+
+  test("asks nothing for no PRs", async () => {
+    const { http, seen } = server(() => json({}));
+    expect(await github.states(gh, http, [])).toEqual(ok(new Map()));
+    expect(seen).toEqual([]);
   });
 });

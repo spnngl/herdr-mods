@@ -12,6 +12,7 @@ import {
   describeActionError,
   disarm,
   jobActions,
+  mergeAction,
   offers,
   press,
   settle,
@@ -20,11 +21,24 @@ import type { Action, ActionState, ActionTarget, OfferInput } from "../src/core/
 import { MERGE_METHODS } from "../src/core/model";
 import type { CiState, ControlledJob, InboxItem, Job } from "../src/core/model";
 import { err, ok } from "../src/core/result";
+import { NO_STACK } from "../src/core/stacks";
 import { EMPTY_STATE } from "../src/core/state";
 import { describeError } from "../src/core/view";
 import type { AccountInput } from "../src/core/view";
 import { account } from "./accounts";
-import { MAIN, NOW, REPO, branchRow, fetched, gh, inboxRow, listing, pr, prRow } from "./rows";
+import {
+  MAIN,
+  NOW,
+  REPO,
+  branchRow,
+  fetched,
+  gh,
+  inboxRow,
+  listing,
+  pr,
+  prRow,
+  stackPr,
+} from "./rows";
 
 const KEY = "gh:org/repo!1";
 const OTHER = "gh:org/repo!2";
@@ -45,6 +59,7 @@ const MERGE: Extract<Action, { kind: "merge" }> = {
   pr: pr(1),
   method: "squash",
   deleteBranch: false,
+  parent: null,
 };
 const APPROVE: Action = { kind: "approve", pr: pr(1) };
 const COMMENT: Action = { kind: "comment", pr: pr(1), body: "hi" };
@@ -57,6 +72,7 @@ const CHECKOUT: Extract<Action, { kind: "handoff" }> = {
   subject: { kind: "pr", pr: pr(1) },
   prompt: null,
   detail: null,
+  stack: NO_STACK,
   clone: null,
 };
 const REVIEW: Action = { ...CHECKOUT, prompt: "review" };
@@ -89,6 +105,7 @@ const target = (fields: Parameters<typeof pr>[1] = {}, unread: string[] = []): A
   pr: pr(1, fields),
   branch: null,
   unread,
+  stack: NO_STACK,
 });
 
 const jobIn = (state: CiState): ControlledJob => ({ ...JOB, state });
@@ -291,6 +308,12 @@ describe("labels and status", () => {
       "Merge into main and delete feature?",
     ],
     [{ ...MERGE, method: "rebase" }, "Rebase", "Rebase into main?"],
+    [{ ...MERGE, parent: "#11" }, "Squash", "Squash into main while #11 is still open?"],
+    [
+      { ...MERGE, deleteBranch: true, parent: "!11" },
+      "Squash",
+      "Squash into main and delete feature while !11 is still open?",
+    ],
     [APPROVE, "Approve", "Approve #1?"],
     [RETRY, "Re-run failed", "Re-run failed jobs?"],
     [{ ...RETRY, scope: "job" }, "Re-run", "Re-run test?"],
@@ -364,6 +387,7 @@ describe("actionTarget", () => {
       pr: pr(1),
       branch: null,
       unread: ["8", "9"],
+      stack: NO_STACK,
     });
     expect(actionTarget(accounts, prRow(2))?.unread).toEqual([]);
   });
@@ -375,6 +399,7 @@ describe("actionTarget", () => {
       pr: null,
       branch: MAIN,
       unread: [],
+      stack: NO_STACK,
     });
   });
 
@@ -385,6 +410,7 @@ describe("actionTarget", () => {
       pr: null,
       branch: null,
       unread: ["7"],
+      stack: NO_STACK,
     });
   });
 
@@ -441,7 +467,14 @@ describe("offers", () => {
   });
 
   test("an inbox row offers mark read when unread", () => {
-    const inbox: ActionTarget = { key: "b", account: gh, pr: null, branch: null, unread: ["1"] };
+    const inbox: ActionTarget = {
+      key: "b",
+      account: gh,
+      pr: null,
+      branch: null,
+      unread: ["1"],
+      stack: NO_STACK,
+    };
     expect(offers(inbox, INPUT)).toEqual({
       merge: null,
       approve: false,
@@ -453,25 +486,38 @@ describe("offers", () => {
 
   test("a branch row offers its checkout, and fix CI when red", () => {
     const red = { ...MAIN, ci: { kind: "known", state: "failure", url: "u" } } as const;
-    const branch: ActionTarget = { key: "b", account: gh, pr: null, branch: red, unread: [] };
+    const branch: ActionTarget = {
+      key: "b",
+      account: gh,
+      pr: null,
+      branch: red,
+      unread: [],
+      stack: NO_STACK,
+    };
     expect(offers(branch, INPUT)).toEqual({
       merge: null,
       approve: false,
       comment: false,
       read: false,
-      handoff: { subject: { kind: "branch", branch: red }, prompts: ["fix_ci"] },
+      handoff: { subject: { kind: "branch", branch: red }, stack: NO_STACK, prompts: ["fix_ci"] },
     });
     expect(offers(branch, { ...INPUT, agent: false }).handoff?.prompts).toEqual([]);
   });
 
   test("your PR: merge with the first method, no approve", () => {
     expect(offers(target({ mergeMethods: ["squash", "merge"] }), INPUT)).toEqual({
-      merge: { methods: ["squash", "merge"], method: "squash", canDeleteBranch: true },
+      merge: {
+        methods: ["squash", "merge"],
+        method: "squash",
+        canDeleteBranch: true,
+        parent: null,
+      },
       approve: false,
       comment: true,
       read: false,
       handoff: {
         subject: { kind: "pr", pr: pr(1, { mergeMethods: ["squash", "merge"] }) },
+        stack: NO_STACK,
         prompts: ["review"],
       },
     });
@@ -543,5 +589,41 @@ describe("jobActions", () => {
   test("an external job offers nothing", () => {
     const external: Job = { ...JOB, control: { kind: "external" } };
     expect(jobActions(external)).toEqual({ retry: null, cancel: null, play: null });
+  });
+});
+
+describe("stacks", () => {
+  const STACK = [stackPr(1), stackPr(2, "b1"), stackPr(3, "b2")];
+  const accounts: AccountInput[] = [{ account: gh, state: fetched(listing(STACK)), busy: false }];
+
+  test("a PR row's target knows its stack", () => {
+    expect(actionTarget(accounts, prRow(2))?.stack).toEqual({
+      parent: stackPr(1),
+      restack: null,
+      above: [stackPr(3, "b2")],
+    });
+  });
+
+  test("merging a PR on an open one names it, and mergeAction carries it", () => {
+    const child = actionTarget(accounts, prRow(2));
+    const merge = offers(child, INPUT).merge;
+    expect(merge?.parent).toBe("#1");
+    if (merge === null || child === null || child.pr === null) throw new Error("no merge");
+    expect(mergeAction(child.pr, merge, "squash", true)).toEqual({
+      kind: "merge",
+      pr: child.pr,
+      method: "squash",
+      deleteBranch: true,
+      parent: "#1",
+    });
+    expect(offers(actionTarget(accounts, prRow(1)), INPUT).merge?.parent).toBeNull();
+  });
+
+  test("a PR behind its parent offers a restack, and the checkout carries the stack", () => {
+    const behind = [stackPr(1), stackPr(2, "b1", { mergeable: "behind" })];
+    const input: AccountInput[] = [{ account: gh, state: fetched(listing(behind)), busy: false }];
+    const handoff = offers(actionTarget(input, prRow(2)), INPUT).handoff;
+    expect(handoff?.prompts).toEqual(["review", "restack"]);
+    expect(handoff?.stack.parent).toEqual(stackPr(1));
   });
 });

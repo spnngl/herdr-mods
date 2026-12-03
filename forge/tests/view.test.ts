@@ -61,7 +61,7 @@ const listed = (
   branches: readonly BranchCi[] = [],
 ): AccountState => ({
   status: "ok",
-  value: { prs, inbox, branches },
+  value: { prs, inbox, branches, restacks: [] },
   at: NOW,
   signature: "",
 });
@@ -72,6 +72,7 @@ const INPUT = {
   focusedSpace: null,
   pipelines: [],
   filter: "",
+  folds: [],
   now: NOW,
 } as const satisfies Omit<ListInput, "accounts">;
 
@@ -255,6 +256,8 @@ describe("listView", () => {
       url: "https://github.com/org/repo/pull/4",
       actionable: true,
       spaces: [],
+      stack: null,
+      restack: null,
     });
   });
 
@@ -383,7 +386,7 @@ describe("listView", () => {
   });
 
   test("keeps a failed account's last listing on screen", () => {
-    const last = { prs: [pr(1)], inbox: [item("1")], branches: [] };
+    const last = { prs: [pr(1)], inbox: [item("1")], branches: [], restacks: [] };
     const failed: AccountState = {
       status: "error",
       error: { kind: "auth" },

@@ -15,16 +15,34 @@ import type {
   Mergeable,
   PrKey,
   PullRequest,
+  Restack,
   Review,
   Role,
 } from "./model";
 import { sorted } from "./sorted";
+import { stackPlaces } from "./stacks";
+import type { Place } from "./stacks";
+import { shownValue } from "./store";
 import type { EntryState } from "./store";
 
 /** A space a row is checked out in: a click selects it. */
 export interface SpaceChip {
   readonly id: string;
   readonly name: string;
+}
+
+/** A PR's place in a stack of 2 or more. */
+export interface StackCell {
+  /** Indent: 0 for the stack's bottom PR. */
+  readonly depth: number;
+  /** `2/4`. */
+  readonly position: string;
+  /** The bottom PR, which a fold is kept by. */
+  readonly root: PrKey;
+  /** The bottom PR's row in this section: where a fold leaves the selection. */
+  readonly rootRow: string;
+  /** On the bottom PR's row: whether the stack is folded, and how many rows that hides. */
+  readonly fold: { readonly folded: boolean; readonly hidden: number } | null;
 }
 
 export interface PrRow {
@@ -47,6 +65,9 @@ export interface PrRow {
   readonly actionable: boolean;
   /** The spaces that have its head branch checked out. */
   readonly spaces: readonly SpaceChip[];
+  readonly stack: StackCell | null;
+  /** Why it needs a restack: `#11 was merged`. */
+  readonly restack: string | null;
 }
 
 /** A branch's head commit CI. */
@@ -127,6 +148,8 @@ export interface ListInput {
   /** What Pipelines shows, from `pipelineRefs`. */
   readonly pipelines: readonly BranchRef[];
   readonly filter: string;
+  /** The bottom PRs of folded stacks. */
+  readonly folds: readonly PrKey[];
   readonly now: number;
 }
 
@@ -190,21 +213,69 @@ const matches = (filter: string, ...fields: readonly string[]): boolean =>
 const byPriority = (a: PullRequest, b: PullRequest): number =>
   Number(actionable(b)) - Number(actionable(a)) || b.updatedAt.localeCompare(a.updatedAt);
 
-/** What lists rows: the input's spaces with known repos, and the time. */
+/** What lists rows: the input's spaces with known repos, stacks, folds, and the time. */
 interface Context {
   readonly spaces: readonly (SpaceInput & { readonly repos: SpaceRepos })[];
   readonly filter: string;
+  readonly places: ReadonlyMap<PrKey, Place>;
+  readonly restacks: ReadonlyMap<PrKey, Restack>;
+  readonly folds: ReadonlySet<PrKey>;
   readonly now: number;
 }
 
 const chipsOf = (spaces: Context["spaces"], has: (repos: SpaceRepos) => boolean): SpaceChip[] =>
   spaces.filter((space) => has(space.repos)).map(({ id, name }) => ({ id, name }));
 
+const restackText = (restack: Restack | undefined): string | null =>
+  restack === undefined ? null : `${numberLabel(restack.parent)} was ${restack.parent.state}`;
+
+/**
+ * Whole stacks together, ranked by their most pressing PR; in a stack,
+ * parents first. A folded stack shows only its bottom PR.
+ */
+function stacked(
+  section: Section,
+  prs: readonly PullRequest[],
+  cx: Context,
+): { pr: PullRequest; stack: StackCell | null }[] {
+  const rootOf = (pr: PullRequest): PrKey => cx.places.get(pr.key)?.root ?? pr.key;
+  const indexOf = (pr: PullRequest): number => cx.places.get(pr.key)?.index ?? 0;
+  const ranked = sorted([...prs], byPriority);
+  const rank = new Map<PrKey, number>();
+  for (const [i, pr] of ranked.entries()) if (!rank.has(rootOf(pr))) rank.set(rootOf(pr), i);
+  const ordered = sorted(
+    ranked,
+    (a, b) => (rank.get(rootOf(a)) ?? 0) - (rank.get(rootOf(b)) ?? 0) || indexOf(a) - indexOf(b),
+  );
+  const present = new Set(ordered.map((pr) => pr.key));
+  const hides = (pr: PullRequest): boolean =>
+    rootOf(pr) !== pr.key && cx.folds.has(rootOf(pr)) && present.has(rootOf(pr));
+  const hidden = new Map<PrKey, number>();
+  for (const pr of ordered.filter(hides)) hidden.set(rootOf(pr), (hidden.get(rootOf(pr)) ?? 0) + 1);
+  return ordered
+    .filter((pr) => !hides(pr))
+    .map((pr) => {
+      const place = cx.places.get(pr.key);
+      if (place === undefined || place.size < 2) return { pr, stack: null };
+      const isRoot = place.root === pr.key;
+      return {
+        pr,
+        stack: {
+          depth: place.depth,
+          position: `${place.index + 1}/${place.size}`,
+          root: place.root,
+          rootRow: `${section}:${place.root}`,
+          fold: isRoot ? { folded: cx.folds.has(pr.key), hidden: hidden.get(pr.key) ?? 0 } : null,
+        },
+      };
+    });
+}
+
 function prRows(section: Section, prs: readonly PullRequest[], cx: Context): PrRow[] {
   const shown = prs.filter((pr) =>
     matches(cx.filter, pr.repo.path, pr.title, pr.author, numberLabel(pr), `#${pr.number}`),
   );
-  return sorted(shown, byPriority).map((pr) => ({
+  return stacked(section, shown, cx).map(({ pr, stack }) => ({
     kind: "pr",
     id: `${section}:${pr.key}`,
     key: pr.key,
@@ -221,6 +292,8 @@ function prRows(section: Section, prs: readonly PullRequest[], cx: Context): PrR
     url: pr.url,
     actionable: actionable(pr),
     spaces: chipsOf(cx.spaces, (repos) => onSpaceBranch(pr, repos)),
+    stack,
+    restack: restackText(cx.restacks.get(pr.key)),
   }));
 }
 
@@ -277,11 +350,7 @@ function chip({ account, state, busy }: AccountInput, now: number): AccountChip 
 
 /** The listings on screen. A failed account keeps its last one. */
 const listings = (accounts: readonly AccountInput[]): Listing[] =>
-  accounts.flatMap(({ state }) => {
-    if (state.status === "ok") return [state.value];
-    if (state.status === "error" && state.last !== null) return [state.last];
-    return [];
-  });
+  accounts.flatMap(({ state }) => shownValue(state) ?? []);
 
 /**
  * The focused space's PRs: those on its branch. With none, its branch's CI
@@ -311,14 +380,17 @@ function thisSpace(
 export function listView(input: ListInput): ListView {
   const { accounts, sections, now } = input;
   const listed = listings(accounts);
+  const prs = listed.flatMap((l) => l.prs);
   const cx: Context = {
     spaces: input.spaces.flatMap((space) =>
       space.repos === null ? [] : [{ ...space, repos: space.repos }],
     ),
     filter: input.filter.trim().toLowerCase(),
+    places: stackPlaces(prs),
+    restacks: new Map(listed.flatMap((l) => l.restacks).map((r) => [r.child, r])),
+    folds: new Set(input.folds),
     now,
   };
-  const prs = listed.flatMap((l) => l.prs);
 
   const views = sections.map((id): SectionView => {
     const title = TITLES[id];
@@ -391,6 +463,10 @@ function prDetail(pr: PullRequest, row: PrRow, now: number): DetailView {
         value: pr.roles.length === 0 ? "not involved; a space has its branch" : pr.roles.join(", "),
       },
       { label: "Spaces", value: spaceNames(row.spaces) },
+      ...(row.stack === null ? [] : [{ label: "Stack", value: row.stack.position }]),
+      ...(row.restack === null
+        ? []
+        : [{ label: "Restack", value: `${row.restack}: its commits are still here` }]),
       { label: "Updated", value: age(pr.updatedAt, now) },
       { label: "Unread", value: String(pr.unread) },
     ],
