@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { NOTIFY_EVENTS, SECTIONS, configState, defaultApi, parseConfig } from "../src/core/config";
 import type { Config } from "../src/core/config";
+import { DEFAULT_KEYS } from "../src/core/keymap";
 import { AccountIdSchema } from "../src/core/model";
 
 const gh = {
@@ -59,6 +60,7 @@ describe("parseConfig", () => {
       agent: null,
       notify: [...NOTIFY_EVENTS],
       badge: "actionable",
+      keys: DEFAULT_KEYS,
     });
   });
 
@@ -110,6 +112,25 @@ describe("parseConfig", () => {
     ["http://gh.local/api//", "http://gh.local/api"],
   ])("keeps the given api %s, without trailing slashes", (api, expected) => {
     expect(config({ accounts: [{ ...gh, api }] }).accounts[0]?.api).toBe(expected);
+  });
+
+  test("puts the keys it names in place of the defaults", () => {
+    const { keys } = config({ accounts: [gh], keys: { down: "n", up: ["e", "up"], fold: [] } });
+    expect(keys).toEqual({ ...DEFAULT_KEYS, down: ["n"], up: ["e", "up"], fold: [] });
+  });
+
+  test.each([
+    [{ jump: "j" }, "jump"],
+    [{ down: "ctrl-jj" }, '"ctrl-jj" is not a key'],
+    [{ down: "k" }, '"k" is both up and down'],
+    [{ down: 4 }, "keys.down"],
+  ])("refuses keys %p", (keys, message) => {
+    expect(error({ accounts: [gh], keys })).toContain(message);
+  });
+
+  test("names each bad key on its own line", () => {
+    const lines = error({ accounts: [gh], keys: { comment: "x", down: "jj" } }).split("\n");
+    expect(lines.filter((line) => line.startsWith("✖"))).toHaveLength(2);
   });
 
   test("shows a section once, where it first appears", () => {

@@ -1,24 +1,59 @@
+import { keyLabel } from "./keymap";
+import type { Command, Keys } from "./keymap";
+
 /**
- * The keys and what they do, shown on `?`. forge/README.md lists them in a
- * table that a test holds to this list, with code marks taken out.
+ * The commands and what they do, in the order `?` lists them. forge/README.md
+ * lists them in a table, with the default keys, that a test holds to this list.
  */
-export const KEYS: readonly (readonly [keys: string, does: string])[] = [
-  ["↑ ↓ / k j", "Move in the list; in the detail, move between checks"],
-  ["enter", "Open the detail; on a check, its log"],
-  ["tab", "Switch between the list and the detail"],
-  ["/", "Filter by repo, title, author, #N or !N"],
-  ["1-9 / 0", "Show only one account (press again for all) / show all"],
-  ["o", "Open in the browser"],
-  ["s", "Go to the space on this PR's branch"],
-  ["r", "Refresh now (in a log: read it again)"],
-  ["z", "Fold or unfold a stack"],
-  ["m a", "Merge, approve: press twice within 4 s"],
-  ["d", "Delete the branch after the merge"],
-  ["c", "Comment (⌘/ctrl-enter sends); in a log, copy it"],
-  ["x", "Mark read"],
-  ["w", "Check out into a worktree and open its space"],
-  ["g", "Hand to your agent: review, fix CI, address comments, resolve conflicts, restack"],
-  ["R C P", "On a check: re-run, cancel, start a manual job (press twice)"],
-  ["esc", "Step back; on the list, close the window"],
-  ["?", "Show or hide these keys"],
+export const HELP: readonly (readonly [commands: readonly Command[], does: string])[] = [
+  [["up", "down"], "Move in the list; in the detail, move between checks"],
+  [["left", "right"], "Go to the list, to the detail; in a log, close it"],
+  [["top", "bottom"], "Go to the first, the last row"],
+  [["half_up", "half_down"], "Move half a page"],
+  [["open"], "Open the detail; on a check, its log"],
+  [["switch"], "Switch between the list and the detail"],
+  [["filter"], "Filter by repo, title, author, #N or !N"],
+  [["browser"], "Open in the browser"],
+  [["space"], "Go to the space on this PR's branch"],
+  [["refresh"], "Refresh now (in a log: read it again)"],
+  [["fold"], "Fold or unfold a stack"],
+  [["merge", "approve"], "Merge, approve: press twice within 4 s"],
+  [["delete_branch"], "Delete the branch after the merge"],
+  [["comment"], "Comment (⌘/ctrl-enter sends)"],
+  [["copy"], "In a log, copy it"],
+  [["read"], "Mark read"],
+  [["checkout"], "Check out into a worktree and open its space"],
+  [["agent"], "Hand to your agent: review, fix CI, address comments, resolve conflicts, restack"],
+  [["retry", "cancel", "play"], "On a check: re-run, cancel, start a manual job (press twice)"],
+  [["back"], "Step back; on the list, close the window"],
+  [["help"], "Show or hide these keys"],
 ];
+
+/** A row of the key list: its keys, its commands (to name in forge.json) and what they do. */
+export interface HelpRow {
+  readonly keys: string;
+  readonly commands: string;
+  readonly does: string;
+}
+
+/** The digits, which no config changes. */
+const DIGITS: HelpRow = {
+  keys: "1-9 / 0",
+  commands: "",
+  does: "Show only one account (press again for all) / show all",
+};
+
+/**
+ * The key list `?` shows: each row's keys, a command's keys apart from the
+ * next by ` / `. A row whose commands have no key is left out.
+ */
+export function helpRows(keys: Keys): HelpRow[] {
+  const rows = HELP.flatMap(([commands, does]) => {
+    const shown = commands
+      .map((command) => keys[command].map(keyLabel).join(" "))
+      .filter((one) => one !== "");
+    const row: HelpRow = { keys: shown.join(" / "), commands: commands.join(", "), does };
+    return shown.length === 0 ? [] : [row];
+  });
+  return [...rows, DIGITS];
+}

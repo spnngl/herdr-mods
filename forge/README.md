@@ -76,6 +76,7 @@ The file is read again when it changes. An invalid file shows each bad key.
 | `agent`               | none                    | `{"argv": [...]}`: the program a handoff starts, the prompt as its last argument. Without it, handoffs only check out. |
 | `notify`              | all                     | Toasts: `review_requested`, `ci_failed`, `approved`, `changes_requested`, `merged`, `mentioned`.                       |
 | `badge`               | `"actionable"`          | The app badge: `actionable` PRs, `unread` inbox items, or `off`.                                                       |
+| `keys`                | the [Keys](#keys) table | Keys per command, in place of the defaults; see [Keys](#keys).                                                         |
 
 An account:
 
@@ -149,26 +150,45 @@ Click an account chip to show only that account, again to show them all;
 ⌘-click (ctrl-click) hides or shows just that one. Hidden accounts still
 refresh, toast and count in the badge.
 
-| Key               | Does                                                                             |
-| ----------------- | -------------------------------------------------------------------------------- |
-| `↑` `↓` / `k` `j` | Move in the list; in the detail, move between checks                             |
-| `enter`           | Open the detail; on a check, its log                                             |
-| `tab`             | Switch between the list and the detail                                           |
-| `/`               | Filter by repo, title, author, `#N` or `!N`                                      |
-| `1-9` / `0`       | Show only one account (press again for all) / show all                           |
-| `o`               | Open in the browser                                                              |
-| `s`               | Go to the space on this PR's branch                                              |
-| `r`               | Refresh now (in a log: read it again)                                            |
-| `z`               | Fold or unfold a stack                                                           |
-| `m` `a`           | Merge, approve: press twice within 4 s                                           |
-| `d`               | Delete the branch after the merge                                                |
-| `c`               | Comment (`⌘`/`ctrl-enter` sends); in a log, copy it                              |
-| `x`               | Mark read                                                                        |
-| `w`               | Check out into a worktree and open its space                                     |
-| `g`               | Hand to your agent: review, fix CI, address comments, resolve conflicts, restack |
-| `R` `C` `P`       | On a check: re-run, cancel, start a manual job (press twice)                     |
-| `esc`             | Step back; on the list, close the window                                         |
-| `?`               | Show or hide these keys                                                          |
+| Keys                | Commands                  | Does                                                                             |
+| ------------------- | ------------------------- | -------------------------------------------------------------------------------- |
+| `k` `↑` / `j` `↓`   | `up`, `down`              | Move in the list; in the detail, move between checks                             |
+| `h` `←` / `l` `→`   | `left`, `right`           | Go to the list, to the detail; in a log, close it                                |
+| `home` / `G` `end`  | `top`, `bottom`           | Go to the first, the last row                                                    |
+| `ctrl-u` / `ctrl-d` | `half_up`, `half_down`    | Move half a page                                                                 |
+| `enter`             | `open`                    | Open the detail; on a check, its log                                             |
+| `tab`               | `switch`                  | Switch between the list and the detail                                           |
+| `/`                 | `filter`                  | Filter by repo, title, author, #N or !N                                          |
+| `o`                 | `browser`                 | Open in the browser                                                              |
+| `s`                 | `space`                   | Go to the space on this PR's branch                                              |
+| `r`                 | `refresh`                 | Refresh now (in a log: read it again)                                            |
+| `z`                 | `fold`                    | Fold or unfold a stack                                                           |
+| `m` / `a`           | `merge`, `approve`        | Merge, approve: press twice within 4 s                                           |
+| `d`                 | `delete_branch`           | Delete the branch after the merge                                                |
+| `c`                 | `comment`                 | Comment (⌘/ctrl-enter sends)                                                     |
+| `c`                 | `copy`                    | In a log, copy it                                                                |
+| `x`                 | `read`                    | Mark read                                                                        |
+| `w`                 | `checkout`                | Check out into a worktree and open its space                                     |
+| `g`                 | `agent`                   | Hand to your agent: review, fix CI, address comments, resolve conflicts, restack |
+| `R` / `C` / `P`     | `retry`, `cancel`, `play` | On a check: re-run, cancel, start a manual job (press twice)                     |
+| `esc`               | `back`                    | Step back; on the list, close the window                                         |
+| `?`                 | `help`                    | Show or hide these keys                                                          |
+| `1-9` / `0`         |                           | Show only one account (press again for all) / show all                           |
+
+Every key but the digits can change: add a `"keys"` object to `forge.json`
+that maps a command to a key or a list of keys. The commands you leave out
+keep their defaults, and `[]` turns one off. Keys are written as in Herdr's
+`keys.json`: a character (`j`, `G`, `?`), a named key (`enter`, `escape`,
+`tab`, `up`, `home`, `pagedown`, `f1`…), with `ctrl-`, `alt-`, `shift-` or
+`cmd-` in front (`ctrl-d`, `shift-tab`).
+
+```json
+"keys": { "down": ["n", "down"], "up": ["e", "up"], "fold": [] }
+```
+
+A key that two commands share where both apply (in a log, or everywhere
+else) makes `forge.json` invalid, and the error names both. The `?` list and
+the button hints show your keys.
 
 ## Developing
 

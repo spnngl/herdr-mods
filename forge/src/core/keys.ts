@@ -1,8 +1,9 @@
-import { JOB_KEYS, jobActions, mergeAction } from "./actions";
+import { JOB_ORDER, jobActions, mergeAction } from "./actions";
 import type { Action, ActionState, Offers } from "./actions";
 import { prOf } from "./target";
 import type { Target } from "./target";
 import type { JobView } from "./detail";
+import type { Command, Keys } from "./keymap";
 import type { Job, PrKey } from "./model";
 import type { PromptKind } from "./prompts";
 import type { Row } from "./view";
@@ -47,6 +48,10 @@ export interface KeyState {
   readonly accounts: number;
   /** Esc with nothing left to step back from closes this copy: a window showing its list. */
   readonly closes: boolean;
+  /** The keys of every command. */
+  readonly keys: Keys;
+  /** How many rows half a page holds, for `half_down` and `half_up`. */
+  readonly halfPage: number;
 }
 
 /** What Esc closes, first match wins. */
@@ -64,7 +69,8 @@ export type BackStep =
 /** What a key asks the copy to do. */
 export type KeyCommand =
   | { readonly kind: "back"; readonly step: BackStep }
-  | { readonly kind: "move"; readonly delta: -1 | 1 }
+  /** Rows, either way; an infinite delta goes to that end. */
+  | { readonly kind: "move"; readonly delta: number }
   | { readonly kind: "cursor"; readonly id: string | null }
   | { readonly kind: "menu"; readonly at: number | null }
   | { readonly kind: "press"; readonly action: Action }
@@ -87,16 +93,6 @@ export type KeyCommand =
   /** Shows only the account at `index` in the header, or every account when `null`. */
   | { readonly kind: "accounts"; readonly index: number | null };
 
-/**
- * The key as typed: with shift, the character it types (`?` for Shift-/),
- * else the key upper-cased. Shift+r arrives as "r" with shift on some
- * keyboards, "R" on others.
- */
-export const keyName = (key: string, shift: boolean, char = ""): string => {
-  if (!shift || key.length !== 1) return key;
-  return char.length === 1 ? char : key.toUpperCase();
-};
-
 /** Esc: the key list, an armed write, the agent menu, the comment box, the log, the detail pane, the filter. */
 export const backStep = (state: KeyState): BackStep => {
   if (state.help) return "close_help";
@@ -109,49 +105,69 @@ export const backStep = (state: KeyState): BackStep => {
   return state.closes ? "close" : "show_list";
 };
 
-const UP = new Set(["up", "k"]);
-const DOWN = new Set(["down", "j"]);
+/** `key` is one of `command`'s. */
+const is = (state: KeyState, command: Command, key: string): boolean =>
+  state.keys[command].includes(key);
 
-/** `P`, `R` and `C` on a job. A job key with nothing to do still counts as used. */
+/** A key that types a character: the filter and the comment box keep it. */
+const types = (key: string): boolean => key.length === 1;
+
+/** How far `key` moves a list (rows, either way), or null when it is no move. */
+const moveBy = (key: string, state: KeyState): number | null => {
+  if (is(state, "up", key)) return -1;
+  if (is(state, "down", key)) return 1;
+  if (is(state, "half_up", key)) return -state.halfPage;
+  if (is(state, "half_down", key)) return state.halfPage;
+  if (is(state, "top", key)) return Number.NEGATIVE_INFINITY;
+  if (is(state, "bottom", key)) return Number.POSITIVE_INFINITY;
+  return null;
+};
+
+/** `1`…`9` as an index from 0; anything else is not one (`-1` or `NaN`). */
+const digit = (key: string): number => (key.length === 1 ? Number(key) - 1 : -1);
+
+/** `index` moved by `delta`, kept within `size` items. */
+const clamp = (index: number, delta: number, size: number): number =>
+  Math.min(Math.max(index + delta, 0), size - 1);
+
+/** Start, re-run and cancel on a job. A job key with nothing to do still counts as used. */
 const jobKey = (key: string, job: Job, state: KeyState): KeyCommand | "used" | null => {
-  const kind = JOB_KEYS.find(([, name]) => name === key)?.[0];
+  const kind = JOB_ORDER.find((command) => is(state, command, key));
   if (state.target === null || kind === undefined) return null;
   const action = jobActions(job)[kind];
   return action === null ? "used" : { kind: "press", action };
 };
 
-/** Keys while the agent menu is open: up, down, a digit, Enter. */
+/** Keys while the agent menu is open: the moves, a digit, open. */
 const menuKey = (key: string, at: number, state: KeyState): KeyCommand | null => {
   const prompts = state.offered.handoff?.prompts ?? [];
   if (prompts.length === 0) return null;
-  if (UP.has(key)) return { kind: "menu", at: Math.max(at - 1, 0) };
-  if (DOWN.has(key)) return { kind: "menu", at: Math.min(at + 1, prompts.length - 1) };
-  const index = key === "enter" ? at : /^[1-9]$/.test(key) ? Number(key) - 1 : -1;
+  const delta = moveBy(key, state);
+  if (delta !== null) return { kind: "menu", at: clamp(at, delta, prompts.length) };
+  const index = is(state, "open", key) ? at : digit(key);
   const prompt = prompts[index];
   return prompt === undefined ? null : { kind: "handoff", prompt, at: index };
 };
 
 /** Keys while a log is open. */
 const logKey = (key: string, log: LogKeys, state: KeyState): KeyCommand | "used" | null => {
-  if (key === "c" && log.copy !== null) return { kind: "copy", text: log.copy };
-  if (key === "o") return { kind: "open", url: log.job.url };
-  if (key === "r") return { kind: "reload_log" };
+  if (is(state, "copy", key) && log.copy !== null) return { kind: "copy", text: log.copy };
+  if (is(state, "browser", key)) return { kind: "open", url: log.job.url };
+  if (is(state, "refresh", key)) return { kind: "reload_log" };
+  if (is(state, "left", key)) return { kind: "back", step: "close_log" };
   return jobKey(key, log.job, state);
 };
 
-/** Keys while the detail pane has the keyboard: up and down go through the jobs. */
+/** Keys while the detail pane has the keyboard: the moves go through the jobs. */
 const detailKey = (key: string, selected: Row, state: KeyState): KeyCommand | "used" | null => {
   const { jobs } = state;
   const at = jobs.findIndex((job) => job.id === state.cursor);
   const cursor = jobs[at] ?? null;
-  const moveBy = (delta: number): KeyCommand => ({
-    kind: "cursor",
-    id: jobs[Math.min(Math.max(at + delta, 0), jobs.length - 1)]?.id ?? null,
-  });
-  if (UP.has(key)) return moveBy(-1);
-  if (DOWN.has(key)) return moveBy(1);
-  if (key === "enter" && cursor !== null) return { kind: "pick_job", job: cursor };
-  if (key === "o") return { kind: "open", url: cursor?.url ?? selected.url };
+  const delta = moveBy(key, state);
+  if (delta !== null)
+    return { kind: "cursor", id: jobs[clamp(at, delta, jobs.length)]?.id ?? null };
+  if (is(state, "open", key) && cursor !== null) return { kind: "pick_job", job: cursor };
+  if (is(state, "browser", key)) return { kind: "open", url: cursor?.url ?? selected.url };
   const job = state.fetched.find((fetched) => fetched.id === cursor?.id);
   return job === undefined ? null : jobKey(key, job, state);
 };
@@ -162,10 +178,10 @@ const actionKey = (key: string, state: KeyState): KeyCommand | null => {
   if (target === null) return null;
   const pr = prOf(target);
   const { merge, handoff } = offered;
-  if (key === "a" && pr !== null && offered.approve)
+  if (is(state, "approve", key) && pr !== null && offered.approve)
     return { kind: "press", action: { kind: "approve", pr } };
-  if (key === "m" && pr !== null && merge !== null) {
-    // A second `m` runs the merge it armed, whichever method was clicked.
+  if (is(state, "merge", key) && pr !== null && merge !== null) {
+    // A second press runs the merge it armed, whichever method was clicked.
     const armed =
       actions.kind === "armed" && actions.target === target.key && actions.action.kind === "merge"
         ? actions.action
@@ -173,52 +189,60 @@ const actionKey = (key: string, state: KeyState): KeyCommand | null => {
     const action = armed ?? mergeAction(pr, merge, merge.method, state.deleteBranch);
     return { kind: "press", action };
   }
-  if (key === "w" && handoff !== null) return { kind: "handoff", prompt: null, at: null };
-  if (key === "g" && (handoff?.prompts.length ?? 0) > 0)
+  if (is(state, "checkout", key) && handoff !== null)
+    return { kind: "handoff", prompt: null, at: null };
+  if (is(state, "agent", key) && (handoff?.prompts.length ?? 0) > 0)
     return { kind: "menu", at: state.menu === null ? 0 : null };
-  if (key === "d" && merge?.canDeleteBranch === true) return { kind: "delete_branch" };
-  if (key === "x" && offered.read)
+  if (is(state, "delete_branch", key) && merge?.canDeleteBranch === true)
+    return { kind: "delete_branch" };
+  if (is(state, "read", key) && offered.read)
     return { kind: "press", action: { kind: "read", threads: target.unread } };
-  if (key === "c" && offered.comment) return { kind: "comment" };
+  if (is(state, "comment", key) && offered.comment) return { kind: "comment" };
   return null;
 };
 
-/** Keys on the list. Up and down move it even while the filter has the keyboard. */
+/** Keys on the list. Up and down that type no character move it even while the filter has the keyboard. */
 const listKey = (key: string, state: KeyState): KeyCommand | null => {
+  if (state.composing) return null;
+  if (state.typing) {
+    if (is(state, "up", key)) return { kind: "move", delta: -1 };
+    return is(state, "down", key) ? { kind: "move", delta: 1 } : null;
+  }
+  const delta = moveBy(key, state);
+  if (delta !== null) return { kind: "move", delta };
   const { selected } = state;
-  if (key === "up" && !state.composing) return { kind: "move", delta: -1 };
-  if (key === "down" && !state.composing) return { kind: "move", delta: 1 };
-  if (state.typing || state.composing) return null;
-  if (key === "tab" && state.focus === "detail") return { kind: "back", step: "leave_detail" };
-  if (key === "tab" && selected !== null && selected.kind !== "inbox")
-    return { kind: "enter_detail" };
-  if (key === "k") return { kind: "move", delta: -1 };
-  if (key === "j") return { kind: "move", delta: 1 };
-  if (key === "enter") return { kind: "open_detail" };
-  if (key === "o" && selected !== null) return { kind: "open", url: selected.url };
+  const leaving = is(state, "left", key) || is(state, "switch", key);
+  if (leaving && state.focus === "detail") return { kind: "back", step: "leave_detail" };
+  if (is(state, "left", key)) return { kind: "back", step: "show_list" };
+  const entering = is(state, "right", key) || is(state, "switch", key);
+  if (entering && selected !== null && selected.kind !== "inbox") return { kind: "enter_detail" };
+  if (is(state, "open", key)) return { kind: "open_detail" };
+  if (is(state, "browser", key) && selected !== null) return { kind: "open", url: selected.url };
   const space = selected === null || selected.kind === "inbox" ? undefined : selected.spaces[0];
-  if (key === "s" && space !== undefined) return { kind: "space", id: space.id };
-  if (key === "r") return { kind: "refresh" };
-  if (key === "z" && selected?.kind === "pr" && selected.stack !== null)
+  if (is(state, "space", key) && space !== undefined) return { kind: "space", id: space.id };
+  if (is(state, "refresh", key)) return { kind: "refresh" };
+  if (is(state, "fold", key) && selected?.kind === "pr" && selected.stack !== null)
     return { kind: "fold", root: selected.stack.root, row: selected.stack.rootRow };
-  if (key === "/") return { kind: "filter" };
+  if (is(state, "filter", key)) return { kind: "filter" };
   if (key === "0") return { kind: "accounts", index: null };
-  const index = /^[1-9]$/.test(key) ? Number(key) - 1 : -1;
+  const index = digit(key);
   if (index >= 0 && index < state.accounts) return { kind: "accounts", index };
   return null;
 };
 
 /**
  * What `key` asks for, or null when the copy leaves it alone. `"used"` keys
- * do nothing but are not passed on. Esc first, then the key list, the log,
+ * do nothing but are not passed on. Back first, then the key list, the log,
  * the agent menu, the detail pane, the writes, and the list.
  */
 export const keyCommand = (key: string, state: KeyState): KeyCommand | "used" | null => {
-  if (key === "escape") return { kind: "back", step: backStep(state) };
-  if (state.help) return key === "?" ? { kind: "help" } : "used";
-  // Letters belong to the filter and the comment box while they have the keyboard.
+  // Characters belong to the filter and the comment box while they have the keyboard.
   const typing = state.typing || state.composing;
-  if (key === "?" && !typing) return { kind: "help" };
+  const typed = typing && types(key);
+  if (!typed && is(state, "back", key)) return { kind: "back", step: backStep(state) };
+  if (state.help) return is(state, "help", key) ? { kind: "help" } : "used";
+  if (typed) return null;
+  if (is(state, "help", key) && !typing) return { kind: "help" };
   if (state.log !== null) return typing ? null : logKey(key, state.log, state);
   if (typing) return listKey(key, state);
   const menu = state.menu === null ? null : menuKey(key, state.menu, state);

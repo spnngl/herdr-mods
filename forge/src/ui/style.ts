@@ -2,6 +2,8 @@ import { div } from "gpui-kit";
 import type { Color, Context, Element } from "gpui-kit";
 import type { Theme } from "gpui-base";
 import type { CiState } from "../core/model";
+import { keyHint } from "../core/keymap";
+import type { Command, Keys } from "../core/keymap";
 
 /** The theme has no green or amber of its own. */
 export const GREEN: Color = "#3fae6a";
@@ -56,3 +58,9 @@ export const button = (
     .hover((style) => style.bg(t.secondary))
     .on_click((_event, cx) => click(cx))
     .child(label);
+
+/** `label` and the first key of `command`, as a button shows them. */
+export function withKey(label: string, keys: Keys, command: Command): string {
+  const hint = keyHint(keys, command);
+  return hint === null ? label : `${label}  ${hint}`;
+}

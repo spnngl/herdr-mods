@@ -5,7 +5,8 @@ import type { Action, Offers } from "../src/core/actions";
 import type { Target } from "../src/core/target";
 import { NO_STACK } from "../src/core/stacks";
 import type { JobView } from "../src/core/detail";
-import { backStep, keyCommand, keyName } from "../src/core/keys";
+import { backStep, keyCommand } from "../src/core/keys";
+import { DEFAULT_KEYS } from "../src/core/keymap";
 import type { BackStep, KeyState, LogKeys } from "../src/core/keys";
 import type { ControlledJob, Job } from "../src/core/model";
 import type { PrRow } from "../src/core/view";
@@ -73,6 +74,8 @@ const STATE: KeyState = {
   help: false,
   accounts: 2,
   closes: false,
+  keys: DEFAULT_KEYS,
+  halfPage: 5,
 };
 
 const LOG: LogKeys = { job: FAILED, copy: "the log" };
@@ -97,32 +100,6 @@ const keyOf = (key: string, fields: Partial<KeyState> = {}) =>
 
 const inDetail = (key: string, fields: Partial<KeyState> = {}) =>
   keyOf(key, { focus: "detail", ...fields });
-
-describe("keyName", () => {
-  test.each([
-    ["r", true, "R"],
-    ["R", true, "R"],
-    ["r", false, "r"],
-    ["up", true, "up"],
-    ["/", true, "/"],
-  ])("%s with shift %p reads %s", (key, shift, name) => {
-    expect(keyName(key, shift)).toBe(name);
-  });
-
-  test.each([
-    ["/", true, "?", "?"],
-    ["r", true, "R", "R"],
-    ["up", true, "", "up"],
-    ["/", false, "/", "/"],
-    ["r", true, "rr", "R"],
-  ])("%s with shift %p typing %p reads %s", (key, shift, char, name) => {
-    expect(keyName(key, shift, char)).toBe(name);
-  });
-
-  test("without shift a key reads as it came", () => {
-    fc.assert(fc.property(fc.string(), (key) => keyName(key, false) === key));
-  });
-});
 
 describe("backStep", () => {
   const STEPS: readonly (readonly [BackStep, Partial<KeyState>])[] = [
@@ -198,6 +175,7 @@ describe("an open log", () => {
     ["o", { kind: "open", url: "https://ci/1" }],
     ["r", { kind: "reload_log" }],
     ["R", { kind: "press", action: { kind: "retry", job: FAILED, scope: "failed" } }],
+    ["h", { kind: "back", step: "close_log" }],
     ["x", null],
     ["down", null],
   ])("%s", (key, command) => {
@@ -228,6 +206,9 @@ describe("while typing", () => {
     ["a", null],
     ["k", null],
     ["tab", null],
+    ["home", null],
+    ["ctrl-d", null],
+    ["left", null],
   ])("the filter leaves %s to the list", (key, command) => {
     expect<unknown>(keyOf(key, { typing: true })).toEqual(command);
   });
@@ -271,8 +252,16 @@ describe("the detail pane", () => {
     ["down", "status:lint", "status:lint"],
     ["up", "check:2", "check:1"],
     ["k", "check:1", "check:1"],
+    ["G", "check:1", "status:lint"],
+    ["home", "status:lint", "check:1"],
+    ["ctrl-d", null, "status:lint"],
+    ["ctrl-u", "status:lint", "check:1"],
   ])("%s from %p goes to %s", (key, cursor, next) => {
     expect<unknown>(inDetail(key, { cursor })).toEqual({ kind: "cursor", id: next });
+  });
+
+  test.each(["h", "left", "tab"])("%s goes back to the list", (key) => {
+    expect<unknown>(inDetail(key)).toEqual({ kind: "back", step: "leave_detail" });
   });
 
   test("with no jobs there is nowhere to go", () => {
@@ -383,7 +372,15 @@ describe("the list", () => {
     ["k", { kind: "move", delta: -1 }],
     ["down", { kind: "move", delta: 1 }],
     ["j", { kind: "move", delta: 1 }],
+    ["ctrl-d", { kind: "move", delta: 5 }],
+    ["ctrl-u", { kind: "move", delta: -5 }],
+    ["G", { kind: "move", delta: Number.POSITIVE_INFINITY }],
+    ["end", { kind: "move", delta: Number.POSITIVE_INFINITY }],
+    ["home", { kind: "move", delta: Number.NEGATIVE_INFINITY }],
     ["tab", { kind: "enter_detail" }],
+    ["l", { kind: "enter_detail" }],
+    ["right", { kind: "enter_detail" }],
+    ["h", { kind: "back", step: "show_list" }],
     ["enter", { kind: "open_detail" }],
     ["o", { kind: "open", url: "https://row" }],
     ["s", { kind: "space", id: "s1" }],
@@ -394,8 +391,33 @@ describe("the list", () => {
     ["2", { kind: "accounts", index: 1 }],
     ["3", null],
     ["0", { kind: "accounts", index: null }],
+    ["ctrl-1", null],
+    ["f1", null],
   ])("%s", (key, command) => {
     expect<unknown>(keyOf(key, { offered: NO_OFFERS })).toEqual(command);
+  });
+
+  test("l on an inbox row opens nothing beside the list", () => {
+    expect<unknown>(keyOf("l", { selected: inboxRow("1"), offered: NO_OFFERS })).toBeNull();
+  });
+
+  test("keys from forge.json take the place of the defaults", () => {
+    const keys = { ...DEFAULT_KEYS, down: ["n"], merge: ["ctrl-m"], back: ["q"] };
+    expect<unknown>(keyOf("n", { keys })).toEqual({ kind: "move", delta: 1 });
+    expect<unknown>(keyOf("j", { keys, offered: NO_OFFERS })).toBeNull();
+    expect<unknown>(keyOf("ctrl-m", { keys })).toMatchObject({ kind: "press" });
+    expect<unknown>(keyOf("q", { keys })).toEqual({ kind: "back", step: "show_list" });
+    expect<unknown>(keyOf("escape", { keys })).toBeNull();
+  });
+
+  test("while typing, a write bound to a modified key waits", () => {
+    const keys = { ...DEFAULT_KEYS, merge: ["ctrl-m"] };
+    expect<unknown>(keyOf("ctrl-m", { keys, typing: true })).toBeNull();
+  });
+
+  test("a back key that types a character goes to the filter while it has the keyboard", () => {
+    const keys = { ...DEFAULT_KEYS, back: ["q"] };
+    expect<unknown>(keyOf("q", { keys, typing: true })).toBeNull();
   });
 
   test("z folds the selected row's stack, from any row of it", () => {
@@ -412,6 +434,7 @@ describe("the list", () => {
       row: `mine:${KEY}`,
     });
     expect<unknown>(keyOf("z", { selected: branchRow("b") })).toBeNull();
+    expect<unknown>(keyOf("z", { selected: null })).toBeNull();
   });
 
   test("digits pick a prompt while the agent menu is open, else an account", () => {

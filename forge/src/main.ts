@@ -24,7 +24,9 @@ import { NO_SELECTION, current, move, select } from "./core/selection";
 import type { Selection } from "./core/selection";
 import { CHECKS_ID, detailSource, extraView, jobOrder } from "./core/detail";
 import type { DetailSource, ExtraView, JobView } from "./core/detail";
-import { keyCommand, keyName } from "./core/keys";
+import { keyCommand } from "./core/keys";
+import { DEFAULT_KEYS, keyName } from "./core/keymap";
+import type { Keys } from "./core/keymap";
 import type { BackStep, KeyCommand, KeyFocus, KeyState, LogKeys } from "./core/keys";
 import { logView } from "./core/log";
 import { showOnly, toggleHidden } from "./core/hidden";
@@ -41,7 +43,7 @@ import { fetchCount } from "./host/herdr";
 import { composer } from "./ui/actions";
 import { detail } from "./ui/detail";
 import { help } from "./ui/help";
-import { sections } from "./ui/list";
+import { ROW_HEIGHT, sections } from "./ui/list";
 import { log } from "./ui/log";
 import { besides, configScreen, header, listColumn, message } from "./ui/screens";
 import { Writes, selectSpace } from "./writes";
@@ -86,6 +88,10 @@ export default class Forge extends View {
   private hidden: ReadonlySet<AccountId> = new Set();
   private typing = false;
   private width = Number.POSITIVE_INFINITY;
+  /** Logical px, for half a page of rows. */
+  private height = 0;
+  /** forge.json's keys, as last read. */
+  private keys: Keys = DEFAULT_KEYS;
   /** What the last render drew from, and when. */
   private drawn = "";
   private drawnAt = 0;
@@ -410,6 +416,8 @@ export default class Forge extends View {
       help: this.help,
       accounts: this.listed?.view.accounts.length ?? 0,
       closes: this.overlay !== null && this.screen.kind === "list",
+      keys: this.keys,
+      halfPage: Math.max(1, Math.floor(this.height / ROW_HEIGHT / 2)),
     };
   }
 
@@ -427,7 +435,7 @@ export default class Forge extends View {
     selected: Row | null,
     fetched: ExtraView,
   ): void {
-    const key = keyName(event.key, event.modifiers.shift, event.key_char);
+    const key = keyName(event.key, event.modifiers, event.key_char);
     const command = keyCommand(key, this.keyState(selected, fetched));
     if (command === null) return;
     if (command !== "used") this.perform(command, cx, handles, view);
@@ -533,6 +541,7 @@ export default class Forge extends View {
       .text_size(13)
       .on_size_change((size, sizeCx) => {
         const width = size.width / zoom();
+        this.height = size.height / zoom();
         if (width === this.width) return;
         this.width = width;
         sizeCx.notify();
@@ -543,6 +552,8 @@ export default class Forge extends View {
   }
 
   private main(config: Config, handles: Handles, cx: Context, t: Theme, now: number): Element {
+    this.keys = config.keys;
+    this.writes.keys = config.keys;
     if (config.accounts.length === 0) return message("forge.json lists no accounts.", t);
     const { input, view } = this.list(config, now);
     if (this.pending !== null) {
@@ -633,7 +644,7 @@ export default class Forge extends View {
     t: Theme,
   ): Element {
     const { openLog } = this;
-    if (this.help) return help(t);
+    if (this.help) return help(this.keys, t);
     if (openLog !== null) {
       const key = logKey(openLog.source.key, openLog.job);
       const shown = logView(this.loader.logs.state(key));
@@ -655,6 +666,7 @@ export default class Forge extends View {
         },
         this.writes.jobButtons(job, t),
         this.writes.status(t),
+        this.keys,
         t,
       );
     }

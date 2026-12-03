@@ -381,12 +381,12 @@ export interface JobActions {
 
 const NO_JOB_ACTIONS: JobActions = { retry: null, cancel: null, play: null };
 
-/** Each job action and its key, in button order. */
-export const JOB_KEYS: readonly (readonly [keyof JobActions, string])[] = [
-  ["play", "P"],
-  ["retry", "R"],
-  ["cancel", "C"],
-];
+/** The job actions, in button order; each is also the command of its key. */
+export const JOB_ORDER = [
+  "play",
+  "retry",
+  "cancel",
+] as const satisfies readonly (keyof JobActions)[];
 
 /**
  * Re-run once it finished, cancel while it waits or runs, and start a manual

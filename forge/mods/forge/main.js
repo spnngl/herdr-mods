@@ -572,6 +572,9 @@ function constantCatch(value) {
 
 // ../node_modules/zod/v4/core/core.js
 var _a;
+var NEVER = /* @__PURE__ */ Object.freeze({
+  status: "aborted"
+});
 var _zodDesc = { value: undefined, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
 function newError(Definition) {
@@ -7245,10 +7248,10 @@ function offers(target, input) {
   };
 }
 var NO_JOB_ACTIONS = { retry: null, cancel: null, play: null };
-var JOB_KEYS = [
-  ["play", "P"],
-  ["retry", "R"],
-  ["cancel", "C"]
+var JOB_ORDER = [
+  "play",
+  "retry",
+  "cancel"
 ];
 function jobActions(job) {
   if (!controlled(job))
@@ -7501,11 +7504,6 @@ function move(rows, selection, delta) {
 }
 
 // src/core/keys.ts
-var keyName = (key, shift, char = "") => {
-  if (!shift || key.length !== 1)
-    return key;
-  return char.length === 1 ? char : key.toUpperCase();
-};
 var backStep = (state) => {
   if (state.help)
     return "close_help";
@@ -7523,10 +7521,27 @@ var backStep = (state) => {
     return "clear_filter";
   return state.closes ? "close" : "show_list";
 };
-var UP = new Set(["up", "k"]);
-var DOWN = new Set(["down", "j"]);
+var is = (state, command, key) => state.keys[command].includes(key);
+var types = (key) => key.length === 1;
+var moveBy = (key, state) => {
+  if (is(state, "up", key))
+    return -1;
+  if (is(state, "down", key))
+    return 1;
+  if (is(state, "half_up", key))
+    return -state.halfPage;
+  if (is(state, "half_down", key))
+    return state.halfPage;
+  if (is(state, "top", key))
+    return Number.NEGATIVE_INFINITY;
+  if (is(state, "bottom", key))
+    return Number.POSITIVE_INFINITY;
+  return null;
+};
+var digit = (key) => key.length === 1 ? Number(key) - 1 : -1;
+var clamp = (index, delta, size) => Math.min(Math.max(index + delta, 0), size - 1);
 var jobKey = (key, job, state) => {
-  const kind = JOB_KEYS.find(([, name]) => name === key)?.[0];
+  const kind = JOB_ORDER.find((command) => is(state, command, key));
   if (state.target === null || kind === undefined)
     return null;
   const action = jobActions(job)[kind];
@@ -7536,38 +7551,34 @@ var menuKey = (key, at, state) => {
   const prompts = state.offered.handoff?.prompts ?? [];
   if (prompts.length === 0)
     return null;
-  if (UP.has(key))
-    return { kind: "menu", at: Math.max(at - 1, 0) };
-  if (DOWN.has(key))
-    return { kind: "menu", at: Math.min(at + 1, prompts.length - 1) };
-  const index = key === "enter" ? at : /^[1-9]$/.test(key) ? Number(key) - 1 : -1;
+  const delta = moveBy(key, state);
+  if (delta !== null)
+    return { kind: "menu", at: clamp(at, delta, prompts.length) };
+  const index = is(state, "open", key) ? at : digit(key);
   const prompt = prompts[index];
   return prompt === undefined ? null : { kind: "handoff", prompt, at: index };
 };
 var logKey = (key, log, state) => {
-  if (key === "c" && log.copy !== null)
+  if (is(state, "copy", key) && log.copy !== null)
     return { kind: "copy", text: log.copy };
-  if (key === "o")
+  if (is(state, "browser", key))
     return { kind: "open", url: log.job.url };
-  if (key === "r")
+  if (is(state, "refresh", key))
     return { kind: "reload_log" };
+  if (is(state, "left", key))
+    return { kind: "back", step: "close_log" };
   return jobKey(key, log.job, state);
 };
 var detailKey = (key, selected, state) => {
   const { jobs } = state;
   const at = jobs.findIndex((job) => job.id === state.cursor);
   const cursor = jobs[at] ?? null;
-  const moveBy = (delta) => ({
-    kind: "cursor",
-    id: jobs[Math.min(Math.max(at + delta, 0), jobs.length - 1)]?.id ?? null
-  });
-  if (UP.has(key))
-    return moveBy(-1);
-  if (DOWN.has(key))
-    return moveBy(1);
-  if (key === "enter" && cursor !== null)
+  const delta = moveBy(key, state);
+  if (delta !== null)
+    return { kind: "cursor", id: jobs[clamp(at, delta, jobs.length)]?.id ?? null };
+  if (is(state, "open", key) && cursor !== null)
     return { kind: "pick_job", job: cursor };
-  if (key === "o")
+  if (is(state, "browser", key))
     return { kind: "open", url: cursor?.url ?? selected.url };
   const job = state.fetched.find((fetched) => fetched.id === cursor?.id);
   return job === undefined ? null : jobKey(key, job, state);
@@ -7578,68 +7589,75 @@ var actionKey = (key, state) => {
     return null;
   const pr = prOf(target);
   const { merge, handoff } = offered;
-  if (key === "a" && pr !== null && offered.approve)
+  if (is(state, "approve", key) && pr !== null && offered.approve)
     return { kind: "press", action: { kind: "approve", pr } };
-  if (key === "m" && pr !== null && merge !== null) {
+  if (is(state, "merge", key) && pr !== null && merge !== null) {
     const armed = actions.kind === "armed" && actions.target === target.key && actions.action.kind === "merge" ? actions.action : null;
     const action = armed ?? mergeAction(pr, merge, merge.method, state.deleteBranch);
     return { kind: "press", action };
   }
-  if (key === "w" && handoff !== null)
+  if (is(state, "checkout", key) && handoff !== null)
     return { kind: "handoff", prompt: null, at: null };
-  if (key === "g" && (handoff?.prompts.length ?? 0) > 0)
+  if (is(state, "agent", key) && (handoff?.prompts.length ?? 0) > 0)
     return { kind: "menu", at: state.menu === null ? 0 : null };
-  if (key === "d" && merge?.canDeleteBranch === true)
+  if (is(state, "delete_branch", key) && merge?.canDeleteBranch === true)
     return { kind: "delete_branch" };
-  if (key === "x" && offered.read)
+  if (is(state, "read", key) && offered.read)
     return { kind: "press", action: { kind: "read", threads: target.unread } };
-  if (key === "c" && offered.comment)
+  if (is(state, "comment", key) && offered.comment)
     return { kind: "comment" };
   return null;
 };
 var listKey = (key, state) => {
-  const { selected } = state;
-  if (key === "up" && !state.composing)
-    return { kind: "move", delta: -1 };
-  if (key === "down" && !state.composing)
-    return { kind: "move", delta: 1 };
-  if (state.typing || state.composing)
+  if (state.composing)
     return null;
-  if (key === "tab" && state.focus === "detail")
+  if (state.typing) {
+    if (is(state, "up", key))
+      return { kind: "move", delta: -1 };
+    return is(state, "down", key) ? { kind: "move", delta: 1 } : null;
+  }
+  const delta = moveBy(key, state);
+  if (delta !== null)
+    return { kind: "move", delta };
+  const { selected } = state;
+  const leaving = is(state, "left", key) || is(state, "switch", key);
+  if (leaving && state.focus === "detail")
     return { kind: "back", step: "leave_detail" };
-  if (key === "tab" && selected !== null && selected.kind !== "inbox")
+  if (is(state, "left", key))
+    return { kind: "back", step: "show_list" };
+  const entering = is(state, "right", key) || is(state, "switch", key);
+  if (entering && selected !== null && selected.kind !== "inbox")
     return { kind: "enter_detail" };
-  if (key === "k")
-    return { kind: "move", delta: -1 };
-  if (key === "j")
-    return { kind: "move", delta: 1 };
-  if (key === "enter")
+  if (is(state, "open", key))
     return { kind: "open_detail" };
-  if (key === "o" && selected !== null)
+  if (is(state, "browser", key) && selected !== null)
     return { kind: "open", url: selected.url };
   const space = selected === null || selected.kind === "inbox" ? undefined : selected.spaces[0];
-  if (key === "s" && space !== undefined)
+  if (is(state, "space", key) && space !== undefined)
     return { kind: "space", id: space.id };
-  if (key === "r")
+  if (is(state, "refresh", key))
     return { kind: "refresh" };
-  if (key === "z" && selected?.kind === "pr" && selected.stack !== null)
+  if (is(state, "fold", key) && selected?.kind === "pr" && selected.stack !== null)
     return { kind: "fold", root: selected.stack.root, row: selected.stack.rootRow };
-  if (key === "/")
+  if (is(state, "filter", key))
     return { kind: "filter" };
   if (key === "0")
     return { kind: "accounts", index: null };
-  const index = /^[1-9]$/.test(key) ? Number(key) - 1 : -1;
+  const index = digit(key);
   if (index >= 0 && index < state.accounts)
     return { kind: "accounts", index };
   return null;
 };
 var keyCommand = (key, state) => {
-  if (key === "escape")
+  const typing = state.typing || state.composing;
+  const typed = typing && types(key);
+  if (!typed && is(state, "back", key))
     return { kind: "back", step: backStep(state) };
   if (state.help)
-    return key === "?" ? { kind: "help" } : "used";
-  const typing = state.typing || state.composing;
-  if (key === "?" && !typing)
+    return is(state, "help", key) ? { kind: "help" } : "used";
+  if (typed)
+    return null;
+  if (is(state, "help", key) && !typing)
     return { kind: "help" };
   if (state.log !== null)
     return typing ? null : logKey(key, state.log, state);
@@ -7652,6 +7670,208 @@ var keyCommand = (key, state) => {
   const inDetail = state.focus === "detail" && selected !== null ? detailKey(key, selected, state) : null;
   return inDetail ?? actionKey(key, state) ?? listKey(key, state);
 };
+
+// src/core/keymap.ts
+var COMMANDS = [
+  "up",
+  "down",
+  "left",
+  "right",
+  "top",
+  "bottom",
+  "half_down",
+  "half_up",
+  "open",
+  "switch",
+  "filter",
+  "browser",
+  "space",
+  "refresh",
+  "fold",
+  "merge",
+  "approve",
+  "delete_branch",
+  "comment",
+  "read",
+  "checkout",
+  "agent",
+  "play",
+  "retry",
+  "cancel",
+  "copy",
+  "back",
+  "help"
+];
+var BOTH = ["log", "main"];
+var MAIN = ["main"];
+var PLACES = {
+  up: MAIN,
+  down: MAIN,
+  left: BOTH,
+  right: MAIN,
+  top: MAIN,
+  bottom: MAIN,
+  half_down: MAIN,
+  half_up: MAIN,
+  open: MAIN,
+  switch: MAIN,
+  filter: MAIN,
+  browser: BOTH,
+  space: MAIN,
+  refresh: BOTH,
+  fold: MAIN,
+  merge: MAIN,
+  approve: MAIN,
+  delete_branch: MAIN,
+  comment: MAIN,
+  read: MAIN,
+  checkout: MAIN,
+  agent: MAIN,
+  play: BOTH,
+  retry: BOTH,
+  cancel: BOTH,
+  copy: ["log"],
+  back: BOTH,
+  help: BOTH
+};
+var DEFAULT_KEYS = {
+  up: ["k", "up"],
+  down: ["j", "down"],
+  left: ["h", "left"],
+  right: ["l", "right"],
+  top: ["home"],
+  bottom: ["G", "end"],
+  half_down: ["ctrl-d"],
+  half_up: ["ctrl-u"],
+  open: ["enter"],
+  switch: ["tab"],
+  filter: ["/"],
+  browser: ["o"],
+  space: ["s"],
+  refresh: ["r"],
+  fold: ["z"],
+  merge: ["m"],
+  approve: ["a"],
+  delete_branch: ["d"],
+  comment: ["c"],
+  read: ["x"],
+  checkout: ["w"],
+  agent: ["g"],
+  play: ["P"],
+  retry: ["R"],
+  cancel: ["C"],
+  copy: ["c"],
+  back: ["escape"],
+  help: ["?"]
+};
+var MODIFIERS = ["ctrl", "alt", "shift", "cmd"];
+var NAMED = new Set([
+  "enter",
+  "escape",
+  "tab",
+  "space",
+  "backspace",
+  "delete",
+  "insert",
+  "up",
+  "down",
+  "left",
+  "right",
+  "home",
+  "end",
+  "pageup",
+  "pagedown",
+  ...Array.from({ length: 12 }, (_, index) => `f${index + 1}`)
+]);
+var PRINTABLE = /^\P{C}$/u;
+var prefix = (held) => MODIFIERS.filter((modifier) => held.has(modifier)).map((modifier) => `${modifier}-`).join("");
+function keyName(key, modifiers, char = "") {
+  const held = new Set;
+  if (modifiers.control)
+    held.add("ctrl");
+  if (modifiers.alt)
+    held.add("alt");
+  if (modifiers.platform)
+    held.add("cmd");
+  if (key.length !== 1) {
+    if (modifiers.shift)
+      held.add("shift");
+    return prefix(held) + key;
+  }
+  if (!modifiers.shift)
+    return prefix(held) + key;
+  return prefix(held) + (PRINTABLE.test(char) ? char : key.toUpperCase());
+}
+var KEY_FORM = /^((?:(?:ctrl|alt|shift|cmd)-)*)(.*)$/;
+function parseKey(text) {
+  const [, mods = "", key = ""] = KEY_FORM.exec(text) ?? [];
+  const lower = key.length === 1 ? key : key.toLowerCase();
+  const named = lower === "esc" ? "escape" : lower;
+  if (named.length !== 1 && !NAMED.has(named))
+    return err(`"${text}" is not a key: use a character, or a name like enter, escape, up`);
+  const written = mods.split("-").slice(0, -1);
+  const held = new Set(MODIFIERS.filter((modifier) => written.includes(modifier)));
+  if (held.size !== written.length)
+    return err(`"${text}" names a modifier twice`);
+  if (/^[0-9]$/.test(named) && held.size === 0)
+    return err(`"${text}": digits pick accounts and prompts`);
+  if (named.length !== 1 || !held.has("shift"))
+    return ok(prefix(held) + named);
+  if (!/[a-z]/i.test(named))
+    return err(`"${text}": write the character shift types, like "?" for shift-/`);
+  held.delete("shift");
+  return ok(prefix(held) + named.toUpperCase());
+}
+function keyLabel(key) {
+  switch (key) {
+    case "up":
+      return "↑";
+    case "down":
+      return "↓";
+    case "left":
+      return "←";
+    case "right":
+      return "→";
+    case "escape":
+      return "esc";
+    default:
+      return key;
+  }
+}
+function keyHint(keys, command) {
+  const [first] = keys[command];
+  return first === undefined ? null : keyLabel(first);
+}
+function resolveKeys(overrides) {
+  const problems = [];
+  const keys = Object.fromEntries(COMMANDS.map((command) => {
+    const parsed = (overrides[command] ?? DEFAULT_KEYS[command]).map(parseKey);
+    const read = parsed.flatMap((one) => {
+      if (one.ok)
+        return [one.value];
+      problems.push(one.error);
+      return [];
+    });
+    return [command, [...new Set(read)]];
+  }));
+  const resolved = { ...DEFAULT_KEYS, ...keys };
+  for (const place of BOTH) {
+    const owner = new Map;
+    for (const command of COMMANDS) {
+      if (!PLACES[command].includes(place))
+        continue;
+      for (const key of resolved[command]) {
+        const other = owner.get(key);
+        if (other === undefined)
+          owner.set(key, command);
+        else
+          problems.push(`"${key}" is both ${other} and ${command}`);
+      }
+    }
+  }
+  const unique = [...new Set(problems)];
+  return unique.length === 0 ? ok(resolved) : err(unique);
+}
 
 // src/core/hidden.ts
 function showOnly(all, hidden, id) {
@@ -9587,6 +9807,14 @@ var WatchSchema = string2().regex(/^[a-z0-9.-]+(?::[0-9]+)?\/[^@\s/]+(?:\/[^@\s/
     branch: entry.slice(at + 1)
   };
 });
+var KeysSchema = partialRecord(_enum(COMMANDS), union([string2(), array(string2())]).transform((keys) => [keys].flat())).default({}).transform((overrides, ctx) => {
+  const keys = resolveKeys(overrides);
+  if (keys.ok)
+    return keys.value;
+  for (const message of keys.error)
+    ctx.addIssue({ code: "custom", message });
+  return NEVER;
+});
 var ConfigSchema = strictObject({
   poll_seconds: int().min(10).default(60),
   poll_hidden_seconds: int().min(60).default(300),
@@ -9608,7 +9836,8 @@ var ConfigSchema = strictObject({
   clones: string2().refine((clones) => clones.includes("{path}"), "must contain {path}").default("~/src/{host}/{path}"),
   agent: strictObject({ argv: ArgvSchema }).optional(),
   notify: array(_enum(NOTIFY_EVENTS)).default([...NOTIFY_EVENTS]),
-  badge: _enum(["actionable", "unread", "off"]).default("actionable")
+  badge: _enum(["actionable", "unread", "off"]).default("actionable"),
+  keys: KeysSchema
 }).transform((c) => ({
   pollSeconds: c.poll_seconds,
   pollHiddenSeconds: c.poll_hidden_seconds,
@@ -9618,7 +9847,8 @@ var ConfigSchema = strictObject({
   clones: c.clones,
   agent: c.agent ?? null,
   notify: c.notify,
-  badge: c.badge
+  badge: c.badge,
+  keys: c.keys
 }));
 function parseConfig(text) {
   let json;
@@ -10715,6 +10945,10 @@ function ciMark(state, t) {
   }
 }
 var button = (id, label, click, t, asking = false) => div().id(id).flex_none().px(8).py(4).rounded(6).border_1().border_color(asking ? AMBER : t.border).text_size(12).text_color(asking ? AMBER : t.foreground).cursor_pointer().hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(cx)).child(label);
+function withKey(label, keys, command) {
+  const hint = keyHint(keys, command);
+  return hint === null ? label : `${label}  ${hint}`;
+}
 
 // src/ui/actions.ts
 function handoffButton(prompt, label, armed, handlers, t) {
@@ -10731,37 +10965,39 @@ function actionButton(action, key, armed, handlers, t) {
   const label = actionLabel(action, asking);
   return button(`forge-action:${id}`, key === null || asking ? label : `${label}  ${key}`, (cx) => handlers.press(action, cx), t, asking);
 }
-function actionBar(target, offers, { deleteBranch, armed, menu }, handlers, t) {
+function actionBar(target, offers, { deleteBranch, armed, menu, keys }, handlers, t) {
   const pr = prOf(target);
-  const buttons = [button("forge-open", "Open  o", handlers.open, t)];
+  const buttons = [
+    button("forge-open", withKey("Open", keys, "browser"), handlers.open, t)
+  ];
   if (handlers.openSpace !== null)
-    buttons.push(button("forge-open-space", "Open space  s", handlers.openSpace, t));
+    buttons.push(button("forge-open-space", withKey("Open space", keys, "space"), handlers.openSpace, t));
   const { handoff } = offers;
   if (handoff !== null) {
-    buttons.push(handoffButton(null, "Check out  w", armed, handlers, t));
+    buttons.push(handoffButton(null, withKey("Check out", keys, "checkout"), armed, handlers, t));
     if (handoff.prompts.length > 0)
-      buttons.push(button("forge-agent", `Agent ${menu === null ? "▸" : "▾"}  g`, handlers.toggleMenu, t));
+      buttons.push(button("forge-agent", withKey(`Agent ${menu === null ? "▸" : "▾"}`, keys, "agent"), handlers.toggleMenu, t));
   }
   if (pr !== null && offers.approve)
-    buttons.push(actionButton({ kind: "approve", pr }, "a", armed, handlers, t));
+    buttons.push(actionButton({ kind: "approve", pr }, keyHint(keys, "approve"), armed, handlers, t));
   const { merge } = offers;
   if (pr !== null && merge !== null) {
     for (const method of merge.methods)
-      buttons.push(actionButton(mergeAction(pr, merge, method, deleteBranch), method === merge.method ? "m" : null, armed, handlers, t));
+      buttons.push(actionButton(mergeAction(pr, merge, method, deleteBranch), method === merge.method ? keyHint(keys, "merge") : null, armed, handlers, t));
     if (merge.canDeleteBranch)
-      buttons.push(button("forge-delete-branch", `${deleteBranch ? "☑" : "☐"} delete branch  d`, handlers.toggleDeleteBranch, t));
+      buttons.push(button("forge-delete-branch", withKey(`${deleteBranch ? "☑" : "☐"} delete branch`, keys, "delete_branch"), handlers.toggleDeleteBranch, t));
   }
   if (offers.read)
-    buttons.push(actionButton({ kind: "read", threads: target?.unread ?? [] }, "x", armed, handlers, t));
+    buttons.push(actionButton({ kind: "read", threads: target?.unread ?? [] }, keyHint(keys, "read"), armed, handlers, t));
   const bar = h_flex().flex_wrap().gap(6).children(buttons);
   if (handoff === null || menu === null || handoff.prompts.length === 0)
     return bar;
   return v_flex().gap(6).child(bar).child(agentMenu(handoff, menu, armed, handlers, t));
 }
-function jobButtons(actions, armed, handlers, t) {
-  const shown = JOB_KEYS.flatMap(([kind, key]) => {
+function jobButtons(actions, armed, handlers, keys, t) {
+  const shown = JOB_ORDER.flatMap((kind) => {
     const action = actions[kind];
-    return action === null ? [] : [actionButton(action, key, armed, handlers, t)];
+    return action === null ? [] : [actionButton(action, keyHint(keys, kind), armed, handlers, t)];
   });
   return shown.length === 0 ? null : h_flex().gap(6).children(shown);
 }
@@ -10844,29 +11080,49 @@ import { div as div4 } from "gpui-kit";
 import { h_flex as h_flex3, v_flex as v_flex3 } from "gpui-base";
 
 // src/core/help.ts
-var KEYS = [
-  ["↑ ↓ / k j", "Move in the list; in the detail, move between checks"],
-  ["enter", "Open the detail; on a check, its log"],
-  ["tab", "Switch between the list and the detail"],
-  ["/", "Filter by repo, title, author, #N or !N"],
-  ["1-9 / 0", "Show only one account (press again for all) / show all"],
-  ["o", "Open in the browser"],
-  ["s", "Go to the space on this PR's branch"],
-  ["r", "Refresh now (in a log: read it again)"],
-  ["z", "Fold or unfold a stack"],
-  ["m a", "Merge, approve: press twice within 4 s"],
-  ["d", "Delete the branch after the merge"],
-  ["c", "Comment (⌘/ctrl-enter sends); in a log, copy it"],
-  ["x", "Mark read"],
-  ["w", "Check out into a worktree and open its space"],
-  ["g", "Hand to your agent: review, fix CI, address comments, resolve conflicts, restack"],
-  ["R C P", "On a check: re-run, cancel, start a manual job (press twice)"],
-  ["esc", "Step back; on the list, close the window"],
-  ["?", "Show or hide these keys"]
+var HELP = [
+  [["up", "down"], "Move in the list; in the detail, move between checks"],
+  [["left", "right"], "Go to the list, to the detail; in a log, close it"],
+  [["top", "bottom"], "Go to the first, the last row"],
+  [["half_up", "half_down"], "Move half a page"],
+  [["open"], "Open the detail; on a check, its log"],
+  [["switch"], "Switch between the list and the detail"],
+  [["filter"], "Filter by repo, title, author, #N or !N"],
+  [["browser"], "Open in the browser"],
+  [["space"], "Go to the space on this PR's branch"],
+  [["refresh"], "Refresh now (in a log: read it again)"],
+  [["fold"], "Fold or unfold a stack"],
+  [["merge", "approve"], "Merge, approve: press twice within 4 s"],
+  [["delete_branch"], "Delete the branch after the merge"],
+  [["comment"], "Comment (⌘/ctrl-enter sends)"],
+  [["copy"], "In a log, copy it"],
+  [["read"], "Mark read"],
+  [["checkout"], "Check out into a worktree and open its space"],
+  [["agent"], "Hand to your agent: review, fix CI, address comments, resolve conflicts, restack"],
+  [["retry", "cancel", "play"], "On a check: re-run, cancel, start a manual job (press twice)"],
+  [["back"], "Step back; on the list, close the window"],
+  [["help"], "Show or hide these keys"]
 ];
+var DIGITS = {
+  keys: "1-9 / 0",
+  commands: "",
+  does: "Show only one account (press again for all) / show all"
+};
+function helpRows(keys) {
+  const rows = HELP.flatMap(([commands, does]) => {
+    const shown = commands.map((command) => keys[command].map(keyLabel).join(" ")).filter((one) => one !== "");
+    const row = { keys: shown.join(" / "), commands: commands.join(", "), does };
+    return shown.length === 0 ? [] : [row];
+  });
+  return [...rows, DIGITS];
+}
 
 // src/ui/help.ts
-var help = (t) => v_flex3().id("forge-help").flex_1().min_h(0).overflow_y_scroll().p(16).gap(6).child(div4().text_color(t.muted_foreground).child("Keys  ·  esc or ? closes")).children(KEYS.map(([keys, does]) => h_flex3().gap(12).child(div4().w(90).flex_none().font_family(t.typography.mono).child(keys)).child(div4().flex_1().min_w(0).child(does))));
+var closing = (keys) => {
+  const close = [keyHint(keys, "back"), keyHint(keys, "help")].filter((one) => one !== null);
+  return close.length === 0 ? "Keys" : `Keys  ·  ${close.join(" or ")} closes`;
+};
+var help = (keys, t) => v_flex3().id("forge-help").flex_1().min_h(0).overflow_y_scroll().p(16).gap(6).child(div4().text_color(t.muted_foreground).child(closing(keys))).children(helpRows(keys).map(({ keys: shown, does }) => h_flex3().gap(12).child(div4().w(110).flex_none().font_family(t.typography.mono).child(shown)).child(div4().flex_1().min_w(0).child(does))));
 
 // src/ui/list.ts
 import { div as div5 } from "gpui-kit";
@@ -10979,21 +11235,23 @@ function toneColor(tone, t) {
       throw new Error("unknown log tone");
   }
 }
-function body(view, handlers, t) {
+function body(view, handlers, keys, t) {
   switch (view.kind) {
     case "loading":
       return div6().p(12).text_size(12).text_color(t.muted_foreground).child("Reading the log…");
     case "browser":
-      return v_flex5().p(12).gap(8).text_size(12).child(div6().text_color(t.muted_foreground).child(view.message === null ? "The forge serves no log for this job." : `The log could not be read: ${view.message}`)).child(h_flex5().child(button("forge-log-browser", "Open in browser  o", (cx) => handlers.open(view.url, cx), t)));
+      return v_flex5().p(12).gap(8).text_size(12).child(div6().text_color(t.muted_foreground).child(view.message === null ? "The forge serves no log for this job." : `The log could not be read: ${view.message}`)).child(h_flex5().child(button("forge-log-browser", withKey("Open in browser", keys, "browser"), (cx) => handlers.open(view.url, cx), t)));
     case "text":
       return v_flex5().id("forge-log-lines").flex_1().min_h(0).overflow_y_scroll().track_scroll(handlers.scroll).p(12).font_family(t.typography.mono).text_size(11.5).children(view.lines.map((line) => div6().text_color(toneColor(line.tone, t)).when(line.tone === "group", (el) => el.font_semibold()).child(line.text === "" ? " " : line.text)));
     default:
       throw new Error("unknown log view");
   }
 }
-function log3(job, view, handlers, actions, status, t) {
+function log3(job, view, handlers, actions, status, keys, t) {
   const mark = ciMark(job.state, t);
-  return v_flex5().flex_1().min_h(0).child(h_flex5().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", "← Back  esc", handlers.back, t)).child(div6().flex_none().text_color(mark.color).child(mark.glyph)).child(div6().flex_1().min_w(0).truncate().font_semibold().child(job.name)).children(view.kind === "text" ? [button("forge-log-copy", "Copy  c", (cx) => cx.write_to_clipboard(view.copy), t)] : []).children(actions === null ? [] : [actions]).child(button("forge-log-open", "Open  o", (cx) => handlers.open(job.url, cx), t))).children(status === null ? [] : [div6().px(12).pt(8).child(status)]).child(body(view, handlers, t));
+  return v_flex5().flex_1().min_h(0).child(h_flex5().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", withKey("← Back", keys, "back"), handlers.back, t)).child(div6().flex_none().text_color(mark.color).child(mark.glyph)).child(div6().flex_1().min_w(0).truncate().font_semibold().child(job.name)).children(view.kind === "text" ? [
+    button("forge-log-copy", withKey("Copy", keys, "copy"), (cx) => cx.write_to_clipboard(view.copy), t)
+  ] : []).children(actions === null ? [] : [actions]).child(button("forge-log-open", withKey("Open", keys, "browser"), (cx) => handlers.open(job.url, cx), t))).children(status === null ? [] : [div6().px(12).pt(8).child(status)]).child(body(view, handlers, keys, t));
 }
 
 // src/ui/screens.ts
@@ -11034,6 +11292,7 @@ class Writes {
   menu = null;
   target = null;
   offered = NO_OFFERS;
+  keys = DEFAULT_KEYS;
   answered;
   constructor(answered) {
     this.answered = answered;
@@ -11073,7 +11332,12 @@ class Writes {
     return target === null ? null : armedFor(this.actions, target.key, Date.now());
   }
   bar(url, space, detail, t) {
-    const bar = { deleteBranch: this.deleteBranch, armed: this.armed(), menu: this.menu };
+    const bar = {
+      deleteBranch: this.deleteBranch,
+      armed: this.armed(),
+      menu: this.menu,
+      keys: this.keys
+    };
     return actionBar(this.target, this.offered, bar, this.handlers(url, space, detail), t);
   }
   status(t) {
@@ -11081,7 +11345,7 @@ class Writes {
     return target === null ? null : statusLine(actionStatus(this.actions, target.key, Date.now()), t);
   }
   jobButtons(job, t) {
-    return jobButtons(jobActions(job), this.armed(), this.handlers(null, null, () => null), t);
+    return jobButtons(jobActions(job), this.armed(), this.handlers(null, null, () => null), this.keys, t);
   }
   redrawWhenAskingEnds(cx) {
     if (this.actions.kind === "armed")
@@ -11137,6 +11401,8 @@ class Forge extends View {
   hidden = new Set;
   typing = false;
   width = Number.POSITIVE_INFINITY;
+  height = 0;
+  keys = DEFAULT_KEYS;
   drawn = "";
   drawnAt = 0;
   dev = false;
@@ -11412,7 +11678,9 @@ class Forge extends View {
       log: logKeys,
       help: this.help,
       accounts: this.listed?.view.accounts.length ?? 0,
-      closes: this.overlay !== null && this.screen.kind === "list"
+      closes: this.overlay !== null && this.screen.kind === "list",
+      keys: this.keys,
+      halfPage: Math.max(1, Math.floor(this.height / ROW_HEIGHT / 2))
     };
   }
   pickAccount(view, id, one) {
@@ -11420,7 +11688,7 @@ class Forge extends View {
     this.hidden = one ? toggleHidden(this.hidden, id) : showOnly(all, this.hidden, id);
   }
   keyDown(event, cx, handles, view, selected, fetched) {
-    const key = keyName(event.key, event.modifiers.shift, event.key_char);
+    const key = keyName(event.key, event.modifiers, event.key_char);
     const command = keyCommand(key, this.keyState(selected, fetched));
     if (command === null)
       return;
@@ -11523,6 +11791,7 @@ class Forge extends View {
     const config = forge.config();
     const root = v_flex7().id("forge").size_full().bg(t.background).text_color(t.foreground).text_size(13).on_size_change((size, sizeCx) => {
       const width = size.width / zoom();
+      this.height = size.height / zoom();
       if (width === this.width)
         return;
       this.width = width;
@@ -11535,6 +11804,8 @@ class Forge extends View {
     return root.child(this.main(config.config, this.handles, cx, t, now));
   }
   main(config, handles, cx, t, now) {
+    this.keys = config.keys;
+    this.writes.keys = config.keys;
     if (config.accounts.length === 0)
       return message2("forge.json lists no accounts.", t);
     const { input, view } = this.list(config, now);
@@ -11587,7 +11858,7 @@ class Forge extends View {
   layout(view, selected, pane, fetched, handles, t) {
     const { openLog } = this;
     if (this.help)
-      return help(t);
+      return help(this.keys, t);
     if (openLog !== null) {
       const key = logKey2(openLog.source.key, openLog.job);
       const shown = logView(this.loader.logs.state(key));
@@ -11603,7 +11874,7 @@ class Forge extends View {
           clickCx.notify();
         },
         open: (url, clickCx) => clickCx.open_url(url)
-      }, this.writes.jobButtons(job, t), this.writes.status(t), t);
+      }, this.writes.jobButtons(job, t), this.writes.status(t), this.keys, t);
     }
     const body = this.narrow() && this.screen.kind === "detail" ? pane : this.listPane(view, selected, handles, t);
     return this.narrow() ? body : besides(body, pane, this.keyFocus === "detail", t);
