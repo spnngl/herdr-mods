@@ -60,7 +60,9 @@ export function seenOf(listing: Listing): SeenAccount {
 function prEvents(pr: PullRequest, before: SeenPr | undefined): Event[] {
   const events: Exclude<NotifyEvent, "mentioned">[] = [];
   if (pr.roles.includes("reviewer") && before?.reviewer !== true) events.push("review_requested");
-  if (pr.roles.includes("author")) {
+  // A PR of yours seen for the first time (new, or back in the list) sets
+  // where its CI and review start: their state is not news.
+  if (pr.roles.includes("author") && before !== undefined) {
     if (ciState(pr.ci) === "failure" && before?.ci !== "failure") events.push("ci_failed");
     if (pr.review !== before?.review) {
       if (pr.review === "approved") events.push("approved");

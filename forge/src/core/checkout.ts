@@ -94,6 +94,8 @@ export type Landing =
       readonly main: string;
       readonly machine: string | null;
       readonly branch: string;
+      /** The local branch has commits of its own: it was left as it is, not updated. */
+      readonly kept: boolean;
     };
 
 export type CheckoutError =
@@ -198,7 +200,7 @@ async function fetchBranch(
   exec: Exec,
   clone: Clone,
   source: BranchSource,
-): Promise<Result<string, string>> {
+): Promise<Result<{ readonly branch: string; readonly kept: boolean }, string>> {
   const space = { folder: clone.main, machine: clone.machine };
   const { remote } = clone;
   const { branch } = source;
@@ -217,15 +219,15 @@ async function fetchBranch(
   ]);
   if (local.ok) {
     // Fast-forward only: a refusal means local commits, which stay.
-    await git(exec, space, ["fetch", ".", `${tracking}:refs/heads/${branch}`]);
-    return ok(branch);
+    const forwarded = await git(exec, space, ["fetch", ".", `${tracking}:refs/heads/${branch}`]);
+    return ok({ branch, kept: !forwarded.ok });
   }
   const made = await git(
     exec,
     space,
     source.kind === "pull" ? ["branch", branch, tracking] : ["branch", "--track", branch, tracking],
   );
-  return made.ok ? ok(branch) : made;
+  return made.ok ? ok({ branch, kept: false }) : made;
 }
 
 /**
@@ -249,5 +251,5 @@ export async function checkout(
     return ok({ kind: "existing", folder: existing.path, machine: clone.machine });
   const fetched = await fetchBranch(ports.exec, clone, request.plan.source);
   if (!fetched.ok) return err({ kind: "local", message: fetched.error });
-  return ok({ kind: "new", main: clone.main, machine: clone.machine, branch: fetched.value });
+  return ok({ kind: "new", main: clone.main, machine: clone.machine, ...fetched.value });
 }

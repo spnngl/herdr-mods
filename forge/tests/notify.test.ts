@@ -66,7 +66,6 @@ describe("transitions", () => {
     ],
     ["a new PR asking your review", pr(9), pr(1, { roles: ["reviewer"] }), "review_requested 1"],
     ["your CI turning red", pr(1, { ci: running }), pr(1, { ci: red }), "ci_failed 1"],
-    ["a new PR of yours already red", pr(9), pr(1, { ci: red }), "ci_failed 1"],
     ["an approval", pr(1, { review: "required" }), pr(1, { review: "approved" }), "approved 1"],
     [
       "changes asked",
@@ -79,6 +78,8 @@ describe("transitions", () => {
   });
 
   test.each([
+    ["a new PR of yours already red", pr(9), pr(1, { ci: red })],
+    ["a new PR of yours already approved", pr(9), pr(1, { review: "approved" })],
     [
       "red CI on a PR you only review",
       pr(1, { ci: running, roles: ["reviewer"] }),

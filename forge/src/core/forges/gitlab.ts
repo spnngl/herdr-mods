@@ -742,6 +742,16 @@ const mrApi = (account: Account, pr: PullRequest): string =>
 /** GitLab refuses a merge whose `sha` is no longer the head with 409. */
 const HEAD_MOVED = 409;
 
+/**
+ * An MR whose diff GitLab has not computed yet has no head commit, and a
+ * write guarded by an empty `sha` is refused with no clear reason.
+ */
+const NO_HEAD: Result<never, ForgeError> = err({
+  kind: "http",
+  status: HEAD_MOVED,
+  message: "GitLab has not read this MR's head commit yet: refresh in a moment",
+});
+
 export const gitlab: Adapter = {
   list,
   branchPrs,
@@ -751,6 +761,7 @@ export const gitlab: Adapter = {
   branchDetail,
   log,
   async merge(account, http, pr, method, deleteBranch) {
+    if (pr.head.sha === "") return NO_HEAD;
     // One request: GitLab deletes the source branch itself when asked.
     const merged = await send(http, HEADERS, "PUT", `${mrApi(account, pr)}/merge`, {
       sha: pr.head.sha,
@@ -762,6 +773,7 @@ export const gitlab: Adapter = {
     return merged;
   },
   async approve(account, http, pr) {
+    if (pr.head.sha === "") return NO_HEAD;
     return send(http, HEADERS, "POST", `${mrApi(account, pr)}/approve`, { sha: pr.head.sha });
   },
   async comment(account, http, pr, body) {

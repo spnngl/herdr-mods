@@ -203,7 +203,7 @@ describe("checkout", () => {
       { "/r": ORIGIN },
     );
     expect(await checkout(ports, REQUEST)).toEqual(
-      ok({ kind: "new", main: "/r", machine: null, branch: "feature" }),
+      ok({ kind: "new", main: "/r", machine: null, branch: "feature", kept: false }),
     );
     expect(calls.slice(2)).toEqual([
       FETCH,
@@ -220,10 +220,13 @@ describe("checkout", () => {
       [FETCH]: out(),
       [LOCAL]: out("abc"),
     };
-    for (const answer of [out(), fail("! [rejected] (non-fast-forward)")]) {
+    for (const [answer, kept] of [
+      [out(), false],
+      [fail("! [rejected] (non-fast-forward)"), true],
+    ] as const) {
       const { ports, calls } = machine({ ...answers, [forward]: answer }, { "/r": ORIGIN });
       expect(await checkout(ports, REQUEST)).toEqual(
-        ok({ kind: "new", main: "/r", machine: null, branch: "feature" }),
+        ok({ kind: "new", main: "/r", machine: null, branch: "feature", kept }),
       );
       expect(calls.at(-1)).toBe(forward);
     }
@@ -245,7 +248,7 @@ describe("checkout", () => {
       source: { kind: "pull", ref: "refs/pull/4/head", branch: "pr/4" },
     } as const;
     expect(await checkout(ports, { ...REQUEST, plan })).toEqual(
-      ok({ kind: "new", main: "/r", machine: null, branch: "pr/4" }),
+      ok({ kind: "new", main: "/r", machine: null, branch: "pr/4", kept: false }),
     );
     expect(calls.at(-1)).toBe("/r: git branch pr/4 refs/forge/pr/4");
   });
@@ -267,7 +270,7 @@ describe("checkout", () => {
       source: { kind: "pull", ref: "refs/pull/4/head", branch: "pr/4" },
     } as const;
     expect(await checkout(ports, { ...REQUEST, plan })).toEqual(
-      ok({ kind: "new", main: "/r", machine: null, branch: "pr/4" }),
+      ok({ kind: "new", main: "/r", machine: null, branch: "pr/4", kept: true }),
     );
     expect(calls.at(-1)).toBe(forward);
   });
@@ -279,12 +282,13 @@ describe("checkout", () => {
         [LIST]: out(""),
         [FETCH]: out(),
         [LOCAL]: out("abc"),
+        "/r: git fetch . refs/remotes/origin/feature:refs/heads/feature": out(),
       },
       { "/r": ORIGIN },
     );
     const remote = { ...REQUEST, candidates: [{ folder: "/w/space", machine: "box" }] };
     expect(await checkout(ports, remote)).toEqual(
-      ok({ kind: "new", main: "/r", machine: "box", branch: "feature" }),
+      ok({ kind: "new", main: "/r", machine: "box", branch: "feature", kept: false }),
     );
     expect(options).toEqual([
       { on: "box", timeout: 10_000 },
@@ -358,7 +362,7 @@ describe("checkout", () => {
       {},
     );
     expect(await checkout(made.ports, { ...lone, clone: true })).toEqual(
-      ok({ kind: "new", main: "/src/org/repo", machine: null, branch: "feature" }),
+      ok({ kind: "new", main: "/src/org/repo", machine: null, branch: "feature", kept: false }),
     );
     expect(made.options[1]).toEqual({ on: null, timeout: 600_000 });
   });
