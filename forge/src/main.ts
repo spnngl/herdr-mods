@@ -32,6 +32,7 @@ import { prOf, targetOf } from "./core/target";
 import type { Target } from "./core/target";
 import type { Config } from "./core/config";
 import { pipelineRefs } from "./core/listing";
+import { nearbySources } from "./core/prefetch";
 import { parseProps } from "./core/props";
 import { NO_SELECTION, current, move, select } from "./core/selection";
 import type { Selection } from "./core/selection";
@@ -113,6 +114,8 @@ export default class Forge extends View {
   /** The selected row's detail source, as last rendered, and since when it is selected. */
   private source: DetailSource | null = null;
   private sourceAt = 0;
+  /** The details of the rows around the selection, as last rendered. */
+  private nearby: readonly DetailSource[] = [];
   /** The log the log pane last scrolled to the end of. */
   private scrolledLog: string | null = null;
   /** The row the list last scrolled to. */
@@ -282,7 +285,7 @@ export default class Forge extends View {
     if (config.kind === "ok") {
       const visible = window()?.visible ?? false;
       forge.poll(this, config.config, { now, visible, force });
-      this.pollDetail(now, config.config.pollSeconds * 1000, force);
+      this.pollDetail(now, config.config.pollSeconds * 1000, visible, force);
     }
     if (this.drawnFrom() !== this.drawn || now - this.drawnAt >= REDRAW_MS) cx.notify();
   }
@@ -294,11 +297,15 @@ export default class Forge extends View {
   }
 
   /** Keeps the selected detail and the open log loaded, and marks this copy alive in both stores. */
-  private pollDetail(now: number, maxAgeMs: number, force: boolean): void {
+  private pollDetail(now: number, maxAgeMs: number, visible: boolean, force: boolean): void {
     const { loader, source, openLog } = this;
     if (source !== null && force) loader.refresh(source.key);
-    const selected = source !== null && now - this.sourceAt >= DETAIL_DELAY ? source : null;
-    loader.poll(this, { selected, log: openLog }, now, maxAgeMs);
+    const settled = source !== null && now - this.sourceAt >= DETAIL_DELAY;
+    loader.poll(
+      this,
+      { selected: settled ? source : null, nearby: settled ? this.nearby : [], log: openLog },
+      { now, maxAgeMs, visible },
+    );
   }
 
   /** Shows a job's log, or opens a job the forge serves no log for. */
@@ -555,6 +562,7 @@ export default class Forge extends View {
     const selected = current(view.rows, this.selection);
     const target = selected === null ? null : targetOf(input.accounts, selected);
     const source = target === null ? null : detailSource(target);
+    this.nearby = nearbySources(input.accounts, view.rows, selected);
     if (source?.key !== this.source?.key) {
       this.sourceAt = now;
       this.openLog = null;

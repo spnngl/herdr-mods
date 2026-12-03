@@ -3,13 +3,16 @@ import { adapterFor } from "../core/forges/adapter";
 import { keepTail } from "../core/log";
 import type { Detail, ForgeError, Job, LogResult } from "../core/model";
 import { ok } from "../core/result";
-import { COPY_TIMEOUT, createStore } from "../core/store";
+import { prefetchSources } from "../core/prefetch";
+import { COPY_TIMEOUT, createStore, shownValue } from "../core/store";
 import type { Copy, Job as StoreJob, Store } from "../core/store";
 import { sharedForge } from "./forge";
 import { herdrExec, herdrFetch } from "./herdr";
 
 /** Details kept once seen, so going back to a PR shows it at once. */
 const KEPT = 40;
+/** Loads fetched ahead at once: they never crowd out what you open. */
+const AHEAD_AT_ONCE = 2;
 
 /** A job whose log is shown. */
 export interface OpenLog {
@@ -21,7 +24,17 @@ export interface OpenLog {
 export interface Wanted {
   /** The selected row's detail, kept fresher than `maxAgeMs`. */
   readonly selected: DetailSource | null;
+  /** The rows around it, fetched ahead. */
+  readonly nearby: readonly DetailSource[];
   readonly log: OpenLog | null;
+}
+
+export interface LoaderPoll {
+  readonly now: number;
+  /** The selected details are kept fresher than this. */
+  readonly maxAgeMs: number;
+  /** Nothing is fetched ahead while Herdr's window is hidden. */
+  readonly visible: boolean;
 }
 
 /** Details and job logs, shared by every copy: a PR open in two of them is fetched once. */
@@ -30,10 +43,12 @@ export interface DetailLoader {
   readonly logs: Store<LogResult, never>;
   /**
    * Keeps what every live copy wants loaded, `copy`'s `wanted` included, and
-   * marks `copy` alive. A detail no copy shows is fetched again only once
-   * shown with a new signature; a log, only when refreshed.
+   * marks `copy` alive. Fetches ahead, a few at a time, the rows around each
+   * selection and the PRs each account's listing says wait on you. A detail
+   * not selected is fetched again only once its signature changes; a log,
+   * only when refreshed.
    */
-  poll(copy: Copy, wanted: Wanted, now: number, maxAgeMs: number): void;
+  poll(copy: Copy, wanted: Wanted, options: LoaderPoll): void;
   /** Fetches the detail or log under `key` again on the next poll. */
   refresh(key: string): void;
 }
@@ -51,6 +66,17 @@ function byKey<T extends { readonly key: string }>(items: readonly T[]): T[] {
   });
 }
 
+/** The details each account's listing says to fetch ahead. */
+function prefetched(): DetailSource[] {
+  const forge = sharedForge();
+  const config = forge.config();
+  if (config.kind !== "ok") return [];
+  return config.config.accounts.flatMap((account) => {
+    const listing = shownValue(forge.accounts.state(account.id));
+    return listing === null ? [] : prefetchSources(account, listing);
+  });
+}
+
 function createDetailLoader(): DetailLoader {
   const details = createStore<Detail, ForgeError>(Date.now);
   const logs = createStore<LogResult, never>(Date.now);
@@ -62,7 +88,11 @@ function createDetailLoader(): DetailLoader {
   const signed = (key: string, signature: string): string =>
     `${signature}\0${refreshes.get(key) ?? 0}`;
 
-  const detailJob = (source: DetailSource, maxAgeMs: number): StoreJob<Detail, ForgeError> => {
+  const detailJob = (
+    source: DetailSource,
+    maxAgeMs: number,
+    background: boolean,
+  ): StoreJob<Detail, ForgeError> => {
     const { account, target } = source;
     const adapter = adapterFor(account.forge);
     const http = sharedForge().http(account);
@@ -70,6 +100,7 @@ function createDetailLoader(): DetailLoader {
       key: source.key,
       signature: signed(source.key, source.signature),
       maxAgeMs,
+      background,
       load: async () =>
         target.kind === "pr"
           ? adapter.detail(account, http, target.pr)
@@ -91,20 +122,22 @@ function createDetailLoader(): DetailLoader {
   return {
     details,
     logs,
-    poll(copy, wanted, now, maxAgeMs) {
+    poll(copy, wanted, { now, maxAgeMs, visible }) {
       copies.set(copy, { wanted, at: now });
       for (const [other, { at }] of copies) if (now - at >= COPY_TIMEOUT) copies.delete(other);
       const shown = [...copies.values()].map((live) => live.wanted);
       const selected = shown.flatMap((one) => one.selected ?? []);
       kept = byKey([...selected, ...kept]).slice(0, KEPT);
+      const ahead = [...shown.flatMap((one) => one.nearby), ...prefetched(), ...kept];
       const detailJobs = byKey([
-        ...selected.map((source) => detailJob(source, maxAgeMs)),
-        ...kept.map((source) => detailJob(source, Number.POSITIVE_INFINITY)),
+        ...selected.map((source) => detailJob(source, maxAgeMs, false)),
+        ...ahead.map((source) => detailJob(source, Number.POSITIVE_INFINITY, true)),
       ]);
       const logJobs = byKey(shown.flatMap((one) => (one.log === null ? [] : [logJob(one.log)])));
       const keys = new Set([...detailJobs, ...logJobs].map((job) => job.key));
       for (const key of refreshes.keys()) if (!keys.has(key)) refreshes.delete(key);
-      details.poll(copy, detailJobs, { now, maxAgeMs, force: false });
+      const background = visible ? AHEAD_AT_ONCE : 0;
+      details.poll(copy, detailJobs, { now, maxAgeMs, force: false, background });
       logs.poll(copy, logJobs, { now, maxAgeMs: Number.POSITIVE_INFINITY, force: false });
     },
     refresh(key) {

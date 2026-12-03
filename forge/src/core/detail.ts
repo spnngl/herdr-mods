@@ -29,7 +29,7 @@ export interface DetailSource {
 }
 
 /** Where a PR's detail comes from. */
-const prSource = (account: Account, pr: PullRequest): DetailSource => ({
+export const prSource = (account: Account, pr: PullRequest): DetailSource => ({
   key: pr.key,
   signature: `${pr.updatedAt}\0${ciState(pr.ci) ?? "none"}`,
   account,
