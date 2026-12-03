@@ -307,9 +307,9 @@ describe("gitlab.list", () => {
     expect(inbox.map((item) => item.subject.kind)).toEqual(["pr", "other", "other"]);
   });
 
-  test("names a deleted author ghost and a deleted fork after the target", async () => {
+  test("names a deleted author ghost, and a deleted fork no project", async () => {
     const pr = await mapped({ author: null, sourceProject: null, diffHeadSha: null });
-    expect([pr.author, pr.head.repo, pr.head.sha]).toEqual(["ghost", REPO, ""]);
+    expect([pr.author, pr.head.repo, pr.head.sha]).toEqual(["ghost", null, ""]);
   });
 
   test("keeps a fork's project as the head", async () => {
@@ -606,7 +606,7 @@ const pipeline = (jobs: unknown[]) => ({
   jobs: { nodes: jobs },
 });
 
-async function detailOf(fields: Record<string, unknown>) {
+async function detailOf(fields: Record<string, unknown>, on = gl) {
   const { http, seen } = server(() =>
     json({
       data: {
@@ -621,7 +621,7 @@ async function detailOf(fields: Record<string, unknown>) {
       },
     }),
   );
-  const result = await gitlab.detail(gl, http, PR);
+  const result = await gitlab.detail(on, http, PR);
   if (!result.ok) throw new Error(JSON.stringify(result.error));
   return { ...result.value, seen };
 }
@@ -767,6 +767,17 @@ describe("gitlab.detail", () => {
       },
     });
     expect(jobs[0]?.url).toBe("https://gitlab.example.io");
+  });
+
+  test("takes GraphQL's paths as they are on a site under a sub-path", async () => {
+    const sub = account("gl", {
+      forge: "gitlab",
+      host: "example.io",
+      api: "https://example.io/gl/api/v4",
+    });
+    const path = "/gl/group/sub/repo/-/jobs/1";
+    const { jobs } = await detailOf({ headPipeline: pipeline([job(1, { webPath: path })]) }, sub);
+    expect(jobs[0]?.url).toBe("https://example.io/gl/group/sub/repo/-/jobs/1");
   });
 
   test("has no jobs when the pipeline lists none", async () => {

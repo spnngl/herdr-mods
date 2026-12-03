@@ -113,7 +113,7 @@ describe("keepTail", () => {
           // Only while at most half the kept lines are dropped ones, as in real logs.
           const dropped = lines
             .slice(-2 * max)
-            .filter((one) => one === "" || one === "##[endgroup]");
+            .filter((one) => one.trim() === "" || one === "##[endgroup]");
           fc.pre(dropped.length * 2 <= Math.min(lines.length, 2 * max));
           const whole = lines.join("\n");
           const kept = keepTail({ kind: "text", text: whole }, max);

@@ -439,6 +439,7 @@ describe("detailView", () => {
       "Branch",
       "me/repo:fix → main",
     ],
+    [{ head: { repo: null, branch: "fix", sha: "a" } }, "Branch", "deleted fork:fix → main"],
     [{ ci: { kind: "none" } }, "CI", "none"],
     [{ review: "required" }, "Review", "review required"],
     [{ review: "approved" }, "Review", "approved"],

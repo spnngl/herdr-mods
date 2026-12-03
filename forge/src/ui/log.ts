@@ -2,7 +2,7 @@ import { div } from "gpui-kit";
 import type { Color, Context, Element } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import type { ScrollHandle, Theme } from "gpui-base";
-import type { JobView } from "../core/detail";
+import type { Job } from "../core/model";
 import type { LogTone, LogView } from "../core/log";
 import { AMBER, button, ciMark } from "./style";
 
@@ -86,7 +86,7 @@ function body(view: LogView, handlers: LogHandlers, t: Theme): Element {
  * re-run and cancel buttons, `status` what the last of them did.
  */
 export function log(
-  job: JobView,
+  job: Pick<Job, "name" | "state" | "url">,
   view: LogView,
   handlers: LogHandlers,
   actions: Element | null,

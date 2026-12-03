@@ -30,6 +30,10 @@ export interface RepoRef {
 /** The key of a repo in maps and in shared state: `host/path`. */
 export const repoKey = (repo: RepoRef): string => `${repo.host}/${repo.path}`;
 
+/** A PR whose head branch is in its own repo: not a fork's, live or deleted. */
+export const sameRepoHead = (pr: Pick<PullRequest, "head" | "repo">): boolean =>
+  pr.head.repo !== null && repoKey(pr.head.repo) === repoKey(pr.repo);
+
 /** A branch of a repo. */
 export interface BranchRef {
   readonly repo: RepoRef;
@@ -106,7 +110,8 @@ export interface PullRequest {
   readonly author: string;
   readonly draft: boolean;
   readonly repo: RepoRef;
-  readonly head: { readonly repo: RepoRef; readonly branch: string; readonly sha: string };
+  /** `repo` is null when the PR came from a fork that was deleted since. */
+  readonly head: { readonly repo: RepoRef | null; readonly branch: string; readonly sha: string };
   readonly base: string;
   readonly review: Review;
   readonly mergeable: Mergeable;
@@ -255,6 +260,10 @@ export type Discussion =
       readonly resolved: boolean;
       readonly comments: readonly [Comment, ...Comment[]];
     };
+
+/** When a discussion started: its first comment. */
+export const openedAt = (item: Discussion): string =>
+  item.kind === "thread" ? item.comments[0].createdAt : item.comment.createdAt;
 
 /** What the list does not carry: fetched for the selected row. */
 export interface Detail {

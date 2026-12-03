@@ -171,7 +171,7 @@ function route(forge: Data, request: Sent): Answer {
     return found === undefined ? refusal(404, "pull not found") : json(found);
   }
   match = REVIEWS.exec(path);
-  if (match !== null) return json(forge.reviews[`${match[1]}/${match[2]}`] ?? []);
+  if (match !== null) return json(page(forge.reviews[`${match[1]}/${match[2]}`] ?? [], query));
   match = LINES.exec(path);
   if (match !== null) return json(forge.lines[match[1] ?? ""] ?? []);
   match = PULLS.exec(path);
@@ -297,7 +297,7 @@ describe("list", () => {
       "GET /repos/issues/search?type=pulls&state=open&mentioned=true&limit=50&page=1",
       "GET /notifications?status-types=unread&limit=50&page=1",
       "GET /repos/Org/Repo/pulls/1",
-      "GET /repos/Org/Repo/pulls/1/reviews?limit=50",
+      "GET /repos/Org/Repo/pulls/1/reviews?limit=50&page=1",
       "GET /repos/Org/Repo/commits/sha1/status",
     ]);
   });
@@ -363,7 +363,7 @@ describe("list", () => {
     );
     expect(fork.head.repo).toEqual({ host: "forge.example.io", path: "you/repo" });
     const gone = await onlyPr(withPull({ head: { ref: "fix", sha: "sha1", repo: null } }));
-    expect(gone.head.repo).toEqual(REPO);
+    expect(gone.head.repo).toBeNull();
   });
 
   test("an older Forgejo without drafts has none", async () => {
@@ -430,6 +430,15 @@ describe("list", () => {
     const forge = withPull({ requested_reviewers: requested });
     forge.reviews["org/repo/1"] = [...reviews];
     expect((await onlyPr(forge)).review).toBe(expected);
+  });
+
+  test("reads every page of reviews: a late change request counts", async () => {
+    const forge = withPull({ requested_reviewers: [] });
+    forge.reviews["org/repo/1"] = [
+      ...Array.from({ length: 50 }, (_, i) => review(i + 1, "APPROVED")),
+      review(51, "REQUEST_CHANGES"),
+    ];
+    expect((await onlyPr(forge)).review).toBe("changes_requested");
   });
 
   test.each([

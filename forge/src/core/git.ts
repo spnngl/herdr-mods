@@ -165,9 +165,12 @@ export function createGitReader(
     const key = `${on ?? ""}\0${host}`;
     let found = hostnames.get(key);
     if (found === undefined) {
-      found = exec("ssh", ["-G", host], { on, timeout: RUN_TIMEOUT }).then((run) =>
-        run.ok && run.value.code === 0 ? parseSshHostname(run.value.stdout) : null,
-      );
+      found = exec("ssh", ["-G", host], { on, timeout: RUN_TIMEOUT }).then((run) => {
+        const name = run.ok && run.value.code === 0 ? parseSshHostname(run.value.stdout) : null;
+        // A failure (a machine unreachable for now, say) is asked again next time.
+        if (name === null) hostnames.delete(key);
+        return name;
+      });
       hostnames.set(key, found);
     }
     return found;

@@ -103,6 +103,44 @@ export async function call<T>(
     : err({ kind: "schema", message: z.prettifyError(parsed.error) });
 }
 
+const GraphqlErrorsSchema = z
+  .array(z.object({ message: z.string(), type: z.string().optional() }))
+  .optional();
+
+/**
+ * A GraphQL query's `data`, parsed by `data`, or its `errors` as a `ForgeError`.
+ * Something that does not exist (GitHub's `NOT_FOUND`: a deleted PR, repo or
+ * ref) is a `null` in `data`, not an error: one of them must not fail the rest.
+ */
+export async function graphqlCall<T>(
+  http: Http,
+  url: string,
+  headers: Readonly<Record<string, string>>,
+  query: string,
+  variables: Readonly<Record<string, unknown>>,
+  data: z.ZodType<T>,
+): Promise<Result<T, ForgeError>> {
+  const answer = await call(
+    http,
+    {
+      method: "POST",
+      url,
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ query, variables }),
+    },
+    z.object({ data: data.nullish(), errors: GraphqlErrorsSchema }),
+  );
+  if (!answer.ok) return answer;
+  const errors = (answer.value.errors ?? []).filter((e) => e.type !== "NOT_FOUND");
+  if (errors.some((e) => e.type === "RATE_LIMITED")) return err({ kind: "rate_limited" });
+  if (errors.length > 0)
+    return err({ kind: "http", status: 200, message: errors.map((e) => e.message).join("; ") });
+  const { data: value } = answer.value;
+  if (value === null || value === undefined)
+    return err({ kind: "schema", message: "the answer has no data" });
+  return ok(value);
+}
+
 /** Sends a write whose answer is not worth reading. */
 export async function send(
   http: Http,

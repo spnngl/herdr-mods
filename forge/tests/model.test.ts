@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { numberLabel, repoKey, rollupCi } from "../src/core/model";
+import { numberLabel, repoKey, rollupCi, sameRepoHead } from "../src/core/model";
 import type { CiState } from "../src/core/model";
 
 const ORDER: readonly CiState[] = [
@@ -54,5 +54,17 @@ describe("numberLabel", () => {
     ["forgejo", "#12"],
   ] as const)("%s writes %s", (forge, label) => {
     expect(numberLabel({ forge, number: 12 })).toBe(label);
+  });
+});
+
+describe("sameRepoHead", () => {
+  const repo = { host: "github.com", path: "org/repo" };
+  test.each([
+    [repo, true],
+    [{ host: "github.com", path: "me/repo" }, false],
+    [{ host: "example.com", path: "org/repo" }, false],
+    [null, false],
+  ])("a head in %p is in the repo: %p", (head, same) => {
+    expect(sameRepoHead({ repo, head: { repo: head, branch: "b", sha: "s" } })).toBe(same);
   });
 });

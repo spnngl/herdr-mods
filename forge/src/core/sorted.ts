@@ -6,3 +6,6 @@ export function sorted<T>(fresh: T[], compare: (a: T, b: T) => number): T[] {
   // oxlint-disable-next-line unicorn/no-array-sort -- `fresh` is ours to mutate.
   return fresh.sort(compare);
 }
+
+/** Oldest first. Timestamps compare as times: forges write zones and fractions differently. */
+export const byTime = (a: string, b: string): number => Date.parse(a) - Date.parse(b);

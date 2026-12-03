@@ -119,7 +119,10 @@ const ConfigSchema = z
         seen.add(account.id);
       }
     }),
-    sections: z.array(z.enum(SECTIONS)).default([...SECTIONS]),
+    sections: z
+      .array(z.enum(SECTIONS))
+      .default([...SECTIONS])
+      .transform((sections) => [...new Set(sections)]),
     watch: z.array(WatchSchema).default([]),
     clones: z
       .string()

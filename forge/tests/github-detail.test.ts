@@ -339,13 +339,17 @@ describe("detail", () => {
   });
 
   test("reports a PR gone since the listing", async () => {
-    expect(await github.detail(gh, server(json({ data: { node: null } })).http, PR)).toEqual(
+    const gone = json({
+      data: { node: null },
+      errors: [{ type: "NOT_FOUND", message: "no node" }],
+    });
+    expect(await github.detail(gh, server(gone).http, PR)).toEqual(
       err({ kind: "http", status: 404, message: "the PR is gone" }),
     );
   });
 
   test("returns GraphQL errors", async () => {
-    const answer = json({ errors: [{ type: "NOT_FOUND", message: "no such node" }] });
+    const answer = json({ errors: [{ type: "FORBIDDEN", message: "no such node" }] });
     expect(await github.detail(gh, server(answer).http, PR)).toEqual(
       err({ kind: "http", status: 200, message: "no such node" }),
     );

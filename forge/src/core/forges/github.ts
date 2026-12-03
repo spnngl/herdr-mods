@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MERGE_METHODS, ROLES, prKey } from "../model";
+import { MERGE_METHODS, ROLES, openedAt, prKey } from "../model";
 import type {
   PrRef,
   Account,
@@ -29,10 +29,10 @@ import type {
 } from "../model";
 import type { Http, LogPorts } from "../ports";
 import { err, ok } from "../result";
-import { sorted } from "../sorted";
+import { byTime, sorted } from "../sorted";
 import type { Result } from "../result";
 import type { Adapter } from "./adapter";
-import { bodyOf, call, chunked, send } from "./rest";
+import { bodyOf, call, chunked, graphqlCall, send } from "./rest";
 
 const SEARCH_PAGE = 50;
 const INBOX_PAGE = 50;
@@ -127,23 +127,14 @@ const BRANCH_DETAIL_QUERY = `query($o: String!, $n: String!, $b: String!) {
   }
 }`;
 
-const GraphqlErrorsSchema = z
-  .array(z.object({ message: z.string(), type: z.string().optional() }))
-  .optional();
-
 const SearchSchema = z.object({
-  data: z
-    .object({
-      search: z.object({
-        pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
-        nodes: z.array(z.object({ id: z.string() })),
-      }),
-    })
-    .nullish(),
-  errors: GraphqlErrorsSchema,
+  search: z.object({
+    pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
+    nodes: z.array(z.object({ id: z.string() })),
+  }),
 });
 
-type SearchData = NonNullable<z.infer<typeof SearchSchema>["data"]>;
+type SearchData = z.infer<typeof SearchSchema>;
 
 const PrNodeSchema = z.object({
   id: z.string(),
@@ -178,55 +169,37 @@ const PrNodeSchema = z.object({
 });
 type PrNode = z.infer<typeof PrNodeSchema>;
 
-const NodesSchema = z.object({
-  // A PR deleted or hidden since the search is `null`.
-  data: z.object({ nodes: z.array(PrNodeSchema.nullable()) }).nullish(),
-  errors: GraphqlErrorsSchema,
-});
+// A PR deleted or hidden since the search is `null`.
+const NodesSchema = z.object({ nodes: z.array(PrNodeSchema.nullable()) });
 
 const StatesSchema = z.object({
-  data: z
+  nodes: z.array(
+    z.object({ id: z.string(), state: z.enum(["OPEN", "MERGED", "CLOSED"]) }).nullable(),
+  ),
+});
+
+// A repo that does not exist is `null`.
+const BranchPrsSchema = z.record(
+  z.string(),
+  z.object({ pullRequests: z.object({ nodes: z.array(PrNodeSchema) }) }).nullable(),
+);
+
+// A repo or branch that does not exist is `null`; a ref to a tag has no `url`.
+const BranchCiSchema = z.record(
+  z.string(),
+  z
     .object({
-      nodes: z.array(
-        z.object({ id: z.string(), state: z.enum(["OPEN", "MERGED", "CLOSED"]) }).nullable(),
-      ),
-    })
-    .nullish(),
-  errors: GraphqlErrorsSchema,
-});
-
-const BranchPrsSchema = z.object({
-  // A repo that does not exist is `null`.
-  data: z
-    .record(
-      z.string(),
-      z.object({ pullRequests: z.object({ nodes: z.array(PrNodeSchema) }) }).nullable(),
-    )
-    .nullish(),
-  errors: GraphqlErrorsSchema,
-});
-
-const BranchCiSchema = z.object({
-  // A repo or branch that does not exist is `null`; a ref to a tag has no `url`.
-  data: z
-    .record(
-      z.string(),
-      z
+      ref: z
         .object({
-          ref: z
-            .object({
-              target: z.object({
-                url: z.string().optional(),
-                statusCheckRollup: z.object({ state: z.string() }).nullish(),
-              }),
-            })
-            .nullable(),
+          target: z.object({
+            url: z.string().optional(),
+            statusCheckRollup: z.object({ state: z.string() }).nullish(),
+          }),
         })
         .nullable(),
-    )
-    .nullish(),
-  errors: GraphqlErrorsSchema,
-});
+    })
+    .nullable(),
+);
 
 const CheckRunSchema = z.object({
   databaseId: z.number().int(),
@@ -271,53 +244,43 @@ const CommentSchema = z.object({
 
 const DetailSchema = z.object({
   // A PR deleted since the listing is `null`.
-  data: z
+  node: z
     .object({
-      node: z
-        .object({
-          body: z.string(),
-          comments: z.object({ nodes: z.array(CommentSchema.extend({ id: z.string() })) }),
-          reviews: z.object({
-            nodes: z.array(CommentSchema.extend({ id: z.string(), state: z.string() })),
+      body: z.string(),
+      comments: z.object({ nodes: z.array(CommentSchema.extend({ id: z.string() })) }),
+      reviews: z.object({
+        nodes: z.array(CommentSchema.extend({ id: z.string(), state: z.string() })),
+      }),
+      reviewThreads: z.object({
+        nodes: z.array(
+          z.object({
+            id: z.string(),
+            isResolved: z.boolean(),
+            path: z.string(),
+            line: z.number().int().nullable(),
+            comments: z.object({ nodes: z.array(CommentSchema) }),
           }),
-          reviewThreads: z.object({
-            nodes: z.array(
-              z.object({
-                id: z.string(),
-                isResolved: z.boolean(),
-                path: z.string(),
-                line: z.number().int().nullable(),
-                comments: z.object({ nodes: z.array(CommentSchema) }),
-              }),
-            ),
-          }),
-          commits: z.object({ nodes: z.array(z.object({ commit: ChecksSchema })) }),
-        })
-        .nullable(),
+        ),
+      }),
+      commits: z.object({ nodes: z.array(z.object({ commit: ChecksSchema })) }),
     })
-    .nullish(),
-  errors: GraphqlErrorsSchema,
+    .nullable(),
 });
 
 const BranchDetailSchema = z.object({
   // A repo or branch that does not exist is `null`; a ref to a tag has no `checkSuites`.
-  data: z
+  repository: z
     .object({
-      repository: z
+      ref: z
         .object({
-          ref: z
-            .object({
-              target: z.union([
-                ChecksSchema.extend({ url: z.string() }),
-                z.strictObject({}).transform(() => null),
-              ]),
-            })
-            .nullable(),
+          target: z.union([
+            ChecksSchema.extend({ url: z.string() }),
+            z.strictObject({}).transform(() => null),
+          ]),
         })
         .nullable(),
     })
-    .nullish(),
-  errors: GraphqlErrorsSchema,
+    .nullable(),
 });
 
 const NotificationSchema = z.object({
@@ -380,42 +343,14 @@ const HEADERS = {
 export const graphqlUrl = (api: string): string =>
   api.endsWith("/api/v3") ? `${api.slice(0, -"/v3".length)}/graphql` : `${api}/graphql`;
 
-/**
- * A GraphQL query's `data`, or its `errors` as a `ForgeError`. With
- * `missing: "null"`, a repo or ref that does not exist is a `null` in `data`,
- * not an error.
- */
-async function graphql<T>(
+const graphql = <T>(
   account: Account,
   http: Http,
   query: string,
   variables: Readonly<Record<string, unknown>>,
-  schema: z.ZodType<{ data?: T | null | undefined; errors?: z.infer<typeof GraphqlErrorsSchema> }>,
-  missing: "error" | "null" = "error",
-): Promise<Result<T, ForgeError>> {
-  const answer = await call(
-    http,
-    {
-      method: "POST",
-      url: graphqlUrl(account.api),
-      headers: { ...HEADERS, "Content-Type": "application/json" },
-      body: JSON.stringify({ query, variables }),
-    },
-    schema,
-  );
-  if (!answer.ok) return answer;
-  const { data } = answer.value;
-  const errors = (answer.value.errors ?? []).filter(
-    (e) => missing === "error" || e.type !== "NOT_FOUND",
-  );
-  if (errors.length > 0) {
-    if (errors.some((e) => e.type === "RATE_LIMITED")) return err({ kind: "rate_limited" });
-    return err({ kind: "http", status: 200, message: errors.map((e) => e.message).join("; ") });
-  }
-  if (data === null || data === undefined)
-    return err({ kind: "schema", message: "the answer has no data" });
-  return ok(data);
-}
+  data: z.ZodType<T>,
+): Promise<Result<T, ForgeError>> =>
+  graphqlCall(http, graphqlUrl(account.api), HEADERS, query, variables, data);
 
 /** The ids one search finds, page after page. */
 async function search(
@@ -473,10 +408,9 @@ function toPullRequest(account: Account, node: PrNode, roles: ReadonlySet<Role>)
     draft: node.isDraft,
     repo,
     head: {
-      // A deleted fork leaves no head repo; the base repo still serves refs/pull/N/head.
       repo:
         node.headRepository === null
-          ? repo
+          ? null
           : { host: account.host, path: node.headRepository.nameWithOwner.toLowerCase() },
       branch: node.headRefName,
       sha: node.headRefOid,
@@ -661,7 +595,6 @@ async function branchPrs(
         branchPrsQuery(chunk.length),
         perRepoVariables(chunk, (name) => name),
         BranchPrsSchema,
-        "null",
       ),
     ),
   );
@@ -691,7 +624,6 @@ async function branchCi(
         branchCiQuery(chunk.length),
         perRepoVariables(chunk, (name) => `refs/heads/${name}`),
         BranchCiSchema,
-        "null",
       ),
     ),
   );
@@ -769,10 +701,7 @@ const toComment = (comment: z.infer<typeof CommentSchema>): Comment => ({
   url: comment.url,
 });
 
-const opened = (item: Discussion): string =>
-  item.kind === "thread" ? item.comments[0].createdAt : item.comment.createdAt;
-
-type DetailNode = NonNullable<NonNullable<z.infer<typeof DetailSchema>["data"]>["node"]>;
+type DetailNode = NonNullable<z.infer<typeof DetailSchema>["node"]>;
 
 /** Comments, reviews with text, and threads, oldest first. A pending review is not out yet. */
 function toDiscussions(node: DetailNode): Discussion[] {
@@ -802,7 +731,7 @@ function toDiscussions(node: DetailNode): Discussion[] {
       comments: [first, ...rest],
     });
   }
-  return sorted(items, (a, b) => opened(a).localeCompare(opened(b)));
+  return sorted(items, (a, b) => byTime(openedAt(a), openedAt(b)));
 }
 
 async function detail(
@@ -834,7 +763,6 @@ async function branchDetail(
     BRANCH_DETAIL_QUERY,
     { o: owner, n: name, b: `refs/heads/${ref.branch}` },
     BranchDetailSchema,
-    "null",
   );
   if (!answer.ok) return answer;
   const target = answer.value.repository?.ref?.target ?? null;
@@ -917,7 +845,7 @@ async function merge(
     return merged.error.kind === "http" && merged.error.status === HEAD_MOVED
       ? err({ kind: "changed" })
       : merged;
-  if (!deleteBranch) return merged;
+  if (!deleteBranch || pr.head.repo === null) return merged;
   const ref = pr.head.branch.split("/").map(encodeURIComponent).join("/");
   const deleted = await send(
     http,

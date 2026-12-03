@@ -1,4 +1,4 @@
-import { repoKey } from "./model";
+import { repoKey, sameRepoHead } from "./model";
 import type { Listing, PrKey, PrState, PullRequest, Restack } from "./model";
 import { sorted } from "./sorted";
 
@@ -23,8 +23,7 @@ function forest(prs: readonly PullRequest[]): [PrKey, Place][] {
   // A fork's head branch is not in the repo: no PR of the repo can be based on it.
   const heads = new Map<string, PullRequest>();
   for (const pr of ordered) {
-    if (repoKey(pr.head.repo) === repoKey(pr.repo) && !heads.has(pr.head.branch))
-      heads.set(pr.head.branch, pr);
+    if (sameRepoHead(pr) && !heads.has(pr.head.branch)) heads.set(pr.head.branch, pr);
   }
   const children = new Map<PrKey, PullRequest[]>();
   const roots: PullRequest[] = [];

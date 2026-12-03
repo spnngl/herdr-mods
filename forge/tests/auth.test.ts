@@ -46,7 +46,7 @@ describe("token", () => {
     const { exec } = fakeExec(printed("secret-1"), printed("secret-2"));
     const tokens = createTokens(exec);
     await tokens.token(gh);
-    tokens.invalidate(gh.id);
+    tokens.invalidate(gh.id, "secret-1");
     expect(await tokens.token(gh)).toEqual(ok("secret-2"));
   });
 
@@ -90,19 +90,24 @@ describe("token", () => {
     );
   });
 
-  test("does not let a stale failure drop a newer call", async () => {
-    // Each call waits until the test answers it.
-    const answers: ((reply: Result<ExecOutput, string>) => void)[] = [];
-    const tokens = createTokens(() => new Promise((resolve) => answers.push(resolve)));
-    const stale = tokens.token(gh);
-    tokens.invalidate(gh.id);
+  test("forgets only the rejected token: many 401s rerun the command once", async () => {
+    const { exec, calls } = fakeExec(printed("secret-1"), printed("secret-2"));
+    const tokens = createTokens(exec);
+    await tokens.token(gh);
+    tokens.invalidate(gh.id, "secret-1");
     const fresh = tokens.token(gh);
-    answers[1]?.(printed("secret-2"));
+    tokens.invalidate(gh.id, "secret-1");
     expect(await fresh).toEqual(ok("secret-2"));
-    answers[0]?.(printed("", 1));
-    await stale;
+    tokens.invalidate(gh.id, "secret-1");
     expect(await tokens.token(gh)).toEqual(ok("secret-2"));
-    expect(answers).toHaveLength(2);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("refuses output that is more than a token", async () => {
+    const { exec } = fakeExec(printed("warning: old version\nsecret-1"));
+    expect(await createTokens(exec).token(gh)).toEqual(
+      err({ kind: "auth_command", exit: 0, stderr: "it printed more than a token" }),
+    );
   });
 });
 
@@ -111,7 +116,7 @@ describe("redact", () => {
     const { exec } = fakeExec(printed("secret-1"), printed("secret-2"));
     const tokens = createTokens(exec);
     await tokens.token(gh);
-    tokens.invalidate(gh.id);
+    tokens.invalidate(gh.id, "secret-1");
     await tokens.token(gh);
     expect(tokens.redact("a secret-1 b secret-2 c secret-1")).toBe("a *** b *** c ***");
   });

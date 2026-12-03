@@ -25,7 +25,9 @@ import {
   offers,
   press,
   settle,
+  unexpired,
 } from "./core/actions";
+import { shownValue } from "./core/store";
 import type { Action, ActionState, ActionTarget, Offers } from "./core/actions";
 import type { Config } from "./core/config";
 import { pipelineRefs } from "./core/listing";
@@ -112,9 +114,8 @@ export default class Forge extends View {
   private filter = "";
   private typing = false;
   private width = Number.POSITIVE_INFINITY;
-  private seenVersion = -1;
-  private seenConfig = -1;
-  private seenSpace: string | null = null;
+  /** What the last render drew from, and when. */
+  private drawn = "";
   private drawnAt = 0;
   /** The `just forge dev` window: shows the fetch counter. */
   private dev = false;
@@ -128,9 +129,10 @@ export default class Forge extends View {
   /** The selected row's detail source, as last rendered, and since when it is selected. */
   private source: DetailSource | null = null;
   private sourceAt = 0;
-  private seenDetail = -1;
   /** The log the log pane last scrolled to the end of. */
   private scrolledLog: string | null = null;
+  /** The row the list last scrolled to. */
+  private scrolledTo: string | null = null;
   private actions: ActionState = IDLE;
   /** Delete the branch with the merge; off again on another row. */
   private deleteBranch = false;
@@ -166,13 +168,17 @@ export default class Forge extends View {
   /** Reads forge.json, then again on each change. Ends with the copy. */
   private async watchConfig(task: AsyncContext): Promise<never> {
     const forge = sharedForge();
+    const home = appHome();
     await forge.reloadConfig();
     this.tick(task, false);
     for (;;) {
-      const changed = await watchFolder(appHome());
+      const changed = await watchFolder(home);
       // An empty batch is a cancelled or reclaimed watch: read again, gently.
       if (changed.length === 0) await task.sleep(1000);
-      if (changed.length === 0 || changed.some((path) => path.endsWith("/forge.json"))) {
+      if (
+        changed.length === 0 ||
+        changed.some((path) => path === home || path.endsWith("/forge.json"))
+      ) {
         await forge.reloadConfig();
         this.tick(task, false);
       }
@@ -275,8 +281,7 @@ export default class Forge extends View {
   private fetchedDetail(): Detail | null {
     const { source } = this;
     if (source === null) return null;
-    const state = this.loader.details.state(source.key);
-    return state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
+    return shownValue(this.loader.details.state(source.key));
   }
 
   /** The selected row's job `id`, as last fetched. */
@@ -289,28 +294,18 @@ export default class Forge extends View {
     const forge = sharedForge();
     const now = Date.now();
     const config = forge.config();
-    const configChanged = forge.configVersion() !== this.seenConfig;
-    this.seenConfig = forge.configVersion();
     if (config.kind === "ok") {
       const visible = window()?.visible ?? false;
-      forge.poll(this, config.config, { now, visible, force: force || configChanged });
+      forge.poll(this, config.config, { now, visible, force });
       this.pollDetail(now, config.config.pollSeconds * 1000, force);
     }
-    const detailVersion = this.loader.details.version + this.loader.logs.version;
-    const detailChanged = detailVersion !== this.seenDetail;
-    this.seenDetail = detailVersion;
-    const space = focused()?.space ?? null;
-    const spaceChanged = space !== this.seenSpace;
-    this.seenSpace = space;
-    if (
-      configChanged ||
-      spaceChanged ||
-      detailChanged ||
-      forge.version() !== this.seenVersion ||
-      now - this.drawnAt >= REDRAW_MS
-    ) {
-      cx.notify();
-    }
+    if (this.drawnFrom() !== this.drawn || now - this.drawnAt >= REDRAW_MS) cx.notify();
+  }
+
+  /** Everything a render shows that can change without this copy knowing. */
+  private drawnFrom(): string {
+    const { details, logs } = this.loader;
+    return [sharedForge().version(), details.version, logs.version, focused()?.space].join("\0");
   }
 
   /** Keeps the selected detail and the open log loaded, and marks this copy alive in both stores. */
@@ -429,7 +424,6 @@ export default class Forge extends View {
       logKeys = {
         job: this.fetchedJob(openLog.job.id) ?? openLog.job,
         copy: shown.kind === "text" ? shown.copy : null,
-        url: findJob(fetched, openLog.job.id)?.url ?? openLog.job.url,
       };
     }
     return {
@@ -437,7 +431,7 @@ export default class Forge extends View {
       composing: this.composing,
       filtered: this.filter !== "",
       focus: this.keyFocus,
-      actions: this.actions,
+      actions: unexpired(this.actions, Date.now()),
       target: this.target,
       offered: this.offered,
       deleteBranch: this.deleteBranch,
@@ -474,6 +468,7 @@ export default class Forge extends View {
         return;
       case "move":
         this.selection = move(view.rows, this.selection, command.delta);
+        this.pending = null;
         this.cursor = null;
         this.keyFocus = "list";
         cx.timer.after(DETAIL_DELAY + 50, (timer) => this.tick(timer, false));
@@ -543,8 +538,8 @@ export default class Forge extends View {
     const t = cx.theme();
     const now = Date.now();
     this.drawnAt = now;
+    this.drawn = this.drawnFrom();
     const forge = sharedForge();
-    this.seenVersion = forge.version();
     const config = forge.config();
     const root = v_flex()
       .id("forge")
@@ -629,6 +624,7 @@ export default class Forge extends View {
     if (target?.key !== this.target?.key) {
       this.deleteBranch = false;
       this.menu = null;
+      this.actions = disarm(this.actions);
     }
     this.target = target;
     this.offered = offers(target, {
@@ -747,14 +743,7 @@ export default class Forge extends View {
         this.scrolledLog = key;
         handles.logScroll.scroll_to_item(shown.lines.length - 1);
       }
-      const job = findJob(fetched, openLog.job.id) ?? {
-        id: openLog.job.id,
-        name: openLog.job.name,
-        state: openLog.job.state,
-        url: openLog.job.url,
-        log: true,
-      };
-      const fetchedJob = this.fetchedJob(openLog.job.id) ?? openLog.job;
+      const job = this.fetchedJob(openLog.job.id) ?? openLog.job;
       return log(
         job,
         shown,
@@ -766,7 +755,7 @@ export default class Forge extends View {
           },
           open: (url, clickCx) => clickCx.open_url(url),
         },
-        this.jobButtons(fetchedJob, t),
+        this.jobButtons(job, t),
         this.status(t, Date.now()),
         t,
       );
@@ -794,6 +783,7 @@ export default class Forge extends View {
   private listPane(view: ListView, selected: Row | null, handles: Handles, t: Theme): Element {
     const click = (row: Row, cx: Context) => {
       this.selection = select(view.rows, row);
+      this.pending = null;
       this.openDetail(cx);
     };
     const { children, selectedChild } = sections(
@@ -806,7 +796,11 @@ export default class Forge extends View {
       },
       t,
     );
-    if (selectedChild >= 0) handles.scroll.scroll_to_item(selectedChild);
+    // Only on a new selection: a redraw must not undo the user's own scrolling.
+    const scrollTo = selectedChild >= 0 ? (selected?.id ?? null) : null;
+    if (scrollTo !== null && scrollTo !== this.scrolledTo)
+      handles.scroll.scroll_to_item(selectedChild);
+    this.scrolledTo = scrollTo;
     return v_flex()
       .flex_1()
       .min_w(0)

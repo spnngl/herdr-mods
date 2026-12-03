@@ -30,10 +30,14 @@ export function accountFor(repo: RepoRef, accounts: readonly Account[]): Account
 const sameRepo = (a: RepoRef, b: RepoRef): boolean => repoKey(a) === repoKey(b);
 
 /** A PR is checked out in a space: its head branch, from one of the space's remotes. */
-export const onSpaceBranch = (pr: Pick<PullRequest, "head">, space: SpaceRepos): boolean =>
-  space.branch !== null &&
-  pr.head.branch === space.branch.name &&
-  space.remotes.some((remote) => sameRepo(remote, pr.head.repo));
+export function onSpaceBranch(pr: Pick<PullRequest, "head">, space: SpaceRepos): boolean {
+  const { repo, branch } = pr.head;
+  return (
+    repo !== null &&
+    branch === space.branch?.name &&
+    space.remotes.some((remote) => sameRepo(remote, repo))
+  );
+}
 
 /** A space has `ref` checked out, tracking it. */
 export const spaceTracks = (space: SpaceRepos, ref: BranchRef): boolean =>

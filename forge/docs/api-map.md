@@ -99,7 +99,8 @@ Measured on a self-hosted GitLab CE 19.6, 2026-12-02.
   (`Rebase`), others make a merge commit; squash is the MR's choice unless
   the project says always or never (`squashReadOnly`). The project's or the
   MR's "delete source branch" may delete the branch when forge does not ask.
-- Paths (`headPipeline.path`, `webPath`) are relative to the site.
+- Paths (`headPipeline.path`, `webPath`) start at the server root, with the
+  site's sub-path if it has one: prefix only scheme and host.
 - A job trace is served by the API itself. Each line starts with
   `<time> 00O ` (`E` for stderr, `+` instead of the space when it goes on
   from the line before); `section_start:<time>:<name>\r` opens a section,

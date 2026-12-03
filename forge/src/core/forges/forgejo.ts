@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ROLES, prKey } from "../model";
+import { ROLES, openedAt, prKey } from "../model";
 import type {
   Account,
   BranchCi,
@@ -21,10 +21,10 @@ import type {
   Verdict,
 } from "../model";
 import type { Http } from "../ports";
-import { err, ok } from "../result";
+import { all, err, ok } from "../result";
 import type { Result } from "../result";
 import type { Adapter } from "./adapter";
-import { sorted } from "../sorted";
+import { byTime, sorted } from "../sorted";
 import { call, chunked, send } from "./rest";
 
 /** Items per page: Forgejo's default most. */
@@ -150,13 +150,6 @@ const STATUS: Readonly<Record<string, CiState>> = {
   warning: "neutral",
 };
 
-/** The merge styles forge knows, as Forgejo names them. */
-const STYLE: Readonly<Record<MergeMethod, string>> = {
-  merge: "merge",
-  squash: "squash",
-  rebase: "rebase",
-};
-
 const VERDICT: Readonly<Record<string, Verdict>> = {
   APPROVED: "approved",
   REQUEST_CHANGES: "changes_requested",
@@ -183,10 +176,11 @@ async function everyPage<T>(
 ): Promise<Result<T[], ForgeError>> {
   const schema = z.array(item);
   const items: T[] = [];
+  const paged = `${url}${url.includes("?") ? "&" : "?"}limit=${PAGE}&page=`;
   for (let page = 1; page <= MAX_PAGES; page += 1) {
     const answer: Result<T[], ForgeError> = await call(
       http,
-      { method: "GET", url: `${url}&limit=${PAGE}&page=${page}`, headers: HEADERS },
+      { method: "GET", url: `${paged}${page}`, headers: HEADERS },
       schema,
     );
     if (!answer.ok) return answer;
@@ -198,6 +192,10 @@ async function everyPage<T>(
 
 const get = async <T>(http: Http, url: string, schema: z.ZodType<T>) =>
   call(http, { method: "GET", url, headers: HEADERS }, schema);
+
+/** A 404 as `none`: a repo, branch or PR that does not exist. */
+const missingAs = <T>(answer: Result<T, ForgeError>, none: T): Result<T, ForgeError> =>
+  !answer.ok && answer.error.kind === "http" && answer.error.status === 404 ? ok(none) : answer;
 
 const toCi = (combined: Combined, url: string): Ci =>
   (combined.statuses ?? []).length === 0
@@ -232,7 +230,7 @@ function mergeMethods(pull: Pull): MergeMethod[] {
       ["rebase", options.allow_rebase],
     ] as const
   ).flatMap(([method, allow]) => (allow ? [method] : []));
-  const preferred = allowed.find((method) => STYLE[method] === options.default_merge_style);
+  const preferred = allowed.find((method) => method === options.default_merge_style);
   return preferred === undefined
     ? allowed
     : [preferred, ...allowed.filter((method) => method !== preferred)];
@@ -260,7 +258,7 @@ function toPullRequest(
     draft: pull.draft,
     repo,
     head: {
-      repo: pull.head.repo === null ? repo : repoOf(account, pull.head.repo.full_name),
+      repo: pull.head.repo === null ? null : repoOf(account, pull.head.repo.full_name),
       branch: pull.head.ref,
       sha: pull.head.sha,
     },
@@ -319,11 +317,9 @@ async function inBatches<T, U>(
 ): Promise<Result<U[], ForgeError>> {
   const done: U[] = [];
   for (const batch of chunked(items, BATCH)) {
-    const answers = await Promise.all(batch.map(work));
-    for (const answer of answers) {
-      if (!answer.ok) return answer;
-      done.push(answer.value);
-    }
+    const answers = all(await Promise.all(batch.map(work)));
+    if (!answers.ok) return answers;
+    done.push(...answers.value);
   }
   return ok(done);
 }
@@ -380,7 +376,7 @@ export function createForgejo(now: () => number): Adapter {
         : `${repoApi(account, found.pull.base.repo.full_name)}/pulls/${found.pull.number}`;
     const [pull, reviews] = await Promise.all([
       found.kind === "issue" ? get(http, api, PullSchema) : Promise.resolve(ok(found.pull)),
-      get(http, `${api}/reviews?limit=${PAGE}`, z.array(ReviewSchema)),
+      everyPage(http, `${api}/reviews`, ReviewSchema),
     ]);
     if (!pull.ok) return pull;
     if (!reviews.ok) return reviews;
@@ -493,44 +489,44 @@ export function createForgejo(now: () => number): Adapter {
       // Forgejo cannot ask for a head branch: read each repo's open PRs once.
       const byRepo = groupBy(refs, (ref) => ref.repo.path);
       const at = pollAt();
-      const answers = await inBatches([...byRepo.entries()], async ([path, wanted]) => {
-        const answer = await get(
-          http,
-          `${repoApi(account, path)}/pulls?state=open&limit=${BRANCH_PULLS}`,
-          z.array(PullSchema),
+      const found = await inBatches([...byRepo.entries()], async ([path, wanted]) => {
+        const answer = missingAs(
+          await get(
+            http,
+            `${repoApi(account, path)}/pulls?state=open&limit=${BRANCH_PULLS}`,
+            z.array(PullSchema),
+          ),
+          [],
         );
-        // A repo that does not exist has no PR.
-        if (!answer.ok && answer.error.kind === "http" && answer.error.status === 404)
-          return ok([]);
         if (!answer.ok) return answer;
         const branches = new Set(wanted.map((ref) => ref.branch));
-        return inBatches(
-          answer.value.filter((pull) => branches.has(pull.head.ref)),
-          async (pull) =>
-            complete(
-              account,
-              http,
-              prKey(account.id, repoOf(account, pull.base.repo.full_name), pull.number),
-              { kind: "pull", pull },
-              new Set(),
-              at,
-            ),
-        );
+        return ok(answer.value.filter((pull) => branches.has(pull.head.ref)));
       });
-      return answers.ok ? ok(answers.value.flat()) : answers;
+      if (!found.ok) return found;
+      return inBatches(found.value.flat(), async (pull) =>
+        complete(
+          account,
+          http,
+          prKey(account.id, repoOf(account, pull.base.repo.full_name), pull.number),
+          { kind: "pull", pull },
+          new Set(),
+          at,
+        ),
+      );
     },
     async states(account, http, prs) {
       const answers = await inBatches(
         prs,
         async (pr): Promise<Result<[PrKey, PrState][], ForgeError>> => {
-          const answer = await get(
-            http,
-            `${repoApi(account, pr.repo.path)}/pulls/${pr.number}`,
-            PullStateSchema,
+          const answer = missingAs(
+            await get(
+              http,
+              `${repoApi(account, pr.repo.path)}/pulls/${pr.number}`,
+              PullStateSchema.nullable(),
+            ),
+            null,
           );
-          if (!answer.ok && answer.error.kind === "http" && answer.error.status === 404)
-            return ok([]);
-          if (!answer.ok) return answer;
+          if (!answer.ok || answer.value === null) return answer.ok ? ok([]) : answer;
           const { state, merged } = answer.value;
           return ok([[pr.key, merged ? "merged" : state]]);
         },
@@ -541,16 +537,17 @@ export function createForgejo(now: () => number): Adapter {
       const answers = await inBatches(
         refs,
         async (ref): Promise<Result<BranchCi[], ForgeError>> => {
-          const answer = await get(
-            http,
-            `${repoApi(account, ref.repo.path)}/commits/${encodeURIComponent(ref.branch)}/status`,
-            CombinedSchema,
+          const answer = missingAs(
+            await get(
+              http,
+              `${repoApi(account, ref.repo.path)}/commits/${encodeURIComponent(ref.branch)}/status`,
+              CombinedSchema.nullable(),
+            ),
+            null,
           );
-          if (!answer.ok && answer.error.kind === "http" && answer.error.status === 404)
-            return ok([]);
           if (!answer.ok) return answer;
           // A branch that does not exist answers with no commit.
-          if (answer.value.sha === "") return ok([]);
+          if (answer.value === null || answer.value.sha === "") return ok([]);
           const url = `${webOrigin(account)}/${ref.repo.path}/commit/${answer.value.sha}`;
           return ok([{ ref, url, ci: toCi(answer.value, url) }]);
         },
@@ -566,7 +563,7 @@ export function createForgejo(now: () => number): Adapter {
           `${repoApi(account, pr.repo.path)}/issues/${pr.number}/comments`,
           z.array(CommentSchema),
         ),
-        get(http, `${api}/reviews?limit=${PAGE}`, z.array(ReviewSchema)),
+        everyPage(http, `${api}/reviews`, ReviewSchema),
         get(
           http,
           `${repoApi(account, pr.repo.path)}/commits/${pr.head.sha}/status`,
@@ -577,18 +574,13 @@ export function createForgejo(now: () => number): Adapter {
       if (!comments.ok) return comments;
       if (!reviews.ok) return reviews;
       if (!combined.ok) return combined;
-      const lines = await Promise.all(
-        reviews.value
-          .filter((review) => review.comments_count > 0)
-          .map(async (review) =>
-            get(http, `${api}/reviews/${review.id}/comments`, z.array(ReviewCommentSchema)),
-          ),
+      const lines = await inBatches(
+        reviews.value.filter((review) => review.comments_count > 0),
+        async (review) =>
+          get(http, `${api}/reviews/${review.id}/comments`, z.array(ReviewCommentSchema)),
       );
-      const onLines: ReviewComment[] = [];
-      for (const answer of lines) {
-        if (!answer.ok) return answer;
-        onLines.push(...answer.value);
-      }
+      if (!lines.ok) return lines;
+      const onLines = lines.value.flat();
       const discussions: Discussion[] = [
         ...comments.value.map((comment): Discussion => ({
           kind: "comment",
@@ -616,7 +608,7 @@ export function createForgejo(now: () => number): Adapter {
       ];
       return ok({
         body: pull.value.body ?? "",
-        discussions: sorted(discussions, (a, b) => createdAt(a).localeCompare(createdAt(b))),
+        discussions: sorted(discussions, (a, b) => byTime(openedAt(a), openedAt(b))),
         jobs: toJobs(combined.value, pr.url),
       });
     },
@@ -641,7 +633,7 @@ export function createForgejo(now: () => number): Adapter {
         "POST",
         `${repoApi(account, pr.repo.path)}/pulls/${pr.number}/merge`,
         {
-          Do: STYLE[method],
+          Do: method,
           head_commit_id: pr.head.sha,
           delete_branch_after_merge: deleteBranch,
         },
@@ -718,13 +710,10 @@ function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, 
 const lineOf = (comment: ReviewComment): number =>
   comment.position === 0 ? comment.original_position : comment.position;
 
-const createdAt = (discussion: Discussion): string =>
-  discussion.kind === "thread" ? discussion.comments[0].createdAt : discussion.comment.createdAt;
-
 /** Line comments, one thread per line; resolving any comment resolves its line. */
 function toThreads(comments: readonly ReviewComment[]): Discussion[] {
   const lines = groupBy(
-    sorted([...comments], (a, b) => a.created_at.localeCompare(b.created_at)),
+    sorted([...comments], (a, b) => byTime(a.created_at, b.created_at)),
     (comment) => `${comment.path}\0${lineOf(comment)}`,
   );
   return [...lines.values()].map((thread): Discussion => {

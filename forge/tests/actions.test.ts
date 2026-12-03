@@ -11,6 +11,7 @@ import {
   armedFor,
   describeActionError,
   disarm,
+  unexpired,
   jobActions,
   mergeAction,
   offers,
@@ -167,6 +168,13 @@ describe("disarm and settle", () => {
     expect(disarm(armed(MERGE))).toEqual(IDLE);
     const running: ActionState = { kind: "running", target: KEY, action: MERGE };
     expect(disarm(running)).toBe(running);
+  });
+
+  test("an arming that ran out is gone; one still asking stays", () => {
+    expect(unexpired(armed(MERGE), NOW + CONFIRM_MS)).toEqual(IDLE);
+    expect(unexpired(armed(MERGE), NOW + CONFIRM_MS - 1)).toEqual(armed(MERGE));
+    const running: ActionState = { kind: "running", target: KEY, action: MERGE };
+    expect(unexpired(running, Infinity)).toBe(running);
   });
 
   test("settles the running write", () => {

@@ -24,7 +24,7 @@ export function authedHttp(fetch: Fetch, tokens: Tokens, account: Account): Http
     if (!token.ok) return token;
     const answer = await send(request, token.value);
     if (!answer.ok || answer.value.status !== 401) return answer;
-    tokens.invalidate(account.id);
+    tokens.invalidate(account.id, token.value);
     const fresh = await tokens.token(account);
     if (!fresh.ok) return fresh;
     return send(request, fresh.value);

@@ -60,7 +60,7 @@ function land(landing: Landing, argv: readonly string[] | null): void {
     return;
   }
   run("space.select", { id: space.id });
-  if (argv !== null) run("tab.new", { space: space.id, name: AGENT_TAB, argv });
+  if (argv !== null) run("tab.new", { space: space.id, folder, name: AGENT_TAB, argv });
 }
 
 /** Checks the subject out, then starts the agent on the prompt, if any. */

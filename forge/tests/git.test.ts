@@ -253,6 +253,19 @@ describe("createGitReader", () => {
     ]);
   });
 
+  test("asks ssh -G again after a failure", async () => {
+    const answers = [err("ssh took longer than 5 s and was stopped"), out("hostname github.com\n")];
+    const { exec } = fake((command, args) => {
+      if (command === "ssh") return answers.shift() ?? out("", 1);
+      return args.includes("remote") ? out(REMOTES) : out(REFS);
+    });
+    const read = createGitReader(exec);
+    const space = { folder: "/r", machine: null };
+    expect((await read(space, [gh])).ok).toBe(true);
+    const again = await read(space, [gh]);
+    expect(again.ok && again.value.sshHosts).toEqual({ work: "github.com" });
+  });
+
   test.each([
     ["ssh fails", err("cannot run ssh")],
     ["ssh exits non-zero", out("hostname github.com\n", 255)],

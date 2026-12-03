@@ -34,8 +34,6 @@ export interface Forge {
   /** Listings by account id. */
   readonly accounts: Store<Listing, ForgeError>;
   config(): ConfigState;
-  /** Bumps when forge.json changes: copies refresh then. */
-  configVersion(): number;
   /** Bumps when anything a copy shows changed. */
   version(): number;
   /** Reads forge.json again. */
@@ -56,8 +54,12 @@ const spaceKey = (folder: string, machine: string | null): string => `${machine 
 function createForge(): Forge {
   const configPath = `${appHome()}/forge.json`;
   let config: ConfigState = { kind: "loading" };
-  let configText: string | null | undefined;
+  // The config as last applied, to bump the version only when it changed.
+  let configText = "";
   let configVersion = 0;
+  // Reads of forge.json started, and the newest applied: an older read that answers late loses.
+  let reads = 0;
+  let applied = 0;
   // Reset with the config: an account's token_command may have changed.
   let tokens: Tokens = createTokens(herdrExec);
   const readGit = createGitReader(herdrExec);
@@ -78,13 +80,24 @@ function createForge(): Forge {
     configPath,
     accounts,
     config: () => config,
-    configVersion: () => configVersion,
     version: () => accounts.version + gits.version + configVersion,
     async reloadConfig() {
-      const text = await readTextFile(configPath);
+      reads += 1;
+      const read = reads;
+      let next: ConfigState;
+      try {
+        next = configState(await readTextFile(configPath));
+      } catch (error) {
+        next = { kind: "invalid", message: `cannot read ${configPath}: ${String(error)}` };
+      }
+      if (read < applied) return;
+      applied = read;
+      const text = JSON.stringify(next);
       if (text === configText) return;
       configText = text;
-      config = configState(text);
+      config = next;
+      // No accounts to count: do not leave the last count up.
+      if (next.kind !== "ok") showBadge(null);
       tokens = createTokens(herdrExec);
       configVersion += 1;
     },
@@ -137,25 +150,25 @@ function createForge(): Forge {
           return [
             {
               key: account.id,
-              signature: JSON.stringify(query),
-              load: async () => {
-                const listing = await fetchListing(
+              // A changed forge.json (a new token_command, say) loads again.
+              signature: `${configVersion}\0${JSON.stringify(query)}`,
+              load: async () =>
+                fetchListing(
                   adapterFor(account.forge),
                   account,
                   authedHttp(herdrFetch, tokens, account),
                   query,
                   shownValue(accounts.state(account.id)),
                   minePrs(readState().seen[account.id]),
-                );
-                if (listing.ok)
-                  reportListing(
-                    account.id,
-                    listing.value,
-                    current.notify,
-                    current.accounts.map((one) => one.id),
-                  );
-                return listing;
-              },
+                ),
+              // Only a listing the store keeps: a copy that took over must not toast it twice.
+              commit: (listing: Listing) =>
+                reportListing(
+                  account.id,
+                  listing,
+                  current.notify,
+                  current.accounts.map((one) => one.id),
+                ),
             },
           ];
         }),

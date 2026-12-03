@@ -28,7 +28,7 @@ import type { Http, LogPorts } from "../ports";
 import { err, ok } from "../result";
 import type { Result } from "../result";
 import type { Adapter } from "./adapter";
-import { bodyOf, call, chunked, send } from "./rest";
+import { bodyOf, chunked, graphqlCall, send } from "./rest";
 
 /** Items per page of a list. */
 const PAGE = 50;
@@ -88,7 +88,7 @@ const DETAIL_QUERY = `query($p: ID!, $i: String!) {
   project(fullPath: $p) {
     mergeRequest(iid: $i) {
       description
-      discussions(first: ${DISCUSSION_ITEMS}) {
+      discussions(last: ${DISCUSSION_ITEMS}) {
         nodes {
           id resolvable resolved
           notes(first: ${DISCUSSION_ITEMS}) {
@@ -111,8 +111,6 @@ const BRANCH_DETAIL_QUERY = `query($p: ID!, $b: String!) {
     }
   }
 }`;
-
-const GraphqlErrorsSchema = z.array(z.object({ message: z.string() })).optional();
 
 const PageInfoSchema = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
 
@@ -150,17 +148,12 @@ const MrSchema = z.object({
 });
 type Mr = z.infer<typeof MrSchema>;
 
-const answerOf = <T extends z.ZodType>(data: T) =>
-  z.object({ data: data.nullable().optional(), errors: GraphqlErrorsSchema });
-
 const listOf = <T extends z.ZodType>(node: T) =>
-  answerOf(
-    z.object({
-      currentUser: z
-        .object({ list: z.object({ pageInfo: PageInfoSchema, nodes: z.array(node) }) })
-        .nullable(),
-    }),
-  );
+  z.object({
+    currentUser: z
+      .object({ list: z.object({ pageInfo: PageInfoSchema, nodes: z.array(node) }) })
+      .nullable(),
+  });
 
 const TodoSchema = z.object({
   id: z.string(),
@@ -174,8 +167,7 @@ const TodoSchema = z.object({
 type Todo = z.infer<typeof TodoSchema>;
 
 /** Per-project aliases `r0`, `r1`, ...: each a project, or `null` when it does not exist. */
-const perProject = <T extends z.ZodType>(project: T) =>
-  answerOf(z.record(z.string(), project.nullable()));
+const perProject = <T extends z.ZodType>(project: T) => z.record(z.string(), project.nullable());
 
 const BranchMrsSchema = perProject(
   z.object({ mergeRequests: z.object({ nodes: z.array(MrSchema) }) }),
@@ -243,37 +235,33 @@ const DiscussionSchema = z.object({
 });
 type GitlabDiscussion = z.infer<typeof DiscussionSchema>;
 
-const DetailSchema = answerOf(
-  z.object({
-    project: z
-      .object({
-        mergeRequest: z
-          .object({
-            description: z.string().nullable(),
-            discussions: z.object({ nodes: z.array(DiscussionSchema) }),
-            headPipeline: DetailPipelineSchema.nullable(),
-          })
-          .nullable(),
-      })
-      .nullable(),
-  }),
-);
+const DetailSchema = z.object({
+  project: z
+    .object({
+      mergeRequest: z
+        .object({
+          description: z.string().nullable(),
+          discussions: z.object({ nodes: z.array(DiscussionSchema) }),
+          headPipeline: DetailPipelineSchema.nullable(),
+        })
+        .nullable(),
+    })
+    .nullable(),
+});
 
-const BranchDetailSchema = answerOf(
-  z.object({
-    project: z
-      .object({
-        repository: z
-          .object({
-            commit: z
-              .object({ webUrl: z.string(), latestPipeline: DetailPipelineSchema.nullable() })
-              .nullable(),
-          })
-          .nullable(),
-      })
-      .nullable(),
-  }),
-);
+const BranchDetailSchema = z.object({
+  project: z
+    .object({
+      repository: z
+        .object({
+          commit: z
+            .object({ webUrl: z.string(), latestPipeline: DetailPipelineSchema.nullable() })
+            .nullable(),
+        })
+        .nullable(),
+    })
+    .nullable(),
+});
 
 /** Pipeline and job statuses. Waiting on anything is queued; failed with leave to fail is neutral. */
 const STATUS: Readonly<Record<string, CiState>> = {
@@ -308,8 +296,11 @@ const HEADERS = { Accept: "application/json" };
 /** GitLab serves GraphQL at `/api/graphql`, beside `/api/v4`. */
 export const graphqlUrl = (api: string): string => `${api.replace(/\/v4$/, "")}/graphql`;
 
-/** The site's pages, for the paths GraphQL answers with. */
+/** The site, with its sub-path if any: a project's page is under it. */
 const webOrigin = (account: Account): string => account.api.replace(/\/api\/v4$/, "");
+
+/** Scheme and host only: GraphQL's `path` and `webPath` already start with the site's sub-path. */
+const serverOf = (account: Account): string => account.api.replace(/^(https?:\/\/[^/]+).*$/, "$1");
 
 const projectApi = (account: Account, repo: RepoRef): string =>
   `${account.api}/projects/${encodeURIComponent(repo.path)}`;
@@ -317,32 +308,14 @@ const projectApi = (account: Account, repo: RepoRef): string =>
 /** The number at the end of a global id: `gid://gitlab/Ci::Build/42` is 42. */
 const idOf = (gid: string): number => Number(gid.slice(gid.lastIndexOf("/") + 1));
 
-/** A GraphQL query's `data`, or its `errors` as a `ForgeError`. */
-async function graphql<T>(
+const graphql = <T>(
   account: Account,
   http: Http,
   query: string,
   variables: Readonly<Record<string, unknown>>,
-  schema: z.ZodType<{ data?: T | null | undefined; errors?: z.infer<typeof GraphqlErrorsSchema> }>,
-): Promise<Result<T, ForgeError>> {
-  const answer = await call(
-    http,
-    {
-      method: "POST",
-      url: graphqlUrl(account.api),
-      headers: { ...HEADERS, "Content-Type": "application/json" },
-      body: JSON.stringify({ query, variables }),
-    },
-    schema,
-  );
-  if (!answer.ok) return answer;
-  const { data, errors = [] } = answer.value;
-  if (errors.length > 0)
-    return err({ kind: "http", status: 200, message: errors.map((e) => e.message).join("; ") });
-  if (data === null || data === undefined)
-    return err({ kind: "schema", message: "the answer has no data" });
-  return ok(data);
-}
+  data: z.ZodType<T>,
+): Promise<Result<T, ForgeError>> =>
+  graphqlCall(http, graphqlUrl(account.api), HEADERS, query, variables, data);
 
 interface UserList<T> {
   readonly currentUser: {
@@ -391,7 +364,7 @@ const toCi = (account: Account, pipeline: z.infer<typeof PipelineSchema> | null,
     : {
         kind: "known",
         state: STATUS[pipeline.status] ?? "neutral",
-        url: pipeline.path === null ? url : `${webOrigin(account)}${pipeline.path}`,
+        url: pipeline.path === null ? url : `${serverOf(account)}${pipeline.path}`,
       };
 
 function toReview(mr: Mr): Review {
@@ -428,10 +401,9 @@ function toPullRequest(account: Account, mr: Mr, roles: ReadonlySet<Role>): Pull
     draft: mr.draft,
     repo,
     head: {
-      // A deleted fork leaves no source project; the target still serves refs/merge-requests/N/head.
       repo:
         mr.sourceProject === null
-          ? repo
+          ? null
           : { host: account.host, path: mr.sourceProject.fullPath.toLowerCase() },
       branch: mr.sourceBranch,
       sha: mr.diffHeadSha ?? "",
@@ -695,7 +667,7 @@ async function branchCi(
 
 function toJobs(account: Account, repo: RepoRef, pipeline: DetailPipeline | null): Job[] {
   if (pipeline === null) return [];
-  const origin = webOrigin(account);
+  const origin = serverOf(account);
   const pipelineUrl = pipeline.path === null ? origin : `${origin}${pipeline.path}`;
   return (pipeline.jobs?.nodes ?? []).flatMap((job): Job[] => {
     if (job.id === null) return [];

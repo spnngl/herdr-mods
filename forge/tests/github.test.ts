@@ -145,7 +145,12 @@ function fakeGithub(forge: Forge) {
     }
     const ids = variables.get("ids");
     if (!Array.isArray(ids)) throw new Error("no ids");
-    return json({ data: { nodes: ids.map((id) => forge.nodes?.[String(id)] ?? null) } });
+    // As GitHub does: a `null` node, and a NOT_FOUND error for it.
+    const missing = ids.filter((id) => forge.nodes?.[String(id)] === undefined);
+    return json({
+      data: { nodes: ids.map((id) => forge.nodes?.[String(id)] ?? null) },
+      errors: missing.map((id) => ({ type: "NOT_FOUND", message: `no node ${String(id)}` })),
+    });
   });
 }
 
@@ -273,9 +278,9 @@ describe("list", () => {
     });
   });
 
-  test("names a deleted author ghost, and takes the base repo for a deleted fork", async () => {
+  test("names a deleted author ghost, and a deleted fork no repo", async () => {
     const pr = await mapped({ author: null, headRepository: null });
-    expect([pr.author, pr.head.repo]).toEqual(["ghost", { host: "github.com", path: "org/repo" }]);
+    expect([pr.author, pr.head.repo]).toEqual(["ghost", null]);
   });
 
   test.each([
@@ -487,7 +492,7 @@ describe("list, errors", () => {
     [
       "200 NOT_FOUND",
       { status: 200, text: JSON.stringify({ errors: [{ type: "NOT_FOUND", message: "gone" }] }) },
-      { kind: "http", status: 200, message: "gone" },
+      { kind: "schema", message: "the answer has no data" },
     ],
     [
       "200 errors",
