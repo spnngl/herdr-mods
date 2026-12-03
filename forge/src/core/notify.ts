@@ -74,8 +74,8 @@ function prEvents(pr: PullRequest, before: SeenPr | undefined): Event[] {
   // A PR of yours seen for the first time (new, or back in the list) sets
   // where its CI and review start: their state is not news.
   if (pr.roles.includes("author") && before !== undefined) {
-    if (ciState(pr.ci) === "failure" && before?.ci !== "failure") events.push("ci_failed");
-    if (pr.review !== before?.review) {
+    if (ciState(pr.ci) === "failure" && before.ci !== "failure") events.push("ci_failed");
+    if (pr.review !== before.review) {
       if (pr.review === "approved") events.push("approved");
       if (pr.review === "changes_requested") events.push("changes_requested");
     }

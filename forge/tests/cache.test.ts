@@ -9,7 +9,7 @@ import {
   utf8Bytes,
 } from "../src/core/cache";
 import type { AccountCache, Entry } from "../src/core/cache";
-import type { Detail, Listing } from "../src/core/model";
+import type { Detail, Listing, Mergeable, Restack, Verdict } from "../src/core/model";
 import { MAIN, REPO, gh, listing, pr, stackPr } from "./rows";
 
 const LISTING: Listing = {
@@ -72,9 +72,80 @@ const CACHE: AccountCache = {
   logs: [at(`${pr(1).key}\0j1`, 3, "line 1\nline 2")],
 };
 
+const withListing = (fields: Partial<Listing>): AccountCache => ({
+  ...CACHE,
+  listing: at("gh", 1, { ...LISTING, ...fields }),
+});
+const withDetail = (fields: Partial<Detail>): AccountCache => ({
+  ...CACHE,
+  details: [at(pr(1).key, 2, { ...DETAIL, ...fields })],
+});
+const restack = (state: Restack["parent"]["state"]): Restack => ({
+  child: pr(2).key,
+  childSha: "s2",
+  parent: {
+    key: pr(1).key,
+    number: 1,
+    forge: "github",
+    branch: "b1",
+    sha: "s1",
+    base: "main",
+    state,
+  },
+});
+const MERGEABLES: readonly Mergeable[] = ["clean", "conflicts", "blocked", "behind", "unknown"];
+const VERDICTS: readonly Verdict[] = ["approved", "changes_requested", "commented", "dismissed"];
+
 describe("parseCache", () => {
   test("reads what cacheText wrote", () => {
     expect(parseCache(cacheText(CACHE))).toEqual(CACHE);
+  });
+
+  test.each<[string, AccountCache]>([
+    ...MERGEABLES.map((mergeable): [string, AccountCache] => [
+      `a PR ${mergeable}`,
+      withListing({ prs: [pr(1, { mergeable })] }),
+    ]),
+    ["a PR without CI", withListing({ prs: [pr(1, { ci: { kind: "none" } })] })],
+    [
+      "an inbox item outside a PR",
+      withListing({
+        inbox: [
+          {
+            id: "n2",
+            account: gh.id,
+            title: "Issue",
+            reason: "mention",
+            repo: REPO,
+            subject: { kind: "other", url: "https://github.com/org/repo/issues/2" },
+            updatedAt: "2026-12-01T12:00:00Z",
+          },
+        ],
+      }),
+    ],
+    ["a restack after a merge", withListing({ restacks: [restack("merged")] })],
+    ["a restack after a close", withListing({ restacks: [restack("closed")] })],
+    ...VERDICTS.map((verdict): [string, AccountCache] => [
+      `a review ${verdict}`,
+      withDetail({ discussions: [{ kind: "review", id: "r1", verdict, comment }] }),
+    ]),
+    [
+      "a thread of two comments",
+      withDetail({
+        discussions: [
+          {
+            kind: "thread",
+            id: "t1",
+            path: "a.ts",
+            line: 3,
+            resolved: false,
+            comments: [comment, comment],
+          },
+        ],
+      }),
+    ],
+  ])("keeps %s", (_label, cache) => {
+    expect(parseCache(cacheText(cache))).toEqual(cache);
   });
 
   test.each([
@@ -100,6 +171,12 @@ describe("utf8Bytes", () => {
     ["€", 3],
     ["😀", 4],
     ["a😀é", 7],
+    ["\u007F", 1],
+    ["\u0080", 2],
+    ["\u07FF", 2],
+    ["\u0800", 3],
+    ["\uFFFF", 3],
+    ["\u{10000}", 4],
   ])("%p takes %i bytes", (text, bytes) => {
     expect(utf8Bytes(text)).toBe(bytes);
   });
@@ -160,6 +237,8 @@ describe("cacheText", () => {
   });
 
   test("nothing when the listing alone does not fit", () => {
+    const alone = { ...EMPTY_CACHE, listing: CACHE.listing };
+    expect(cacheText(alone, base)).not.toBeNull();
     expect(cacheText(CACHE, base - 1)).toBeNull();
   });
 });

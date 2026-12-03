@@ -52,14 +52,11 @@ function rawLines(text: string): string[] {
 }
 
 /** What a terminal shows of a line that returns to its start: the last thing written. */
-function shown(text: string): string {
-  const parts = text.split("\r");
-  for (let i = parts.length - 1; i > 0; i -= 1) {
-    const part = parts[i];
-    if (part !== undefined && part.trim() !== "") return part;
-  }
-  return parts[0] ?? "";
-}
+const shown = (text: string): string =>
+  text
+    .split("\r")
+    .filter((part) => part.trim() !== "")
+    .at(-1) ?? "";
 
 function toLine(raw: string): LogLine | null {
   let text = raw.replace(ANSI, "").replace(TIMESTAMP, "");

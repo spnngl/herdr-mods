@@ -504,9 +504,9 @@ async function states(
   if (!answers.ok) return answers;
   const found = new Map<PrKey, PrState>();
   for (const [, answer] of answers.value) {
-    for (const node of answer.nodes) {
-      const key = node === null ? undefined : keys.get(node.id);
-      if (node !== null && key !== undefined) found.set(key, PR_STATE[node.state]);
+    for (const node of answer.nodes.filter((one) => one !== null)) {
+      const key = keys.get(node.id);
+      if (key !== undefined) found.set(key, PR_STATE[node.state]);
     }
   }
   return ok(found);
