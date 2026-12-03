@@ -32,7 +32,8 @@ file. The bundle is committed, so installing a mod needs no toolchain.
   details, logs). Their logic is in `core/`.
 - `ui/`: turns view models into elements. Holds no logic worth a test.
 - `main.ts`: the `View` Herdr loads. Parses props, wires host to ui, and
-  does what `core/keys.ts` says a key asks for.
+  does what `core/keys.ts` says a key asks for. `writes.ts` holds one
+  copy's writes on its selected row: armed or running, and the agent menu.
 
 Flow: spaces' git → each account's query (roles, inbox, branches; its
 JSON is the store signature) → adapters over `Http` → listing in the store →
