@@ -28,14 +28,19 @@ export interface DetailSource {
     | { readonly kind: "branch"; readonly ref: BranchRef };
 }
 
+/** Where a PR's detail comes from. */
+const prSource = (account: Account, pr: PullRequest): DetailSource => ({
+  key: pr.key,
+  signature: `${pr.updatedAt}\0${ciState(pr.ci) ?? "none"}`,
+  account,
+  target: { kind: "pr", pr },
+});
+
 /** Where `target`'s detail comes from; `null` for an inbox item, which has none. */
 export function detailSource({ key, account, subject }: Target): DetailSource | null {
   switch (subject.kind) {
-    case "pr": {
-      const { pr } = subject;
-      const signature = `${pr.updatedAt}\0${ciState(pr.ci) ?? "none"}`;
-      return { key, signature, account, target: { kind: "pr", pr } };
-    }
+    case "pr":
+      return prSource(account, subject.pr);
     case "branch": {
       const { branch } = subject;
       const signature = `${branch.url}\0${ciState(branch.ci) ?? "none"}`;
