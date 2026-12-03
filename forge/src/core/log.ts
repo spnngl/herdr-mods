@@ -1,9 +1,16 @@
-import type { LogResult } from "./model";
+import type { Job, LogResult } from "./model";
 import type { EntryState } from "./store";
 import { describeError } from "./view";
 
 /** Lines of a job log the detail shows: the end, where a failure usually is. */
 export const LOG_LINES = 300;
+
+/** A running job's open log is read again this often. */
+export const LIVE_LOG_MS = 15_000;
+
+/** A job still writing its log: `queued` or `running`. */
+export const writing = (job: Pick<Job, "state">): boolean =>
+  job.state === "running" || job.state === "queued";
 
 export type LogTone = "error" | "warning" | "group" | "plain";
 

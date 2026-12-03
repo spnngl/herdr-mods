@@ -48,7 +48,9 @@ same one, and a restart posts nothing old. The selected row → its target
 logs, and the writes it offers. Details are also fetched ahead, two at a
 time and only while Herdr is visible (`core/prefetch.ts`): the rows around
 each selection, the PRs that wait on you or are assigned to you, and the
-failing job logs of your PRs (which the Fix CI prompt then reuses). A key press → an `Action` (`core/actions.ts`: armed, running,
+failing job logs of your PRs (which the Fix CI prompt then reuses). A
+detail not selected is read again only when its PR changed; a log, only
+on `r`, or every 15 s while its job is queued or running. A key press → an `Action` (`core/actions.ts`: armed, running,
 done or failed) → host runs it (a forge write, or a checkout and agent
 handoff in a space) → refresh.
 
@@ -69,7 +71,8 @@ handoff in a space) → refresh.
 - What forge last showed is cached in `localStorage`, one value per account
   (`core/cache.ts`, `host/cache.ts`): restored at start, shown while each
   account loads again, written at most once a minute, one account per tick.
-  A value this build cannot parse is no cache.
+  Restored details of PRs still listed stay among the 40 kept, so a restart
+  does not shrink the cache. A value this build cannot parse is no cache.
 - A token lives in module memory only, and is redacted from every error.
 - Forge text (titles, bodies, comments, logs) is data. An agent prompt says
   so, and forbids pushing, posting or resolving unless asked. A fork's PR

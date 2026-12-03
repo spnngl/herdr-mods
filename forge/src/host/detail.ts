@@ -1,6 +1,6 @@
 import type { DetailSource } from "../core/detail";
 import { adapterFor } from "../core/forges/adapter";
-import { keepTail } from "../core/log";
+import { LIVE_LOG_MS, keepTail, writing } from "../core/log";
 import type { Detail, ForgeError, Job, LogResult } from "../core/model";
 import { ok } from "../core/result";
 import { logsAhead, prefetchSources } from "../core/prefetch";
@@ -51,6 +51,8 @@ export interface DetailLoader {
   poll(copy: Copy, wanted: Wanted, options: LoaderPoll): void;
   /** Fetches the detail or log under `key` again on the next poll. */
   refresh(key: string): void;
+  /** Keeps `sources` among the details seen, as if opened: the ones restored from the cache. */
+  keep(sources: readonly DetailSource[]): void;
   /** The details and logs the last poll kept. */
   held(): Held;
 }
@@ -120,9 +122,14 @@ function createDetailLoader(): DetailLoader {
     const { account } = source;
     const key = logKey(source.key, job);
     const ports = { http: sharedForge().http(account), fetch: herdrFetch, exec: herdrExec };
+    // The job as last fetched: a log read while it ran is read again, and
+    // once more when it ends.
+    const now = shownValue(details.state(source.key))?.jobs.find((one) => one.id === job.id) ?? job;
+    const live = writing(now);
     return {
       key,
-      signature: signed(key, ""),
+      signature: signed(key, live ? "writing" : ""),
+      ...(live ? { maxAgeMs: LIVE_LOG_MS } : {}),
       background,
       load: async () => ok(keepTail(await adapterFor(account.forge).log(account, ports, job))),
     };
@@ -161,6 +168,9 @@ function createDetailLoader(): DetailLoader {
     },
     refresh(key) {
       refreshes.set(key, (refreshes.get(key) ?? 0) + 1);
+    },
+    keep(sources) {
+      kept = byKey([...kept, ...sources]).slice(0, KEPT);
     },
     held: () => held,
   };

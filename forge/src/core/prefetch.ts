@@ -28,6 +28,14 @@ export const prefetchSources = (account: Account, listing: Listing): DetailSourc
     .slice(0, PREFETCH_PER_ACCOUNT)
     .map((pr) => prSource(account, pr));
 
+/** The details cached under `keys` of PRs `listing` still lists: kept after a restart. */
+export const cachedSources = (
+  account: Account,
+  listing: Listing,
+  keys: ReadonlySet<string>,
+): DetailSource[] =>
+  listing.prs.filter((pr) => keys.has(pr.key)).map((pr) => prSource(account, pr));
+
 /** The details of the rows up to `NEARBY` places from `selected`, nearest first. */
 export function nearbySources(
   accounts: readonly AccountInput[],

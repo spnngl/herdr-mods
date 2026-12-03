@@ -5,6 +5,7 @@ import {
   NEARBY,
   PREFETCH_LOGS,
   PREFETCH_PER_ACCOUNT,
+  cachedSources,
   logsAhead,
   nearbySources,
   prefetchSources,
@@ -60,6 +61,14 @@ describe("prefetchSources", () => {
 
 const numbers = (sources: readonly { readonly key: string }[]): string[] =>
   sources.map((source) => source.key.replace(/^.*!/, ""));
+
+describe("cachedSources", () => {
+  test("keeps the cached details of PRs still listed, as the listing has them", () => {
+    const listed = listing([pr(1), pr(2), pr(3)]);
+    const keys = new Set([pr(3).key, pr(1).key, pr(9).key]);
+    expect(cachedSources(gh, listed, keys)).toEqual([prSource(gh, pr(1)), prSource(gh, pr(3))]);
+  });
+});
 
 describe("nearbySources", () => {
   const accounts: AccountInput[] = [
