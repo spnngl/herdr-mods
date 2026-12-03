@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { COMMANDS, resolveKeys } from "./keymap";
+import type { Keys } from "./keymap";
 import { AccountIdSchema, FORGE_KINDS } from "./model";
 import type { Account, BranchRef, ForgeKind } from "./model";
 import { err, ok } from "./result";
@@ -41,6 +43,8 @@ export interface Config {
   readonly agent: { readonly argv: readonly [string, ...string[]] } | null;
   readonly notify: readonly NotifyEvent[];
   readonly badge: Badge;
+  /** The keys of every command, the defaults with forge.json's in their place. */
+  readonly keys: Keys;
 }
 
 const HostSchema = z
@@ -102,6 +106,19 @@ const WatchSchema = z
     };
   });
 
+const KeysSchema = z
+  .partialRecord(
+    z.enum(COMMANDS),
+    z.union([z.string(), z.array(z.string())]).transform((keys) => [keys].flat()),
+  )
+  .default({})
+  .transform((overrides, ctx) => {
+    const keys = resolveKeys(overrides);
+    if (keys.ok) return keys.value;
+    for (const message of keys.error) ctx.addIssue({ code: "custom", message });
+    return z.NEVER;
+  });
+
 const ConfigSchema = z
   .strictObject({
     poll_seconds: z.int().min(10).default(60),
@@ -131,6 +148,7 @@ const ConfigSchema = z
     agent: z.strictObject({ argv: ArgvSchema }).optional(),
     notify: z.array(z.enum(NOTIFY_EVENTS)).default([...NOTIFY_EVENTS]),
     badge: z.enum(["actionable", "unread", "off"]).default("actionable"),
+    keys: KeysSchema,
   })
   .transform((c): Config => ({
     pollSeconds: c.poll_seconds,
@@ -142,6 +160,7 @@ const ConfigSchema = z
     agent: c.agent ?? null,
     notify: c.notify,
     badge: c.badge,
+    keys: c.keys,
   }));
 
 /**

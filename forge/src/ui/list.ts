@@ -19,7 +19,8 @@ import { AMBER, GREEN, ciMark } from "./style";
 const STACK_INDENT = 14;
 const FOLD_WIDTH = 12;
 
-const ROW_HEIGHT = 30;
+/** A list row's height, logical px. */
+export const ROW_HEIGHT = 30;
 
 export interface ListHandlers {
   readonly selected: Row | null;

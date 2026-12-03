@@ -14,6 +14,8 @@ import {
   settle,
 } from "./core/actions";
 import type { Action, ActionState, OfferInput, Offers } from "./core/actions";
+import { DEFAULT_KEYS } from "./core/keymap";
+import type { Keys } from "./core/keymap";
 import type { Detail, Job } from "./core/model";
 import type { PromptKind } from "./core/prompts";
 import type { Target } from "./core/target";
@@ -39,6 +41,8 @@ export class Writes {
   menu: number | null = null;
   target: Target | null = null;
   offered: Offers = NO_OFFERS;
+  /** The keys the buttons name, from forge.json. */
+  keys: Keys = DEFAULT_KEYS;
   /** Called once a write answered: refresh, clear the comment box. */
   private readonly answered: (task: AsyncContext, action: Action, ok: boolean) => void;
 
@@ -86,7 +90,12 @@ export class Writes {
   }
 
   bar(url: string | null, space: string | null, detail: () => Detail | null, t: Theme): Element {
-    const bar = { deleteBranch: this.deleteBranch, armed: this.armed(), menu: this.menu };
+    const bar = {
+      deleteBranch: this.deleteBranch,
+      armed: this.armed(),
+      menu: this.menu,
+      keys: this.keys,
+    };
     return actionBar(this.target, this.offered, bar, this.handlers(url, space, detail), t);
   }
 
@@ -102,6 +111,7 @@ export class Writes {
       jobActions(job),
       this.armed(),
       this.handlers(null, null, () => null),
+      this.keys,
       t,
     );
   }

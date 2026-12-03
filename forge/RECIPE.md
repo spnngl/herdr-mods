@@ -58,10 +58,15 @@ secondary text 11–12 px in the muted foreground.
 - Polls every account every 60 s while the window is visible, every 300 s
   when not; `r` or **Forge: refresh** polls now. A failing account backs off
   60 s, 2, 4, 8 min, up to 15, and keeps showing its last list.
-- `↑`/`↓` or `k`/`j` move, `enter` opens the detail, `tab` moves the keys into
-  it (then `↑`/`↓` pick a check, `enter` its log), `esc` steps back (and closes the window from its list), `/`
-  filters, `o` opens the browser, `s` selects the space on the PR's branch,
-  `z` folds a stack.
+- vim keys and the arrows: `j`/`k` move, `l` (or `tab`) moves the keys into
+  the detail and `h` back, `G`/`home` go to the ends, `ctrl-d`/`ctrl-u` half a
+  page; in the detail they pick a check, `enter` opens its log, `h` closes it.
+  `esc` steps back (and closes the window from its list), `/` filters, `o`
+  opens the browser, `s` selects the space on the PR's branch, `z` folds a
+  stack.
+- Every key but the digits can change in `forge.json`'s `"keys"`; a key two
+  commands share in one place makes the file invalid. `?`, the buttons and
+  the hints show the keys in use.
 - Writes ask twice: `m` turns the button amber (`Squash into main?`), a
   second `m` within 4 s merges; `esc` cancels. Same for approve `a`, re-run
   `R`, cancel `C`, start a manual job `P`. Comment `c` (`⌘`/`ctrl-enter`

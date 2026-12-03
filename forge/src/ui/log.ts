@@ -4,7 +4,8 @@ import { h_flex, v_flex } from "gpui-base";
 import type { ScrollHandle, Theme } from "gpui-base";
 import type { Job } from "../core/model";
 import type { LogTone, LogView } from "../core/log";
-import { AMBER, button, ciMark } from "./style";
+import type { Keys } from "../core/keymap";
+import { AMBER, button, ciMark, withKey } from "./style";
 
 export interface LogHandlers {
   /** Kept by the copy: the pane starts at the end, where failures are. */
@@ -29,7 +30,7 @@ function toneColor(tone: LogTone, t: Theme): Color {
   }
 }
 
-function body(view: LogView, handlers: LogHandlers, t: Theme): Element {
+function body(view: LogView, handlers: LogHandlers, keys: Keys, t: Theme): Element {
   switch (view.kind) {
     case "loading":
       return div().p(12).text_size(12).text_color(t.muted_foreground).child("Reading the log…");
@@ -51,7 +52,7 @@ function body(view: LogView, handlers: LogHandlers, t: Theme): Element {
           h_flex().child(
             button(
               "forge-log-browser",
-              "Open in browser  o",
+              withKey("Open in browser", keys, "browser"),
               (cx) => handlers.open(view.url, cx),
               t,
             ),
@@ -91,6 +92,7 @@ export function log(
   handlers: LogHandlers,
   actions: Element | null,
   status: Element | null,
+  keys: Keys,
   t: Theme,
 ): Element {
   const mark = ciMark(job.state, t);
@@ -104,17 +106,31 @@ export function log(
         .items_center()
         .border_b(1)
         .border_color(t.border)
-        .child(button("forge-log-back", "← Back  esc", handlers.back, t))
+        .child(button("forge-log-back", withKey("← Back", keys, "back"), handlers.back, t))
         .child(div().flex_none().text_color(mark.color).child(mark.glyph))
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(job.name))
         .children(
           view.kind === "text"
-            ? [button("forge-log-copy", "Copy  c", (cx) => cx.write_to_clipboard(view.copy), t)]
+            ? [
+                button(
+                  "forge-log-copy",
+                  withKey("Copy", keys, "copy"),
+                  (cx) => cx.write_to_clipboard(view.copy),
+                  t,
+                ),
+              ]
             : [],
         )
         .children(actions === null ? [] : [actions])
-        .child(button("forge-log-open", "Open  o", (cx) => handlers.open(job.url, cx), t)),
+        .child(
+          button(
+            "forge-log-open",
+            withKey("Open", keys, "browser"),
+            (cx) => handlers.open(job.url, cx),
+            t,
+          ),
+        ),
     )
     .children(status === null ? [] : [div().px(12).pt(8).child(status)])
-    .child(body(view, handlers, t));
+    .child(body(view, handlers, keys, t));
 }

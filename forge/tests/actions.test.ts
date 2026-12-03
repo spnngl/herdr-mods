@@ -3,7 +3,7 @@ import * as fc from "fast-check";
 import {
   CONFIRM_MS,
   IDLE,
-  JOB_KEYS,
+  JOB_ORDER,
   actionId,
   actionLabel,
   actionStatus,
@@ -578,12 +578,8 @@ describe("jobActions", () => {
     });
   });
 
-  test("each job action has its own key", () => {
-    expect(JOB_KEYS).toEqual([
-      ["play", "P"],
-      ["retry", "R"],
-      ["cancel", "C"],
-    ]);
+  test("job actions show in the order start, re-run, cancel", () => {
+    expect(JOB_ORDER).toEqual(["play", "retry", "cancel"]);
   });
 
   test("an external job offers nothing", () => {

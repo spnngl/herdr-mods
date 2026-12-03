@@ -2,13 +2,15 @@ import { div } from "gpui-kit";
 import type { Context, Element } from "gpui-kit";
 import { Textarea, h_flex, v_flex } from "gpui-base";
 import type { TextareaState, Theme } from "gpui-base";
-import { JOB_KEYS, actionId, actionLabel, handoffId, mergeAction } from "../core/actions";
+import { JOB_ORDER, actionId, actionLabel, handoffId, mergeAction } from "../core/actions";
+import { keyHint } from "../core/keymap";
+import type { Keys } from "../core/keymap";
 import type { Action, ActionStatus, HandoffOffer, JobActions, Offers } from "../core/actions";
 import { PROMPT_LABEL } from "../core/prompts";
 import type { PromptKind } from "../core/prompts";
 import { prOf } from "../core/target";
 import type { Target } from "../core/target";
-import { AMBER, GREEN, button } from "./style";
+import { AMBER, GREEN, button, withKey } from "./style";
 
 export interface ActionHandlers {
   readonly press: (action: Action, cx: Context) => void;
@@ -93,37 +95,50 @@ export interface BarState {
   readonly armed: string | null;
   /** The highlighted prompt while the agent menu is open. */
   readonly menu: number | null;
+  /** The keys the buttons name. */
+  readonly keys: Keys;
 }
 
 /** The writes a row offers, beside "Open", and the agent menu when open. */
 export function actionBar(
   target: Target | null,
   offers: Offers,
-  { deleteBranch, armed, menu }: BarState,
+  { deleteBranch, armed, menu, keys }: BarState,
   handlers: ActionHandlers,
   t: Theme,
 ): Element {
   const pr = prOf(target);
-  const buttons: Element[] = [button("forge-open", "Open  o", handlers.open, t)];
+  const buttons: Element[] = [
+    button("forge-open", withKey("Open", keys, "browser"), handlers.open, t),
+  ];
   if (handlers.openSpace !== null)
-    buttons.push(button("forge-open-space", "Open space  s", handlers.openSpace, t));
+    buttons.push(
+      button("forge-open-space", withKey("Open space", keys, "space"), handlers.openSpace, t),
+    );
   const { handoff } = offers;
   if (handoff !== null) {
-    buttons.push(handoffButton(null, "Check out  w", armed, handlers, t));
+    buttons.push(handoffButton(null, withKey("Check out", keys, "checkout"), armed, handlers, t));
     if (handoff.prompts.length > 0)
       buttons.push(
-        button("forge-agent", `Agent ${menu === null ? "▸" : "▾"}  g`, handlers.toggleMenu, t),
+        button(
+          "forge-agent",
+          withKey(`Agent ${menu === null ? "▸" : "▾"}`, keys, "agent"),
+          handlers.toggleMenu,
+          t,
+        ),
       );
   }
   if (pr !== null && offers.approve)
-    buttons.push(actionButton({ kind: "approve", pr }, "a", armed, handlers, t));
+    buttons.push(
+      actionButton({ kind: "approve", pr }, keyHint(keys, "approve"), armed, handlers, t),
+    );
   const { merge } = offers;
   if (pr !== null && merge !== null) {
     for (const method of merge.methods)
       buttons.push(
         actionButton(
           mergeAction(pr, merge, method, deleteBranch),
-          method === merge.method ? "m" : null,
+          method === merge.method ? keyHint(keys, "merge") : null,
           armed,
           handlers,
           t,
@@ -133,7 +148,7 @@ export function actionBar(
       buttons.push(
         button(
           "forge-delete-branch",
-          `${deleteBranch ? "☑" : "☐"} delete branch  d`,
+          withKey(`${deleteBranch ? "☑" : "☐"} delete branch`, keys, "delete_branch"),
           handlers.toggleDeleteBranch,
           t,
         ),
@@ -141,7 +156,13 @@ export function actionBar(
   }
   if (offers.read)
     buttons.push(
-      actionButton({ kind: "read", threads: target?.unread ?? [] }, "x", armed, handlers, t),
+      actionButton(
+        { kind: "read", threads: target?.unread ?? [] },
+        keyHint(keys, "read"),
+        armed,
+        handlers,
+        t,
+      ),
     );
   const bar = h_flex().flex_wrap().gap(6).children(buttons);
   if (handoff === null || menu === null || handoff.prompts.length === 0) return bar;
@@ -156,11 +177,12 @@ export function jobButtons(
   actions: JobActions,
   armed: string | null,
   handlers: ActionHandlers,
+  keys: Keys,
   t: Theme,
 ): Element | null {
-  const shown = JOB_KEYS.flatMap(([kind, key]) => {
+  const shown = JOB_ORDER.flatMap((kind) => {
     const action = actions[kind];
-    return action === null ? [] : [actionButton(action, key, armed, handlers, t)];
+    return action === null ? [] : [actionButton(action, keyHint(keys, kind), armed, handlers, t)];
   });
   return shown.length === 0 ? null : h_flex().gap(6).children(shown);
 }
