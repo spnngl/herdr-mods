@@ -209,6 +209,20 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
 - `layout.select {stack, child}` switches a stack's child but leaves a hidden
   column hidden. To open the right panel on a child, run
   `layout.show {id: "panel"}` first.
+- A mod in a hidden node, or in a stack's inactive child, is not shown, so
+  `<mod>.<command>` never reaches it: commands go to shown copies only
+  (herdr-app src/mods.rs:894 `send_command`, src/layout.rs:814
+  `visible_blocks`). A key that must open a hidden mod runs a layout command,
+  and a key runs one command.
+- On a space switch the tab row (`sheet-tabs`) shows in `panel` the child it
+  remembered for that space only if its id is in `shared("workspace.panels")`
+  (default `["files", "changes"]`), else hides `panel`
+  (defaults/mods/sheet-tabs/main.js:130). It never touches other nodes, so a
+  column of your own beside `panel` keeps its state across spaces.
+- `layout.clone` names take letters, digits, `-` and `_` only
+  (`cannot clone layout: names use letters, digits, - or _`).
+- `keys.json` sections `layout:<name>` apply while that layout shows; a share
+  folder may carry a `keys.json` for the agent to merge.
 
 ## Development window
 
