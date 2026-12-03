@@ -945,6 +945,19 @@ describe("gitlab writes", () => {
     );
   });
 
+  test("refuses to merge or approve an MR with no head commit yet, without a request", async () => {
+    const { http, seen } = done();
+    const fresh = { ...PR, head: { ...PR.head, sha: "" } };
+    const refused = err<ForgeError>({
+      kind: "http",
+      status: 409,
+      message: "GitLab has not read this MR's head commit yet: refresh in a moment",
+    });
+    expect(await gitlab.merge(gl, http, fresh, "merge", false)).toEqual(refused);
+    expect(await gitlab.approve(gl, http, fresh)).toEqual(refused);
+    expect(seen).toEqual([]);
+  });
+
   test("approves the head sha", async () => {
     const { http, seen } = done();
     expect(await gitlab.approve(gl, http, PR)).toEqual(ok(undefined));

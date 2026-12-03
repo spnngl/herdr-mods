@@ -9334,6 +9334,11 @@ async function log2(account, ports, job) {
 }
 var mrApi = (account, pr) => `${projectApi(account, pr.repo)}/merge_requests/${pr.number}`;
 var HEAD_MOVED2 = 409;
+var NO_HEAD = err({
+  kind: "http",
+  status: HEAD_MOVED2,
+  message: "GitLab has not read this MR's head commit yet: refresh in a moment"
+});
 var gitlab = {
   list,
   branchPrs: branchPrs2,
@@ -9343,6 +9348,8 @@ var gitlab = {
   branchDetail: branchDetail2,
   log: log2,
   async merge(account, http, pr, method, deleteBranch) {
+    if (pr.head.sha === "")
+      return NO_HEAD;
     const merged = await send(http, HEADERS3, "PUT", `${mrApi(account, pr)}/merge`, {
       sha: pr.head.sha,
       squash: method === "squash",
@@ -9353,6 +9360,8 @@ var gitlab = {
     return merged;
   },
   async approve(account, http, pr) {
+    if (pr.head.sha === "")
+      return NO_HEAD;
     return send(http, HEADERS3, "POST", `${mrApi(account, pr)}/approve`, { sha: pr.head.sha });
   },
   async comment(account, http, pr, body) {
@@ -9808,7 +9817,7 @@ function prEvents(pr, before) {
   const events = [];
   if (pr.roles.includes("reviewer") && before?.reviewer !== true)
     events.push("review_requested");
-  if (pr.roles.includes("author")) {
+  if (pr.roles.includes("author") && before !== undefined) {
     if (ciState(pr.ci) === "failure" && before?.ci !== "failure")
       events.push("ci_failed");
     if (pr.review !== before?.review) {
@@ -10036,7 +10045,7 @@ function sharedForge() {
 }
 
 // src/host/handoff.ts
-import { home, openOverlay, run, spaces } from "herdr";
+import { home, notify as notify2, openOverlay, run, spaces } from "herdr";
 
 // src/core/checkout.ts
 function checkoutPlan(subject, pullRef) {
@@ -10150,11 +10159,11 @@ async function fetchBranch(exec, clone, source) {
     `refs/heads/${branch}`
   ]);
   if (local.ok) {
-    await git(exec, space, ["fetch", ".", `${tracking}:refs/heads/${branch}`]);
-    return ok(branch);
+    const forwarded = await git(exec, space, ["fetch", ".", `${tracking}:refs/heads/${branch}`]);
+    return ok({ branch, kept: !forwarded.ok });
   }
   const made = await git(exec, space, source.kind === "pull" ? ["branch", branch, tracking] : ["branch", "--track", branch, tracking]);
-  return made.ok ? ok(branch) : made;
+  return made.ok ? ok({ branch, kept: false }) : made;
 }
 async function checkout(ports, request) {
   const found = await findClone(ports, request);
@@ -10172,7 +10181,7 @@ async function checkout(ports, request) {
   const fetched = await fetchBranch(ports.exec, clone, request.plan.source);
   if (!fetched.ok)
     return err({ kind: "local", message: fetched.error });
-  return ok({ kind: "new", main: clone.main, machine: clone.machine, branch: fetched.value });
+  return ok({ kind: "new", main: clone.main, machine: clone.machine, ...fetched.value });
 }
 
 // src/host/detail.ts
@@ -10296,6 +10305,12 @@ async function failingLogs(account, handoff) {
 function land(landing, argv) {
   const agent = argv === null ? {} : { tab: AGENT_TAB, argv };
   if (landing.kind === "new") {
+    if (landing.kept)
+      notify2({
+        title: `${landing.branch} not updated`,
+        body: "It has commits of its own, so forge left it as it is: pull or rebase it yourself.",
+        level: "warning"
+      });
     openOverlay({
       mod: "worktree",
       kind: "dialog",

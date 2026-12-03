@@ -1,4 +1,4 @@
-import { home, openOverlay, run, spaces } from "herdr";
+import { home, notify, openOverlay, run, spaces } from "herdr";
 import type { Action } from "../core/actions";
 import { checkout, checkoutPlan, cloneDir } from "../core/checkout";
 import type { CheckoutError, Landing } from "../core/checkout";
@@ -46,6 +46,12 @@ async function failingLogs(account: Account, handoff: Handoff): Promise<Map<stri
 function land(landing: Landing, argv: readonly string[] | null): void {
   const agent = argv === null ? {} : { tab: AGENT_TAB, argv };
   if (landing.kind === "new") {
+    if (landing.kept)
+      notify({
+        title: `${landing.branch} not updated`,
+        body: "It has commits of its own, so forge left it as it is: pull or rebase it yourself.",
+        level: "warning",
+      });
     openOverlay({
       mod: "worktree",
       kind: "dialog",
