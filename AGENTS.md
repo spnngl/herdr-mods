@@ -24,6 +24,9 @@ the app in `docs/platform.md`.
 - Try a change in the app with `just forge dev` and `just forge watch`, and
   drive that window with `just forge app <command>`. Your own Herdr stays
   untouched.
+- Check an adapter against a live forge, read-only, with
+  `just forge live <account>`; `just forge forgejo` starts a seeded local
+  Forgejo to write to. Never write on a real forge without asking.
 - Recipes: `just --list`, `just forge --list`.
 
 ## Rules
