@@ -1,6 +1,17 @@
 import type { Badge, NotifyEvent } from "./config";
 import { ciState, numberLabel, prRef } from "./model";
-import type { CiState, InboxItem, Listing, PrKey, PrRef, PullRequest, Review } from "./model";
+import type {
+  AccountId,
+  CiState,
+  InboxItem,
+  Listing,
+  PrKey,
+  PrRef,
+  PullRequest,
+  Review,
+} from "./model";
+import { withSeen } from "./state";
+import type { State } from "./state";
 import { actionable } from "./view";
 
 /** What forge last saw of one PR, to tell what changed since. */
@@ -162,6 +173,22 @@ export function toasts(events: readonly Event[]): Toast[] {
       action: openForge(null),
     },
   ];
+}
+
+/**
+ * A fetched listing of `account`, reported: the toasts for what changed
+ * since it was last seen, and the state remembering it, without accounts
+ * no longer in `accounts`.
+ */
+export function reported(
+  state: State,
+  account: AccountId,
+  listing: Listing,
+  wanted: readonly NotifyEvent[],
+  accounts: readonly AccountId[],
+): { readonly state: State; readonly toasts: readonly Toast[] } {
+  const { events, seen } = transitions(state.seen[account], listing, wanted);
+  return { state: withSeen(state, account, seen, accounts), toasts: toasts(events) };
 }
 
 /** The dock badge for `listings`, `null` for none. */

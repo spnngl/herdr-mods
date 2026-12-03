@@ -4,9 +4,21 @@ import { NOTIFY_EVENTS } from "../src/core/config";
 import type { NotifyEvent } from "../src/core/config";
 import { prRef } from "../src/core/model";
 import type { InboxItem, Listing, PullRequest } from "../src/core/model";
-import { MAX_TOASTS, badgeText, openForge, seenOf, toasts, transitions } from "../src/core/notify";
+import { AccountIdSchema } from "../src/core/model";
+import {
+  MAX_TOASTS,
+  badgeText,
+  openForge,
+  reported,
+  seenOf,
+  toasts,
+  transitions,
+} from "../src/core/notify";
+import { EMPTY_STATE } from "../src/core/state";
 import type { Event } from "../src/core/notify";
 import { REPO, gh, listing, pr } from "./rows";
+
+const ACCOUNT = AccountIdSchema.parse("other");
 
 const red = { kind: "known", state: "failure", url: "https://ci" } as const;
 const running = { kind: "known", state: "running", url: "https://ci" } as const;
@@ -260,5 +272,32 @@ describe("badgeText", () => {
 
   test("off shows nothing at all", () => {
     expect(badgeText("off", listings)).toBeNull();
+  });
+});
+
+describe("reported", () => {
+  const before = listing([pr(1, { ci: running })]);
+  const after = listing([pr(1, { ci: red })]);
+  const known = { ...EMPTY_STATE, seen: { [gh.id]: seenOf(before) } };
+
+  test("toasts the change and remembers the listing", () => {
+    const report = reported(known, gh.id, after, NOTIFY_EVENTS, [gh.id]);
+    expect(report.toasts.map((toast) => toast.title)).toEqual(["CI failed"]);
+    expect(report.state.seen[gh.id]).toEqual(seenOf(after));
+  });
+
+  test("a first listing is remembered quietly", () => {
+    const report = reported(EMPTY_STATE, gh.id, after, NOTIFY_EVENTS, [gh.id]);
+    expect(report.toasts).toEqual([]);
+    expect(report.state.seen[gh.id]).toEqual(seenOf(after));
+  });
+
+  test("an unchanged listing leaves the state as it is", () => {
+    expect(reported(known, gh.id, before, NOTIFY_EVENTS, [gh.id]).state).toBe(known);
+  });
+
+  test("forgets accounts no longer configured", () => {
+    const report = reported(known, ACCOUNT, before, NOTIFY_EVENTS, [ACCOUNT]);
+    expect(Object.keys(report.state.seen)).toEqual([ACCOUNT]);
   });
 });

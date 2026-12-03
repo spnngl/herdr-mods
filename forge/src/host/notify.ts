@@ -1,8 +1,7 @@
 import { notify, setBadge } from "herdr";
 import type { NotifyEvent } from "../core/config";
 import type { AccountId, Listing } from "../core/model";
-import { toasts, transitions } from "../core/notify";
-import { withSeen } from "../core/state";
+import { reported } from "../core/notify";
 import { readState, updateState } from "./state";
 
 /**
@@ -17,9 +16,9 @@ export function reportListing(
   wanted: readonly NotifyEvent[],
   accounts: readonly AccountId[],
 ): void {
-  const { events, seen } = transitions(readState().seen[account], listing, wanted);
-  updateState((state) => withSeen(state, account, seen, accounts));
-  for (const toast of toasts(events)) notify(toast);
+  const report = reported(readState(), account, listing, wanted, accounts);
+  updateState(() => report.state);
+  for (const toast of report.toasts) notify(toast);
 }
 
 /**
