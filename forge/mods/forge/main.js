@@ -6444,6 +6444,7 @@ var MAX_DELAY = 15 * MINUTE;
 var nextRetry = (failures, now) => now + Math.min(MINUTE * 2 ** Math.max(failures - 1, 0), MAX_DELAY);
 var COPY_TIMEOUT = 3000;
 var FLIGHT_TIMEOUT = 120000;
+var FORCED_TIMEOUT = 30000;
 function shownValue(state) {
   if (state.status === "ok")
     return state.value;
@@ -6469,7 +6470,7 @@ function createStore(now) {
   const crashed = new Map;
   const seen = new WeakMap;
   let version = 0;
-  const flying = (flight, at) => at - (seen.get(flight.copy) ?? -Infinity) < COPY_TIMEOUT && at - flight.at < FLIGHT_TIMEOUT;
+  const flying = (flight, at, force) => at - (seen.get(flight.copy) ?? -Infinity) < COPY_TIMEOUT && at - flight.at < (force ? FORCED_TIMEOUT : FLIGHT_TIMEOUT);
   const state = (key) => states.get(key) ?? { status: "loading" };
   const start = async (job, flight, force) => {
     const result = await job.load();
@@ -6524,11 +6525,11 @@ function createStore(now) {
           crashed.delete(key);
       let room = options.background ?? Number.POSITIVE_INFINITY;
       for (const flight of flights.values())
-        if (flight.background && flying(flight, options.now))
+        if (flight.background && flying(flight, options.now, false))
           room -= 1;
       for (const job of jobs) {
         const current = flights.get(job.key);
-        if (current !== undefined && flying(current, options.now))
+        if (current !== undefined && flying(current, options.now, options.force))
           continue;
         if (current === undefined && !due(state(job.key), job, options))
           continue;
@@ -9909,12 +9910,15 @@ import { notify, setBadge } from "herdr";
 
 // src/host/state.ts
 import { setShared, shared } from "herdr";
-var readState = () => parseState(shared(STATE_KEY));
+var known = null;
+var readState = () => known ??= parseState(shared(STATE_KEY));
 function updateState(change) {
   const before = readState();
   const after = change(before);
-  if (after !== before)
-    setShared(STATE_KEY, after);
+  if (after === before)
+    return;
+  setShared(STATE_KEY, after);
+  known = after;
 }
 
 // src/host/notify.ts
@@ -10960,6 +10964,7 @@ class Forge extends View {
   source = null;
   sourceAt = 0;
   nearby = [];
+  listed = null;
   scrolledLog = null;
   scrolledTo = null;
   actions = IDLE;
@@ -11148,6 +11153,20 @@ class Forge extends View {
     if (!this.expanded.delete(id))
       this.expanded.add(id);
     cx.notify();
+  }
+  list(config, now) {
+    const from = [
+      sharedForge().version(),
+      focused()?.space,
+      this.filter,
+      readState().folds.join(" "),
+      Math.floor(now / REDRAW_MS)
+    ].join("\x00");
+    if (this.listed?.from !== from) {
+      const input = this.listInput(config);
+      this.listed = { from, input, view: listView(input) };
+    }
+    return this.listed;
   }
   listInput(config) {
     const forge = sharedForge();
@@ -11346,8 +11365,7 @@ class Forge extends View {
   main(config, handles, cx, t, now) {
     if (config.accounts.length === 0)
       return message2("forge.json lists no accounts.", t);
-    const input = this.listInput(config);
-    const view = listView(input);
+    const { input, view } = this.list(config, now);
     if (this.pending !== null) {
       const wanted = view.rows.find((row) => row.kind === "pr" && row.key === this.pending);
       if (wanted !== undefined) {

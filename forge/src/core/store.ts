@@ -46,6 +46,12 @@ export const COPY_TIMEOUT = 3000;
  */
 export const FLIGHT_TIMEOUT = 120_000;
 
+/**
+ * A forced poll (`r`) restarts a load running longer than this: a fetch
+ * gives up after 30 s, so such a load is likely lost.
+ */
+export const FORCED_TIMEOUT = 30_000;
+
 /** A copy of the mod: any object, compared by identity. */
 export type Copy = object;
 
@@ -138,8 +144,9 @@ export function createStore<V, E>(now: () => number): Store<V, E> {
   const seen = new WeakMap<Copy, number>();
   let version = 0;
 
-  const flying = (flight: Flight, at: number): boolean =>
-    at - (seen.get(flight.copy) ?? -Infinity) < COPY_TIMEOUT && at - flight.at < FLIGHT_TIMEOUT;
+  const flying = (flight: Flight, at: number, force: boolean): boolean =>
+    at - (seen.get(flight.copy) ?? -Infinity) < COPY_TIMEOUT &&
+    at - flight.at < (force ? FORCED_TIMEOUT : FLIGHT_TIMEOUT);
   const state = (key: string): EntryState<V, E> => states.get(key) ?? { status: "loading" };
 
   const start = async (job: Job<V, E>, flight: Flight, force: boolean): Promise<void> => {
@@ -188,10 +195,10 @@ export function createStore<V, E>(now: () => number): Store<V, E> {
       for (const key of crashed.keys()) if (!keys.has(key)) crashed.delete(key);
       let room = options.background ?? Number.POSITIVE_INFINITY;
       for (const flight of flights.values())
-        if (flight.background && flying(flight, options.now)) room -= 1;
+        if (flight.background && flying(flight, options.now, false)) room -= 1;
       for (const job of jobs) {
         const current = flights.get(job.key);
-        if (current !== undefined && flying(current, options.now)) continue;
+        if (current !== undefined && flying(current, options.now, options.force)) continue;
         if (current === undefined && !due(state(job.key), job, options)) continue;
         const retryAt = crashed.get(job.key) ?? -Infinity;
         if (!options.force && options.now < retryAt) continue;

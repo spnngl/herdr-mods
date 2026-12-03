@@ -119,6 +119,12 @@ export default class Forge extends View {
   private sourceAt = 0;
   /** The details of the rows around the selection, as last rendered. */
   private nearby: readonly DetailSource[] = [];
+  /** The list as last built, and what from: a key press or a move does not build it again. */
+  private listed: {
+    readonly from: string;
+    readonly input: ListInput;
+    readonly view: ListView;
+  } | null = null;
   /** The log the log pane last scrolled to the end of. */
   private scrolledLog: string | null = null;
   /** The row the list last scrolled to. */
@@ -340,6 +346,22 @@ export default class Forge extends View {
     cx.notify();
   }
 
+  /** The list, built again when what it shows changed, and every `REDRAW_MS` for its ages. */
+  private list(config: Config, now: number): { input: ListInput; view: ListView } {
+    const from = [
+      sharedForge().version(),
+      focused()?.space,
+      this.filter,
+      readState().folds.join(" "),
+      Math.floor(now / REDRAW_MS),
+    ].join("\0");
+    if (this.listed?.from !== from) {
+      const input = this.listInput(config);
+      this.listed = { from, input, view: listView(input) };
+    }
+    return this.listed;
+  }
+
   private listInput(config: Config): ListInput {
     const forge = sharedForge();
     const spaces = forge.spaces();
@@ -554,8 +576,7 @@ export default class Forge extends View {
 
   private main(config: Config, handles: Handles, cx: Context, t: Theme, now: number): Element {
     if (config.accounts.length === 0) return message("forge.json lists no accounts.", t);
-    const input = this.listInput(config);
-    const view = listView(input);
+    const { input, view } = this.list(config, now);
     if (this.pending !== null) {
       const wanted = view.rows.find((row) => row.kind === "pr" && row.key === this.pending);
       if (wanted !== undefined) {
