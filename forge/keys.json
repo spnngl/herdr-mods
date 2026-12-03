@@ -1,0 +1,6 @@
+{
+  "layout:forge": {
+    "cmd-shift-g": "layout.toggle:forge-panel",
+    "ctrl-shift-g": "layout.toggle:forge-panel"
+  }
+}
