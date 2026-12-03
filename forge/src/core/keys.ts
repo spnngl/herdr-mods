@@ -41,10 +41,13 @@ export interface KeyState {
   /** The selected row's jobs, as last fetched. */
   readonly fetched: readonly Job[];
   readonly log: LogKeys | null;
+  /** The key list is shown. */
+  readonly help: boolean;
 }
 
 /** What Esc closes, first match wins. */
 export type BackStep =
+  | "close_help"
   | "disarm"
   | "close_menu"
   | "blur_comment"
@@ -74,14 +77,22 @@ export type KeyCommand =
   | { readonly kind: "refresh" }
   /** Folds or unfolds the stack whose bottom PR is `root`; the selection moves to `row`. */
   | { readonly kind: "fold"; readonly root: PrKey; readonly row: string }
-  | { readonly kind: "filter" };
+  | { readonly kind: "filter" }
+  | { readonly kind: "help" };
 
-/** Shift+r arrives as "r" with shift on some keyboards, "R" on others. */
-export const keyName = (key: string, shift: boolean): string =>
-  shift && key.length === 1 ? key.toUpperCase() : key;
+/**
+ * The key as typed: with shift, the character it types (`?` for Shift-/),
+ * else the key upper-cased. Shift+r arrives as "r" with shift on some
+ * keyboards, "R" on others.
+ */
+export const keyName = (key: string, shift: boolean, char = ""): string => {
+  if (!shift || key.length !== 1) return key;
+  return char.length === 1 ? char : key.toUpperCase();
+};
 
-/** Esc: an armed write, the agent menu, the comment box, the log, the detail pane, the filter. */
+/** Esc: the key list, an armed write, the agent menu, the comment box, the log, the detail pane, the filter. */
 export const backStep = (state: KeyState): BackStep => {
+  if (state.help) return "close_help";
   if (state.actions.kind === "armed") return "disarm";
   if (state.menu !== null) return "close_menu";
   if (state.composing) return "blur_comment";
@@ -189,13 +200,15 @@ const listKey = (key: string, state: KeyState): KeyCommand | null => {
 
 /**
  * What `key` asks for, or null when the copy leaves it alone. `"used"` keys
- * do nothing but are not passed on. Esc first, then the log, the agent menu,
- * the detail pane, the writes, and the list.
+ * do nothing but are not passed on. Esc first, then the key list, the log,
+ * the agent menu, the detail pane, the writes, and the list.
  */
 export const keyCommand = (key: string, state: KeyState): KeyCommand | "used" | null => {
   if (key === "escape") return { kind: "back", step: backStep(state) };
+  if (state.help) return key === "?" ? { kind: "help" } : "used";
   // Letters belong to the filter and the comment box while they have the keyboard.
   const typing = state.typing || state.composing;
+  if (key === "?" && !typing) return { kind: "help" };
   if (state.log !== null) return typing ? null : logKey(key, state.log, state);
   if (typing) return listKey(key, state);
   const menu = state.menu === null ? null : menuKey(key, state.menu, state);
