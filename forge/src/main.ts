@@ -37,11 +37,11 @@ import type { DetailSource, ExtraView, JobView } from "./core/detail";
 import { keyCommand, keyName } from "./core/keys";
 import type { BackStep, KeyCommand, KeyFocus, KeyState, LogKeys } from "./core/keys";
 import { logView } from "./core/log";
-import type { Detail, Job } from "./core/model";
+import type { Detail, Job, PrKey } from "./core/model";
 import type { PromptKind } from "./core/prompts";
 import { detailView, listView } from "./core/view";
 import type { ListInput, ListView, Row } from "./core/view";
-import { readState, runAction } from "./host/actions";
+import { foldStack, readState, runAction } from "./host/actions";
 import { createDetailLoader, logKey } from "./host/detail";
 import { sharedForge } from "./host/forge";
 import { fetchCount } from "./host/herdr";
@@ -264,6 +264,7 @@ export default class Forge extends View {
       subject: offer.subject,
       prompt,
       detail: this.fetchedDetail(),
+      stack: offer.stack,
       clone: null,
     };
     this.pressAction(target, action, cx);
@@ -337,6 +338,13 @@ export default class Forge extends View {
     cx.notify();
   }
 
+  /** Folds or unfolds a stack, keeping the selection on its bottom row. */
+  private fold(root: PrKey, row: string, view: ListView, cx: Context): void {
+    foldStack(root);
+    this.selection = select(view.rows, { id: row });
+    cx.notify();
+  }
+
   private toggleThread(id: string, cx: Context): void {
     if (!this.expanded.delete(id)) this.expanded.add(id);
     cx.notify();
@@ -357,6 +365,7 @@ export default class Forge extends View {
       focusedSpace: focused()?.space ?? null,
       pipelines: pipelineRefs(config, repos),
       filter: this.filter,
+      folds: readState().folds,
       now: Date.now(),
     };
   }
@@ -517,6 +526,9 @@ export default class Forge extends View {
         return;
       case "refresh":
         this.tick(cx, true);
+        return;
+      case "fold":
+        this.fold(command.root, command.row, view, cx);
         return;
       case "filter":
         handles.input.focus();
@@ -783,7 +795,16 @@ export default class Forge extends View {
       this.selection = select(view.rows, row);
       this.openDetail(cx);
     };
-    const { children, selectedChild } = sections(view, { selected, click, space: selectSpace }, t);
+    const { children, selectedChild } = sections(
+      view,
+      {
+        selected,
+        click,
+        space: selectSpace,
+        fold: (stack, cx) => this.fold(stack.root, stack.rootRow, view, cx),
+      },
+      t,
+    );
     if (selectedChild >= 0) handles.scroll.scroll_to_item(selectedChild);
     return v_flex()
       .flex_1()

@@ -11,7 +11,7 @@ import { accountQueries, fetchListing } from "../core/listing";
 import { repoKey } from "../core/model";
 import type { Account, ForgeError, Listing, RepoRef } from "../core/model";
 import type { Http } from "../core/ports";
-import { createStore } from "../core/store";
+import { createStore, shownValue } from "../core/store";
 import type { Copy, Store } from "../core/store";
 import type { SpaceInput } from "../core/view";
 import { herdrExec, herdrFetch } from "./herdr";
@@ -135,6 +135,7 @@ function createForge(): Forge {
                   account,
                   authedHttp(herdrFetch, tokens, account),
                   query,
+                  shownValue(accounts.state(account.id)),
                 ),
             },
           ];

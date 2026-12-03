@@ -6112,6 +6112,107 @@ var sameRepo = (a, b) => repoKey(a) === repoKey(b);
 var onSpaceBranch = (pr, space) => space.branch !== null && pr.head.branch === space.branch.name && space.remotes.some((remote) => sameRepo(remote, pr.head.repo));
 var spaceTracks = (space, ref) => space.branch !== null && space.branch.upstream !== null && space.branch.name === ref.branch && sameRepo(space.branch.upstream, ref.repo);
 
+// src/core/sorted.ts
+function sorted(fresh, compare) {
+  return fresh.sort(compare);
+}
+
+// src/core/stacks.ts
+var byNumber = (a, b) => a.number - b.number;
+function forest(prs) {
+  const ordered = sorted([...prs], byNumber);
+  const heads = new Map;
+  for (const pr of ordered) {
+    if (repoKey(pr.head.repo) === repoKey(pr.repo) && !heads.has(pr.head.branch))
+      heads.set(pr.head.branch, pr);
+  }
+  const children = new Map;
+  const roots = [];
+  for (const pr of ordered) {
+    const parent = heads.get(pr.base);
+    if (parent === undefined)
+      roots.push(pr);
+    else
+      children.set(parent.key, [...children.get(parent.key) ?? [], pr]);
+  }
+  const visited = new Set;
+  const places = [];
+  const walk = (root) => {
+    const order = [];
+    const visit = (pr, parent, depth) => {
+      if (visited.has(pr.key))
+        return;
+      visited.add(pr.key);
+      order.push({ key: pr.key, parent, depth });
+      for (const child of children.get(pr.key) ?? [])
+        visit(child, pr.key, depth + 1);
+    };
+    visit(root, null, 0);
+    for (const [index, { key, parent, depth }] of order.entries()) {
+      places.push([key, { root: root.key, parent, depth, index, size: order.length }]);
+    }
+  };
+  for (const pr of [...roots, ...ordered])
+    walk(pr);
+  return places;
+}
+function stackPlaces(prs) {
+  const groups = new Map;
+  for (const pr of prs) {
+    const group = `${pr.account}\x00${repoKey(pr.repo)}`;
+    groups.set(group, [...groups.get(group) ?? [], pr]);
+  }
+  return new Map([...groups.values()].flatMap(forest));
+}
+function orphans(before, now) {
+  const listed = new Map(now.map((pr) => [pr.key, pr]));
+  const earlier = new Map(before.map((pr) => [pr.key, pr]));
+  return [...stackPlaces(before)].flatMap(([key, place]) => {
+    const child = listed.get(key);
+    const parent = place.parent === null ? undefined : earlier.get(place.parent);
+    return child === undefined || parent === undefined || listed.has(parent.key) ? [] : [{ child, parent }];
+  });
+}
+function pendingRestacks(restacks, now) {
+  const heads = new Map(now.map((pr) => [pr.key, pr.head.sha]));
+  return restacks.filter((restack) => heads.get(restack.child) === restack.childSha);
+}
+function restackOf({ child, parent }, state) {
+  if (state === undefined || state === "open")
+    return null;
+  return {
+    child: child.key,
+    childSha: child.head.sha,
+    parent: {
+      key: parent.key,
+      number: parent.number,
+      forge: parent.forge,
+      branch: parent.head.branch,
+      sha: parent.head.sha,
+      base: parent.base,
+      state
+    }
+  };
+}
+var NO_STACK = { parent: null, restack: null, above: [] };
+function stackFacts(listing, pr) {
+  const places = stackPlaces(listing.prs);
+  const byKey = new Map(listing.prs.map((each) => [each.key, each]));
+  const parentKey = places.get(pr.key)?.parent ?? null;
+  const sitsOn = (key) => {
+    for (let at = places.get(key)?.parent ?? null;at !== null; at = places.get(at)?.parent ?? null)
+      if (at === pr.key)
+        return true;
+    return false;
+  };
+  const above = [...places].filter(([key]) => sitsOn(key)).flatMap(([key]) => byKey.get(key) ?? []);
+  return {
+    parent: parentKey === null ? null : byKey.get(parentKey) ?? null,
+    restack: listing.restacks.find((restack) => restack.child === pr.key) ?? null,
+    above
+  };
+}
+
 // src/core/result.ts
 var ok = (value) => ({ ok: true, value });
 var err = (error) => ({ ok: false, error });
@@ -6156,7 +6257,7 @@ function accountQueries(config, spaces) {
   ]));
 }
 var none = () => Promise.resolve(ok([]));
-async function fetchListing(adapter, account, http, query) {
+async function fetchListing(adapter, account, http, query, previous) {
   const [listed, onBranches, branches] = await Promise.all([
     adapter.list(account, http, query),
     query.branchPrs.length > 0 ? adapter.branchPrs(account, http, query.branchPrs) : none(),
@@ -6178,16 +6279,110 @@ async function fetchListing(adapter, account, http, query) {
   for (const pr of onBranches.value)
     if (!byKey.has(pr.key))
       byKey.set(pr.key, pr);
-  return ok({
-    prs: [...byKey.values()].map((pr) => ({ ...pr, unread: unread.get(pr.key) ?? 0 })),
-    inbox,
-    branches: branches.value
-  });
+  const now = [...byKey.values()].map((pr) => ({ ...pr, unread: unread.get(pr.key) ?? 0 }));
+  const pending = pendingRestacks(previous?.restacks ?? [], now);
+  const known = new Set(pending.map((restack) => restack.child));
+  const orphaned = orphans(previous?.prs ?? [], now).filter(({ child }) => !known.has(child.key));
+  const parents = new Map(orphaned.map(({ parent }) => [parent.key, parent]));
+  const states = parents.size > 0 ? await adapter.states(account, http, [...parents.values()]) : ok(new Map);
+  if (!states.ok)
+    return states;
+  const found = orphaned.flatMap((orphan) => restackOf(orphan, states.value.get(orphan.parent.key)) ?? []);
+  return ok({ prs: now, inbox, branches: branches.value, restacks: [...pending, ...found] });
 }
 
-// src/core/sorted.ts
-function sorted(fresh, compare) {
-  return fresh.sort(compare);
+// src/core/store.ts
+var MINUTE = 60000;
+var MAX_DELAY = 15 * MINUTE;
+var nextRetry = (failures, now) => now + Math.min(MINUTE * 2 ** Math.max(failures - 1, 0), MAX_DELAY);
+var COPY_TIMEOUT = 3000;
+function shownValue(state) {
+  if (state.status === "ok")
+    return state.value;
+  return state.status === "error" ? state.last : null;
+}
+function due(state, { signature, maxAgeMs: own }, { now, maxAgeMs, force }) {
+  if (force)
+    return true;
+  switch (state.status) {
+    case "loading":
+      return true;
+    case "ok":
+      return state.signature !== signature || now - state.at >= (own ?? maxAgeMs);
+    case "error":
+      return state.signature !== signature || now >= state.retryAt;
+    default:
+      throw new Error("unknown entry state");
+  }
+}
+function lastValue(state) {
+  if (state.status === "ok")
+    return state.value;
+  if (state.status === "error")
+    return state.last;
+  return null;
+}
+function createStore(now) {
+  const states = new Map;
+  const flights = new Map;
+  const seen = new WeakMap;
+  let version = 0;
+  const alive = (copy, at) => at - (seen.get(copy) ?? -Infinity) < COPY_TIMEOUT;
+  const state = (key) => states.get(key) ?? { status: "loading" };
+  const start = async (job, flight, force) => {
+    const result = await job.load();
+    if (flights.get(job.key) !== flight)
+      return;
+    flights.delete(job.key);
+    const at = now();
+    const prev = state(job.key);
+    const { signature } = job;
+    if (result.ok) {
+      states.set(job.key, { status: "ok", value: result.value, at, signature });
+    } else {
+      const failures = !force && prev.status === "error" ? prev.failures + 1 : 1;
+      states.set(job.key, {
+        status: "error",
+        error: result.error,
+        last: lastValue(prev),
+        failures,
+        retryAt: nextRetry(failures, at),
+        signature
+      });
+    }
+    version += 1;
+  };
+  return {
+    get version() {
+      return version;
+    },
+    state,
+    busy: (key) => flights.has(key),
+    tick(copy, at) {
+      seen.set(copy, at);
+    },
+    poll(copy, jobs, options) {
+      seen.set(copy, options.now);
+      const keys = new Set(jobs.map((job) => job.key));
+      for (const key of states.keys())
+        if (!keys.has(key))
+          states.delete(key);
+      for (const key of flights.keys())
+        if (!keys.has(key))
+          flights.delete(key);
+      for (const job of jobs) {
+        const flying = flights.get(job.key);
+        if (flying !== undefined && alive(flying.copy, options.now))
+          continue;
+        if (flying === undefined && !due(state(job.key), job, options))
+          continue;
+        const flight = { copy };
+        flights.set(job.key, flight);
+        version += 1;
+        start(job, flight, options.force);
+      }
+    }
+  };
 }
 
 // src/core/view.ts
@@ -6237,9 +6432,41 @@ var actionable = (pr) => pr.roles.includes("reviewer") || pr.roles.includes("aut
 var matches = (filter, ...fields) => filter === "" || fields.some((field) => field.toLowerCase().includes(filter));
 var byPriority = (a, b) => Number(actionable(b)) - Number(actionable(a)) || b.updatedAt.localeCompare(a.updatedAt);
 var chipsOf = (spaces, has) => spaces.filter((space) => has(space.repos)).map(({ id, name }) => ({ id, name }));
+var restackText = (restack) => restack === undefined ? null : `${numberLabel(restack.parent)} was ${restack.parent.state}`;
+function stacked(section, prs, cx) {
+  const rootOf = (pr) => cx.places.get(pr.key)?.root ?? pr.key;
+  const indexOf = (pr) => cx.places.get(pr.key)?.index ?? 0;
+  const ranked = sorted([...prs], byPriority);
+  const rank = new Map;
+  for (const [i, pr] of ranked.entries())
+    if (!rank.has(rootOf(pr)))
+      rank.set(rootOf(pr), i);
+  const ordered = sorted(ranked, (a, b) => (rank.get(rootOf(a)) ?? 0) - (rank.get(rootOf(b)) ?? 0) || indexOf(a) - indexOf(b));
+  const present = new Set(ordered.map((pr) => pr.key));
+  const hides = (pr) => rootOf(pr) !== pr.key && cx.folds.has(rootOf(pr)) && present.has(rootOf(pr));
+  const hidden = new Map;
+  for (const pr of ordered.filter(hides))
+    hidden.set(rootOf(pr), (hidden.get(rootOf(pr)) ?? 0) + 1);
+  return ordered.filter((pr) => !hides(pr)).map((pr) => {
+    const place = cx.places.get(pr.key);
+    if (place === undefined || place.size < 2)
+      return { pr, stack: null };
+    const isRoot = place.root === pr.key;
+    return {
+      pr,
+      stack: {
+        depth: place.depth,
+        position: `${place.index + 1}/${place.size}`,
+        root: place.root,
+        rootRow: `${section}:${place.root}`,
+        fold: isRoot ? { folded: cx.folds.has(pr.key), hidden: hidden.get(pr.key) ?? 0 } : null
+      }
+    };
+  });
+}
 function prRows(section, prs, cx) {
   const shown = prs.filter((pr) => matches(cx.filter, pr.repo.path, pr.title, pr.author, numberLabel(pr), `#${pr.number}`));
-  return sorted(shown, byPriority).map((pr) => ({
+  return stacked(section, shown, cx).map(({ pr, stack }) => ({
     kind: "pr",
     id: `${section}:${pr.key}`,
     key: pr.key,
@@ -6255,7 +6482,9 @@ function prRows(section, prs, cx) {
     age: age(pr.updatedAt, cx.now),
     url: pr.url,
     actionable: actionable(pr),
-    spaces: chipsOf(cx.spaces, (repos) => onSpaceBranch(pr, repos))
+    spaces: chipsOf(cx.spaces, (repos) => onSpaceBranch(pr, repos)),
+    stack,
+    restack: restackText(cx.restacks.get(pr.key))
   }));
 }
 function branchRows(section, branches, cx) {
@@ -6302,13 +6531,7 @@ function chip({ account, state, busy }, now) {
       throw new Error("unknown account state");
   }
 }
-var listings = (accounts) => accounts.flatMap(({ state }) => {
-  if (state.status === "ok")
-    return [state.value];
-  if (state.status === "error" && state.last !== null)
-    return [state.last];
-  return [];
-});
+var listings = (accounts) => accounts.flatMap(({ state }) => shownValue(state) ?? []);
 function thisSpace(focused, listed, cx) {
   if (focused === undefined)
     return { rows: [], note: "No space is focused." };
@@ -6332,12 +6555,15 @@ function thisSpace(focused, listed, cx) {
 function listView(input) {
   const { accounts, sections, now } = input;
   const listed = listings(accounts);
+  const prs = listed.flatMap((l) => l.prs);
   const cx = {
     spaces: input.spaces.flatMap((space) => space.repos === null ? [] : [{ ...space, repos: space.repos }]),
     filter: input.filter.trim().toLowerCase(),
+    places: stackPlaces(prs),
+    restacks: new Map(listed.flatMap((l) => l.restacks).map((r) => [r.child, r])),
+    folds: new Set(input.folds),
     now
   };
-  const prs = listed.flatMap((l) => l.prs);
   const views = sections.map((id) => {
     const title = TITLES[id];
     if (id === "this_space") {
@@ -6394,6 +6620,8 @@ function prDetail(pr, row, now) {
         value: pr.roles.length === 0 ? "not involved; a space has its branch" : pr.roles.join(", ")
       },
       { label: "Spaces", value: spaceNames(row.spaces) },
+      ...row.stack === null ? [] : [{ label: "Stack", value: row.stack.position }],
+      ...row.restack === null ? [] : [{ label: "Restack", value: `${row.restack}: its commits are still here` }],
       { label: "Updated", value: age(pr.updatedAt, now) },
       { label: "Unread", value: String(pr.unread) }
     ]
@@ -6516,12 +6744,13 @@ function logView(state) {
 }
 
 // src/core/prompts.ts
-var PROMPT_KINDS = ["review", "fix_ci", "comments", "conflicts"];
+var PROMPT_KINDS = ["review", "fix_ci", "comments", "conflicts", "restack"];
 var PROMPT_LABEL = {
   review: "Review",
   fix_ci: "Fix CI",
   comments: "Address comments",
-  conflicts: "Resolve conflicts"
+  conflicts: "Resolve conflicts",
+  restack: "Restack"
 };
 var PROMPT_ITEMS = 12;
 var PROMPT_LOG_LINES = 80;
@@ -6531,12 +6760,14 @@ var ciFailed = (subject) => {
   const { ci } = subject.kind === "pr" ? subject.pr : subject.branch;
   return ci.kind === "known" && ci.state === "failure";
 };
-function promptKinds(subject, detail) {
+var restackable = (pr, stack) => repoKey(pr.head.repo) === repoKey(pr.repo) && (stack.restack !== null || stack.parent !== null && pr.mergeable === "behind");
+function promptKinds(subject, detail, stack) {
   const offered = {
     review: subject.kind === "pr",
     fix_ci: ciFailed(subject),
     comments: subject.kind === "pr" && unresolved(detail).length > 0,
-    conflicts: subject.kind === "pr" && subject.pr.mergeable === "conflicts"
+    conflicts: subject.kind === "pr" && subject.pr.mergeable === "conflicts",
+    restack: subject.kind === "pr" && restackable(subject.pr, stack)
   };
   return PROMPT_KINDS.filter((kind) => offered[kind]);
 }
@@ -6584,6 +6815,39 @@ function jobText(job, logs) {
 ${tail}
 \`\`\``;
 }
+var branchOf = (pr) => `\`${pr.head.branch}\` (${numberLabel(pr)})`;
+var REMOTE = "`<remote>` is this repo's remote.";
+function restackText2({ stack }) {
+  const { restack, parent } = stack;
+  if (restack !== null) {
+    const { branch, sha, base, state } = restack.parent;
+    const went = state === "merged" ? `was merged into \`${base}\`` : "was closed without merging: its commits leave this branch, so check this one still stands alone";
+    return [
+      `It was stacked on ${numberLabel(restack.parent)} (\`${branch}\`), which ${went}. ` + `This branch still holds that PR's commits, up to ${sha}.`,
+      `Fetch, then move this branch's own commits onto \`${base}\`. ${REMOTE}`,
+      `\`git rebase --update-refs --onto <remote>/${base} ${sha}\``,
+      `If the PR still merges into \`${branch}\`, tell me: its base must change to \`${base}\`.`
+    ].join(`
+`);
+  }
+  if (parent === null)
+    return "";
+  return [
+    `It is stacked on ${branchOf(parent)}, which moved on. Fetch, then rebase onto it. ${REMOTE}`,
+    `\`git rebase --update-refs <remote>/${parent.head.branch}\``,
+    `If that branch was rewritten, use \`--onto <remote>/${parent.head.branch} <old base>\` ` + "instead, with the commit this branch was built on."
+  ].join(`
+`);
+}
+function aboveText({ stack }) {
+  if (stack.above.length === 0)
+    return "";
+  return [
+    "These PRs are stacked on it. `--update-refs` moves their branches too when they are local:",
+    ...stack.above.map((pr) => `- ${branchOf(pr)}`)
+  ].join(`
+`);
+}
 var BUILDERS = {
   review: (input) => [
     about(input),
@@ -6605,6 +6869,12 @@ var BUILDERS = {
   conflicts: (input) => [
     about(input),
     "It conflicts with its base branch. Fetch the base, then rebase or merge it in, " + "whichever the branch's history uses, and resolve the conflicts. Run the tests."
+  ],
+  restack: (input) => [
+    about(input),
+    restackText2(input),
+    aboveText(input),
+    "Resolve any conflicts and run the tests. Then I ask you to push: this branch, and each " + "branch the rebase moved, with `git push --force-with-lease`."
   ]
 };
 var buildPrompt = (kind, input) => [...BUILDERS[kind](input), RULES].filter((part) => part !== "").join(`
@@ -6701,7 +6971,8 @@ function actionLabel(action, asking) {
       if (!asking)
         return verb;
       const into = `${verb} into ${action.pr.base}`;
-      return action.deleteBranch ? `${into} and delete ${action.pr.head.branch}?` : `${into}?`;
+      const what = action.deleteBranch ? `${into} and delete ${action.pr.head.branch}` : into;
+      return action.parent === null ? `${what}?` : `${what} while ${action.parent} is still open?`;
     }
     case "approve":
       return asking ? `Approve ${numberLabel(action.pr)}?` : "Approve";
@@ -6762,30 +7033,43 @@ function actionStatus(state, target, now) {
       throw new Error("unknown action state");
   }
 }
-var shownListing = ({ state }) => state.status === "ok" ? state.value : state.status === "error" ? state.last : null;
 function actionTarget(accounts, row) {
   for (const input of accounts) {
-    const listing = shownListing(input);
+    const listing = shownValue(input.state);
     if (listing === null)
       continue;
     const { account } = input;
     switch (row.kind) {
       case "inbox":
         if (account.id === row.account)
-          return { key: row.id, account, pr: null, branch: null, unread: [row.thread] };
+          return {
+            key: row.id,
+            account,
+            pr: null,
+            branch: null,
+            unread: [row.thread],
+            stack: NO_STACK
+          };
         break;
       case "pr": {
         const pr = listing.prs.find((candidate) => candidate.key === row.key);
         if (pr !== undefined) {
           const unread = listing.inbox.filter((item) => item.subject.kind === "pr" && item.subject.key === row.key).map((item) => item.id);
-          return { key: row.key, account, pr, branch: null, unread };
+          return {
+            key: row.key,
+            account,
+            pr,
+            branch: null,
+            unread,
+            stack: stackFacts(listing, pr)
+          };
         }
         break;
       }
       case "branch": {
         const branch = listing.branches.find((candidate) => branchKey(candidate.ref) === row.key);
         if (branch !== undefined)
-          return { key: row.key, account, pr: null, branch, unread: [] };
+          return { key: row.key, account, pr: null, branch, unread: [], stack: NO_STACK };
         break;
       }
       default:
@@ -6794,6 +7078,7 @@ function actionTarget(accounts, row) {
   }
   return null;
 }
+var mergeAction = (pr, offer, method, deleteBranch) => ({ kind: "merge", pr, method, deleteBranch, parent: offer.parent });
 var NO_OFFERS = {
   merge: null,
   approve: false,
@@ -6801,9 +7086,10 @@ var NO_OFFERS = {
   read: false,
   handoff: null
 };
-var handoffOffer = (subject, { detail, agent }) => ({
+var handoffOffer = (subject, stack, { detail, agent }) => ({
   subject,
-  prompts: agent ? promptKinds(subject, detail) : []
+  stack,
+  prompts: agent ? promptKinds(subject, detail, stack) : []
 });
 function offers(target, input) {
   if (target === null)
@@ -6811,7 +7097,11 @@ function offers(target, input) {
   const { pr, branch } = target;
   const read = target.unread.length > 0;
   if (branch !== null)
-    return { ...NO_OFFERS, read, handoff: handoffOffer({ kind: "branch", branch }, input) };
+    return {
+      ...NO_OFFERS,
+      read,
+      handoff: handoffOffer({ kind: "branch", branch }, NO_STACK, input)
+    };
   if (pr === null)
     return { ...NO_OFFERS, read };
   const remembered = input.state.mergeMethods[repoKey(pr.repo)];
@@ -6821,12 +7111,13 @@ function offers(target, input) {
     merge: pr.draft || method === undefined ? null : {
       methods: pr.mergeMethods,
       method,
-      canDeleteBranch: repoKey(pr.head.repo) === repoKey(pr.repo)
+      canDeleteBranch: repoKey(pr.head.repo) === repoKey(pr.repo),
+      parent: target.stack.parent === null ? null : numberLabel(target.stack.parent)
     },
     approve: !pr.roles.includes("author"),
     comment: true,
     read,
-    handoff: handoffOffer({ kind: "pr", pr }, input)
+    handoff: handoffOffer({ kind: "pr", pr }, target.stack, input)
   };
 }
 var NO_JOB_ACTIONS = { retry: null, cancel: null, play: null };
@@ -7101,12 +7392,7 @@ var actionKey = (key, state) => {
     return { kind: "press", action: { kind: "approve", pr } };
   if (key === "m" && pr !== null && merge !== null) {
     const armed = actions.kind === "armed" && actions.target === target.key && actions.action.kind === "merge" ? actions.action : null;
-    const action = armed ?? {
-      kind: "merge",
-      pr,
-      method: merge.method,
-      deleteBranch: state.deleteBranch
-    };
+    const action = armed ?? mergeAction(pr, merge, merge.method, state.deleteBranch);
     return { kind: "press", action };
   }
   if (key === "w" && handoff !== null)
@@ -7146,6 +7432,8 @@ var listKey = (key, state) => {
     return { kind: "space", id: space.id };
   if (key === "r")
     return { kind: "refresh" };
+  if (key === "z" && selected?.kind === "pr" && selected.stack !== null)
+    return { kind: "fold", root: selected.stack.root, row: selected.stack.rootRow };
   if (key === "/")
     return { kind: "filter" };
   return null;
@@ -7288,6 +7576,7 @@ var PullSchema = object({
   base: object({ ref: string2(), repo: MergeOptionsSchema }),
   requested_reviewers: array(UserSchema).nullable().catch(null)
 });
+var PullStateSchema = object({ state: _enum(["open", "closed"]), merged: boolean2() });
 var ReviewSchema = object({
   id: number2(),
   state: string2(),
@@ -7557,6 +7846,18 @@ function createForgejo(now) {
       });
       return answers.ok ? ok(answers.value.flat()) : answers;
     },
+    async states(account, http, prs) {
+      const answers = await inBatches(prs, async (pr) => {
+        const answer = await get(http, `${repoApi(account, pr.repo.path)}/pulls/${pr.number}`, PullStateSchema);
+        if (!answer.ok && answer.error.kind === "http" && answer.error.status === 404)
+          return ok([]);
+        if (!answer.ok)
+          return answer;
+        const { state, merged } = answer.value;
+        return ok([[pr.key, merged ? "merged" : state]]);
+      });
+      return answers.ok ? ok(new Map(answers.value.flat())) : answers;
+    },
     async branchCi(account, http, refs) {
       const answers = await inBatches(refs, async (ref) => {
         const answer = await get(http, `${repoApi(account, ref.repo.path)}/commits/${encodeURIComponent(ref.branch)}/status`, CombinedSchema);
@@ -7748,6 +8049,9 @@ var PR_FIELDS = `      id number title url isDraft updatedAt
       headRefName headRefOid baseRefName
       reviewDecision mergeable mergeStateStatus
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
+var STATES_QUERY = `query($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on PullRequest { id state } }
+}`;
 var NODES_QUERY = `query($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on PullRequest {
@@ -7827,6 +8131,12 @@ var PrNodeSchema = object({
 });
 var NodesSchema = object({
   data: object({ nodes: array(PrNodeSchema.nullable()) }).nullish(),
+  errors: GraphqlErrorsSchema
+});
+var StatesSchema = object({
+  data: object({
+    nodes: array(object({ id: string2(), state: _enum(["OPEN", "MERGED", "CLOSED"]) }).nullable())
+  }).nullish(),
   errors: GraphqlErrorsSchema
 });
 var BranchPrsSchema = object({
@@ -8061,6 +8371,22 @@ async function pullRequests(account, http, roles) {
     }
   }
   return ok(prs);
+}
+var PR_STATE = { OPEN: "open", MERGED: "merged", CLOSED: "closed" };
+async function states(account, http, prs) {
+  const keys = new Map(prs.map((pr) => [pr.id, pr.key]));
+  const answers = await Promise.all(chunked([...keys.keys()], NODES_CHUNK).map((chunk) => graphql(account, http, STATES_QUERY, { ids: chunk }, StatesSchema)));
+  const found = new Map;
+  for (const answer of answers) {
+    if (!answer.ok)
+      return answer;
+    for (const node of answer.value.nodes) {
+      const key = node === null ? undefined : keys.get(node.id);
+      if (node !== null && key !== undefined)
+        found.set(key, PR_STATE[node.state]);
+    }
+  }
+  return ok(found);
 }
 var NUMBER_AT_END = /\/(pulls|issues)\/([1-9][0-9]*)$/;
 function toSubject(account, repo, item) {
@@ -8351,6 +8677,7 @@ var github = {
     return ok({ prs: prs.value, inbox: items.value });
   },
   branchPrs,
+  states,
   branchCi,
   detail,
   branchDetail,
@@ -8488,6 +8815,7 @@ var TodoSchema = object({
 });
 var perProject = (project) => answerOf(record(string2(), project.nullable()));
 var BranchMrsSchema = perProject(object({ mergeRequests: object({ nodes: array(MrSchema) }) }));
+var StatesSchema2 = perProject(object({ mergeRequest: object({ state: string2() }).nullable() }));
 var MentionedSchema = perProject(object({ mergeRequest: MrSchema.nullable() }));
 var BranchCiSchema2 = perProject(object({
   repository: object({
@@ -8708,6 +9036,25 @@ async function mentioned(account, http, todos) {
   }
   return ok(mrs);
 }
+var MR_STATE = { merged: "merged", closed: "closed" };
+async function states2(account, http, prs) {
+  const chunks = chunked(prs, CHUNK);
+  const answers = await Promise.all(chunks.map((chunk) => graphql2(account, http, perProjectQuery(chunk.length, (i) => `mergeRequest(iid: $i${i}) { state }`, "$i#: String!"), Object.fromEntries(chunk.flatMap((pr, i) => [
+    [`p${i}`, pr.repo.path],
+    [`i${i}`, String(pr.number)]
+  ])), StatesSchema2)));
+  const found = new Map;
+  for (const [c, answer] of answers.entries()) {
+    if (!answer.ok)
+      return answer;
+    for (const [i, pr] of (chunks[c] ?? []).entries()) {
+      const mr = answer.value[`r${i}`]?.mergeRequest ?? null;
+      if (mr !== null)
+        found.set(pr.key, MR_STATE[mr.state] ?? "open");
+    }
+  }
+  return ok(found);
+}
 async function list(account, http, query) {
   const searched = query.roles.flatMap((role) => {
     const listName = ROLE_LISTS[role];
@@ -8885,6 +9232,7 @@ var HEAD_MOVED2 = 409;
 var gitlab = {
   list,
   branchPrs: branchPrs2,
+  states: states2,
   branchCi: branchCi2,
   detail: detail2,
   branchDetail: branchDetail2,
@@ -8946,6 +9294,11 @@ function withMergeMethod(state, repo, method) {
   if (state.mergeMethods[key] === method)
     return state;
   return { ...state, mergeMethods: { ...state.mergeMethods, [key]: method } };
+}
+var MAX_FOLDS = 100;
+function toggleFold(state, root) {
+  const folds = state.folds.includes(root) ? state.folds.filter((key) => key !== root) : [...state.folds, root].slice(-MAX_FOLDS);
+  return { ...state, folds };
 }
 
 // src/host/forge.ts
@@ -9284,95 +9637,6 @@ function authedHttp(fetch2, tokens, account) {
   };
 }
 
-// src/core/store.ts
-var MINUTE = 60000;
-var MAX_DELAY = 15 * MINUTE;
-var nextRetry = (failures, now) => now + Math.min(MINUTE * 2 ** Math.max(failures - 1, 0), MAX_DELAY);
-var COPY_TIMEOUT = 3000;
-function due(state, { signature, maxAgeMs: own }, { now, maxAgeMs, force }) {
-  if (force)
-    return true;
-  switch (state.status) {
-    case "loading":
-      return true;
-    case "ok":
-      return state.signature !== signature || now - state.at >= (own ?? maxAgeMs);
-    case "error":
-      return state.signature !== signature || now >= state.retryAt;
-    default:
-      throw new Error("unknown entry state");
-  }
-}
-function lastValue(state) {
-  if (state.status === "ok")
-    return state.value;
-  if (state.status === "error")
-    return state.last;
-  return null;
-}
-function createStore(now) {
-  const states = new Map;
-  const flights = new Map;
-  const seen = new WeakMap;
-  let version = 0;
-  const alive = (copy, at) => at - (seen.get(copy) ?? -Infinity) < COPY_TIMEOUT;
-  const state = (key) => states.get(key) ?? { status: "loading" };
-  const start = async (job, flight, force) => {
-    const result = await job.load();
-    if (flights.get(job.key) !== flight)
-      return;
-    flights.delete(job.key);
-    const at = now();
-    const prev = state(job.key);
-    const { signature } = job;
-    if (result.ok) {
-      states.set(job.key, { status: "ok", value: result.value, at, signature });
-    } else {
-      const failures = !force && prev.status === "error" ? prev.failures + 1 : 1;
-      states.set(job.key, {
-        status: "error",
-        error: result.error,
-        last: lastValue(prev),
-        failures,
-        retryAt: nextRetry(failures, at),
-        signature
-      });
-    }
-    version += 1;
-  };
-  return {
-    get version() {
-      return version;
-    },
-    state,
-    busy: (key) => flights.has(key),
-    tick(copy, at) {
-      seen.set(copy, at);
-    },
-    poll(copy, jobs, options) {
-      seen.set(copy, options.now);
-      const keys = new Set(jobs.map((job) => job.key));
-      for (const key of states.keys())
-        if (!keys.has(key))
-          states.delete(key);
-      for (const key of flights.keys())
-        if (!keys.has(key))
-          flights.delete(key);
-      for (const job of jobs) {
-        const flying = flights.get(job.key);
-        if (flying !== undefined && alive(flying.copy, options.now))
-          continue;
-        if (flying === undefined && !due(state(job.key), job, options))
-          continue;
-        const flight = { copy };
-        flights.set(job.key, flight);
-        version += 1;
-        start(job, flight, options.force);
-      }
-    }
-  };
-}
-
 // src/host/herdr.ts
 import { exec } from "herdr";
 var message = (error) => error instanceof Error ? error.message : String(error);
@@ -9465,7 +9729,7 @@ function createForge() {
           {
             key: account.id,
             signature: JSON.stringify(query),
-            load: () => fetchListing(adapterFor(account.forge), account, authedHttp(herdrFetch, tokens, account), query)
+            load: () => fetchListing(adapterFor(account.forge), account, authedHttp(herdrFetch, tokens, account), query, shownValue(accounts.state(account.id)))
           }
         ];
       }), { now, maxAgeMs: seconds * 1000, force });
@@ -9683,12 +9947,13 @@ async function runHandoff(account, handoff) {
   if (!landing.ok)
     return landing;
   const logs = await reading;
-  const { prompt, subject, detail } = handoff;
+  const { prompt, subject, detail, stack } = handoff;
   const argv = prompt === null || agent === null ? null : [
     ...agent.argv,
     buildPrompt(prompt, {
       subject,
       detail,
+      stack,
       logs,
       branch: plan.source.branch,
       readOnly: plan.source.kind === "pull"
@@ -9705,6 +9970,9 @@ function rememberMergeMethod(repo, method) {
   const after = withMergeMethod(before, repo, method);
   if (after !== before)
     setShared(STATE_KEY, after);
+}
+function foldStack(root) {
+  setShared(STATE_KEY, toggleFold(readState(), root));
 }
 async function runAction(account, action) {
   const adapter = adapterFor(account.forge);
@@ -9844,7 +10112,7 @@ function actionBar(target, offers, { deleteBranch, armed, menu }, handlers, t) {
   const { merge } = offers;
   if (pr !== null && merge !== null) {
     for (const method of merge.methods)
-      buttons.push(actionButton({ kind: "merge", pr, method, deleteBranch }, method === merge.method ? "m" : null, armed, handlers, t));
+      buttons.push(actionButton(mergeAction(pr, merge, method, deleteBranch), method === merge.method ? "m" : null, armed, handlers, t));
     if (merge.canDeleteBranch)
       buttons.push(button("forge-delete-branch", `${deleteBranch ? "☑" : "☐"} delete branch  d`, handlers.toggleDeleteBranch, t));
   }
@@ -9939,6 +10207,8 @@ function detail3(shown, fetched, handlers, slots, t) {
 // src/ui/list.ts
 import { div as div4 } from "gpui-kit";
 import { h_flex as h_flex3, v_flex as v_flex3 } from "gpui-base";
+var STACK_INDENT = 14;
+var FOLD_WIDTH = 12;
 var ROW_HEIGHT = 30;
 function chip2(account, t) {
   const base = h_flex3().gap(4).px(6).h(20).items_center().rounded(5).border_1().max_w_full().overflow_hidden().border_color(t.border).text_size(11);
@@ -9967,8 +10237,24 @@ var spaceChips = (spaces, show, t) => spaces.map((space) => div4().id(`space:${s
   cx.stop_propagation();
   show(space.id);
 }).child(space.name));
-function prRow(row, show, t) {
-  return h_flex3().gap(8).child(ciCell(row.ci, t)).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}${row.numberLabel}`)).child(div4().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div4().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+function stackCell(stack, fold, t) {
+  if (stack === null)
+    return [];
+  if (stack.fold === null)
+    return [
+      div4().flex_none().w(FOLD_WIDTH + stack.depth * STACK_INDENT).text_right().text_color(t.muted_foreground).child("└")
+    ];
+  return [
+    div4().id(`fold:${stack.root}`).flex_none().w(FOLD_WIDTH).text_color(t.muted_foreground).cursor_pointer().on_click((_event, cx) => {
+      cx.stop_propagation();
+      fold(stack, cx);
+    }).child(stack.fold.folded ? "▸" : "▾")
+  ];
+}
+function prRow(row, { space: show, fold }, t) {
+  const { stack } = row;
+  const hidden = stack?.fold?.hidden ?? 0;
+  return h_flex3().gap(8).child(ciCell(row.ci, t)).children(stackCell(stack, fold, t)).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}${row.numberLabel}`)).children(stack === null ? [] : [tag(stack.position, t.muted_foreground)]).child(div4().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.restack !== null, (el) => el.child(tag("restack", AMBER))).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div4().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 function branchRow(row, show, t) {
   return h_flex3().gap(8).child(ciCell(row.ci, t)).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div4().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch)).children(spaceChips(row.spaces, show, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
@@ -9976,20 +10262,21 @@ function branchRow(row, show, t) {
 function inboxRow(row, t) {
   return h_flex3().gap(8).child(div4().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div4().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div4().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
-function content(item, show, t) {
+function content(item, handlers, t) {
   switch (item.kind) {
     case "pr":
-      return prRow(item, show, t);
+      return prRow(item, handlers, t);
     case "branch":
-      return branchRow(item, show, t);
+      return branchRow(item, handlers.space, t);
     case "inbox":
       return inboxRow(item, t);
     default:
       throw new Error("unknown row");
   }
 }
-function rowElement(item, { selected, click, space }, t) {
-  return div4().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content(item, space, t).w_full());
+function rowElement(item, handlers, t) {
+  const { selected, click } = handlers;
+  return div4().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content(item, handlers, t).w_full());
 }
 function sections(view, handlers, t) {
   const children = [];
@@ -10210,6 +10497,7 @@ class Forge extends View {
       subject: offer.subject,
       prompt,
       detail: this.fetchedDetail(),
+      stack: offer.stack,
       clone: null
     };
     this.pressAction(target, action, cx);
@@ -10272,6 +10560,11 @@ class Forge extends View {
     this.loader.pollLog(this, source, job, Date.now(), false);
     cx.notify();
   }
+  fold(root, row, view, cx) {
+    foldStack(root);
+    this.selection = select(view.rows, { id: row });
+    cx.notify();
+  }
   toggleThread(id, cx) {
     if (!this.expanded.delete(id))
       this.expanded.add(id);
@@ -10292,6 +10585,7 @@ class Forge extends View {
       focusedSpace: focused()?.space ?? null,
       pipelines: pipelineRefs(config, repos),
       filter: this.filter,
+      folds: readState().folds,
       now: Date.now()
     };
   }
@@ -10439,6 +10733,9 @@ class Forge extends View {
         return;
       case "refresh":
         this.tick(cx, true);
+        return;
+      case "fold":
+        this.fold(command.root, command.row, view, cx);
         return;
       case "filter":
         handles.input.focus();
@@ -10597,7 +10894,12 @@ class Forge extends View {
       this.selection = select(view.rows, row);
       this.openDetail(cx);
     };
-    const { children, selectedChild } = sections(view, { selected, click, space: selectSpace }, t);
+    const { children, selectedChild } = sections(view, {
+      selected,
+      click,
+      space: selectSpace,
+      fold: (stack, cx) => this.fold(stack.root, stack.rootRow, view, cx)
+    }, t);
     if (selectedChild >= 0)
       handles.scroll.scroll_to_item(selectedChild);
     return v_flex5().flex_1().min_w(0).h_full().child(h_flex5().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(this.typing ? t.ring : t.border).child(Input.new(handles.input).flex_1().h_full().text_size(12.5))).child(v_flex5().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(handles.scroll).pb(8).children(children));

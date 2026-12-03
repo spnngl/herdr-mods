@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { CONFIRM_MS, IDLE, NO_OFFERS } from "../src/core/actions";
 import type { Action, ActionTarget, Offers } from "../src/core/actions";
+import { NO_STACK } from "../src/core/stacks";
 import type { JobView } from "../src/core/detail";
 import { backStep, keyCommand, keyName } from "../src/core/keys";
 import type { BackStep, KeyState, LogKeys } from "../src/core/keys";
@@ -38,14 +39,19 @@ const TARGET: ActionTarget = {
   pr: pr(1),
   branch: null,
   unread: ["9"],
+  stack: NO_STACK,
 };
 
 const OFFERED: Offers = {
-  merge: { methods: ["merge", "squash"], method: "squash", canDeleteBranch: true },
+  merge: { methods: ["merge", "squash"], method: "squash", canDeleteBranch: true, parent: null },
   approve: true,
   comment: true,
   read: true,
-  handoff: { subject: { kind: "pr", pr: pr(1) }, prompts: ["review", "fix_ci"] },
+  handoff: {
+    subject: { kind: "pr", pr: pr(1) },
+    stack: NO_STACK,
+    prompts: ["review", "fix_ci"],
+  },
 };
 
 const ROW: PrRow = { ...prRow(1), url: "https://row", spaces: [{ id: "s1", name: "one" }] };
@@ -69,7 +75,13 @@ const STATE: KeyState = {
 
 const LOG: LogKeys = { job: FAILED, copy: "the log", url: "https://ci/1/log" };
 
-const MERGE: Action = { kind: "merge", pr: pr(1), method: "squash", deleteBranch: false };
+const MERGE: Extract<Action, { kind: "merge" }> = {
+  kind: "merge",
+  pr: pr(1),
+  method: "squash",
+  deleteBranch: false,
+  parent: null,
+};
 
 const armedOn = (action: Action, target = KEY): KeyState["actions"] => ({
   kind: "armed",
@@ -303,7 +315,7 @@ describe("writes", () => {
   });
 
   test("a second m runs the merge it armed", () => {
-    const rebase: Action = { ...MERGE, method: "rebase" };
+    const rebase: Action = { ...MERGE, method: "rebase" as const };
     expect<unknown>(keyOf("m", { actions: armedOn(rebase) })).toEqual({
       kind: "press",
       action: rebase,
@@ -338,6 +350,22 @@ describe("the list", () => {
     ["z", null],
   ])("%s", (key, command) => {
     expect<unknown>(keyOf(key, { offered: NO_OFFERS })).toEqual(command);
+  });
+
+  test("z folds the selected row's stack, from any row of it", () => {
+    const stack = {
+      depth: 1,
+      position: "2/2",
+      root: ROW.key,
+      rootRow: `mine:${KEY}`,
+      fold: null,
+    };
+    expect<unknown>(keyOf("z", { selected: { ...ROW, stack } })).toEqual({
+      kind: "fold",
+      root: KEY,
+      row: `mine:${KEY}`,
+    });
+    expect<unknown>(keyOf("z", { selected: branchRow("b") })).toBeNull();
   });
 
   test("tab in the detail pane goes back", () => {

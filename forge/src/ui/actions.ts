@@ -2,7 +2,7 @@ import { div } from "gpui-kit";
 import type { Context, Element } from "gpui-kit";
 import { Textarea, h_flex, v_flex } from "gpui-base";
 import type { TextareaState, Theme } from "gpui-base";
-import { JOB_KEYS, actionId, actionLabel, handoffId } from "../core/actions";
+import { JOB_KEYS, actionId, actionLabel, handoffId, mergeAction } from "../core/actions";
 import type {
   Action,
   ActionStatus,
@@ -127,7 +127,7 @@ export function actionBar(
     for (const method of merge.methods)
       buttons.push(
         actionButton(
-          { kind: "merge", pr, method, deleteBranch },
+          mergeAction(pr, merge, method, deleteBranch),
           method === merge.method ? "m" : null,
           armed,
           handlers,

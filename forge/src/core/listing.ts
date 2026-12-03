@@ -11,9 +11,11 @@ import type {
   ForgeError,
   Listing,
   PrKey,
+  PrState,
   PullRequest,
   Role,
 } from "./model";
+import { orphans, pendingRestacks, restackOf } from "./stacks";
 import type { Http } from "./ports";
 import { ok } from "./result";
 import type { Result } from "./result";
@@ -97,13 +99,16 @@ const none = <T>(): Promise<Result<readonly T[], ForgeError>> => Promise.resolve
 
 /**
  * One account's listing: its PRs, then the PRs only a space's branch found,
- * each with its unread inbox items counted.
+ * each with its unread inbox items counted. A PR whose stack parent left
+ * since `previous` needs a restack if the forge says the parent was merged
+ * or closed.
  */
 export async function fetchListing(
   adapter: Adapter,
   account: Account,
   http: Http,
   query: AccountQuery,
+  previous: Listing | null,
 ): Promise<Result<Listing, ForgeError>> {
   const [listed, onBranches, branches] = await Promise.all([
     adapter.list(account, http, query),
@@ -123,9 +128,20 @@ export async function fetchListing(
   }
   const byKey = new Map(prs.map((pr) => [pr.key, pr]));
   for (const pr of onBranches.value) if (!byKey.has(pr.key)) byKey.set(pr.key, pr);
-  return ok({
-    prs: [...byKey.values()].map((pr) => ({ ...pr, unread: unread.get(pr.key) ?? 0 })),
-    inbox,
-    branches: branches.value,
-  });
+  const now = [...byKey.values()].map((pr) => ({ ...pr, unread: unread.get(pr.key) ?? 0 }));
+
+  const pending = pendingRestacks(previous?.restacks ?? [], now);
+  const known = new Set(pending.map((restack) => restack.child));
+  const orphaned = orphans(previous?.prs ?? [], now).filter(({ child }) => !known.has(child.key));
+  const parents = new Map(orphaned.map(({ parent }) => [parent.key, parent]));
+  const states =
+    parents.size > 0
+      ? await adapter.states(account, http, [...parents.values()])
+      : ok(new Map<PrKey, PrState>());
+  if (!states.ok) return states;
+  const found = orphaned.flatMap(
+    (orphan) => restackOf(orphan, states.value.get(orphan.parent.key)) ?? [],
+  );
+
+  return ok({ prs: now, inbox, branches: branches.value, restacks: [...pending, ...found] });
 }

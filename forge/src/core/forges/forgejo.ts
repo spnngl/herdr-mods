@@ -11,6 +11,8 @@ import type {
   InboxItem,
   Job,
   MergeMethod,
+  PrKey,
+  PrState,
   PullRequest,
   RepoRef,
   Review,
@@ -87,6 +89,8 @@ const PullSchema = z.object({
   requested_reviewers: z.array(UserSchema).nullable().catch(null),
 });
 type Pull = z.infer<typeof PullSchema>;
+
+const PullStateSchema = z.object({ state: z.enum(["open", "closed"]), merged: z.boolean() });
 
 const ReviewSchema = z.object({
   id: z.number(),
@@ -514,6 +518,24 @@ export function createForgejo(now: () => number): Adapter {
         );
       });
       return answers.ok ? ok(answers.value.flat()) : answers;
+    },
+    async states(account, http, prs) {
+      const answers = await inBatches(
+        prs,
+        async (pr): Promise<Result<[PrKey, PrState][], ForgeError>> => {
+          const answer = await get(
+            http,
+            `${repoApi(account, pr.repo.path)}/pulls/${pr.number}`,
+            PullStateSchema,
+          );
+          if (!answer.ok && answer.error.kind === "http" && answer.error.status === 404)
+            return ok([]);
+          if (!answer.ok) return answer;
+          const { state, merged } = answer.value;
+          return ok([[pr.key, merged ? "merged" : state]]);
+        },
+      );
+      return answers.ok ? ok(new Map(answers.value.flat())) : answers;
     },
     async branchCi(account, http, refs) {
       const answers = await inBatches(

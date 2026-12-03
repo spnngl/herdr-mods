@@ -37,7 +37,10 @@ file. The bundle is committed, so installing a mod needs no toolchain.
 
 Flow: spaces' git → each account's query (roles, inbox, branches; its
 JSON is the store signature) → adapters over `Http` → listing in the store →
-view models → elements. The selected row → its detail and job logs, fetched
+view models → elements. Stacks (`core/stacks.ts`) are derived from each
+listing, the same on every forge; a parent gone since the last listing is
+asked once (`Adapter.states`) and its child kept as "needs restack" until
+its head moves. The selected row → its detail and job logs, fetched
 on demand. A key press → an `Action` (`core/actions.ts`: armed, running,
 done or failed) → host runs it (a forge write, or a checkout and agent
 handoff in a space) → refresh.

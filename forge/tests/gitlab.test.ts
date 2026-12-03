@@ -1001,3 +1001,72 @@ test.each([
 test("checks out an MR from its merge request ref", () => {
   expect(gitlab.pullRef(12)).toBe("refs/merge-requests/12/head");
 });
+
+describe("states", () => {
+  const STATES: Readonly<Record<string, string | null>> = {
+    "1": "opened",
+    "2": "merged",
+    "3": "closed",
+    "4": "locked",
+    "5": null,
+    "6": "merged",
+  };
+  const mrs = Object.keys(STATES).map((iid) => ({
+    ...PR,
+    key: prKey(gl.id, REPO, Number(iid)),
+    number: Number(iid),
+  }));
+
+  test("maps each MR it finds, 5 at a time, and leaves the gone ones out", async () => {
+    const { http, seen } = server(({ variables }) => {
+      const answer: Record<string, unknown> = {};
+      for (const [name, iid] of Object.entries(variables)) {
+        if (!name.startsWith("i") || typeof iid !== "string") continue;
+        const state = STATES[iid] ?? null;
+        answer[`r${name.slice(1)}`] = { mergeRequest: state === null ? null : { state } };
+      }
+      return json({ data: answer });
+    });
+    const found = await gitlab.states(gl, http, [
+      ...mrs,
+      {
+        ...PR,
+        key: prKey(gl.id, { ...REPO, path: "gone/repo" }, 9),
+        repo: { ...REPO, path: "gone/repo" },
+        number: 9,
+      },
+    ]);
+    if (!found.ok) throw new Error("failed");
+    expect([...found.value].map(([key, state]) => [key.split("!")[1], state])).toEqual([
+      ["1", "open"],
+      ["2", "merged"],
+      ["3", "closed"],
+      ["4", "open"],
+      ["6", "merged"],
+    ]);
+    expect(seen.map((one) => one.variables)).toEqual([
+      {
+        p0: REPO.path,
+        i0: "1",
+        p1: REPO.path,
+        i1: "2",
+        p2: REPO.path,
+        i2: "3",
+        p3: REPO.path,
+        i3: "4",
+        p4: REPO.path,
+        i4: "5",
+      },
+      { p0: REPO.path, i0: "6", p1: "gone/repo", i1: "9" },
+    ]);
+    expect(seen[1]?.query).toContain(
+      "r1: project(fullPath: $p1) { mergeRequest(iid: $i1) { state } }",
+    );
+  });
+
+  test("fails when a chunk fails", async () => {
+    expect(await gitlab.states(gl, offline, [PR])).toEqual(
+      err({ kind: "network", message: "down" }),
+    );
+  });
+});

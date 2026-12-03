@@ -5,10 +5,19 @@ import type { Adapter } from "../src/core/forges/adapter";
 import type { SpaceRepos } from "../src/core/git";
 import { accountQueries, fetchListing, pipelineRefs } from "../src/core/listing";
 import { prKey } from "../src/core/model";
-import type { BranchCi, BranchRef, InboxItem, PullRequest } from "../src/core/model";
+import type {
+  BranchCi,
+  BranchRef,
+  InboxItem,
+  PrKey,
+  PrState,
+  PullRequest,
+  Restack,
+} from "../src/core/model";
 import type { Http } from "../src/core/ports";
 import { err, ok } from "../src/core/result";
 import { account } from "./accounts";
+import { listing as listingOf, stackPr } from "./rows";
 
 const gh = account("gh");
 const oss = account("oss", { repos: ["oss/*"] });
@@ -210,6 +219,7 @@ describe("fetchListing", () => {
       retry: notListing,
       cancel: notListing,
       play: notListing,
+      states: notListing,
       pullRef: () => {
         throw new Error("not a listing call");
       },
@@ -227,7 +237,7 @@ describe("fetchListing", () => {
 
   test("adds the PRs only a branch found, and counts unread items on every PR", async () => {
     const { fake } = adapter();
-    const listing = await fetchListing(fake, gh, http, query);
+    const listing = await fetchListing(fake, gh, http, query, null);
     if (!listing.ok) throw new Error("failed");
     expect(listing.value.prs.map((one) => [one.number, one.roles, one.unread])).toEqual([
       [1, ["author"], 2],
@@ -240,13 +250,95 @@ describe("fetchListing", () => {
 
   test("asks for no branches when the query has none", async () => {
     const { fake, asked } = adapter();
-    const listing = await fetchListing(fake, gh, http, { ...query, branchPrs: [], branchCi: [] });
+    const listing = await fetchListing(
+      fake,
+      gh,
+      http,
+      { ...query, branchPrs: [], branchCi: [] },
+      null,
+    );
     expect(asked).toEqual(["list"]);
     expect(listing.ok && listing.value.branches).toEqual([]);
   });
 
   test.each(["list", "branchPrs", "branchCi"] as const)("fails when %s fails", async (method) => {
     const { fake } = adapter({ [method]: rateLimited });
-    expect(await fetchListing(fake, gh, http, query)).toEqual(err({ kind: "rate_limited" }));
+    expect(await fetchListing(fake, gh, http, query, null)).toEqual(err({ kind: "rate_limited" }));
+  });
+
+  /** An adapter that lists `now` and answers `states`, and the PR numbers it was asked the states of. */
+  function stacked(now: readonly PullRequest[], states: ReadonlyMap<PrKey, PrState>) {
+    const asked: (readonly number[])[] = [];
+    const { fake } = adapter({
+      list: async () => ok({ prs: now, inbox: [] }),
+      states: async (_account, _http, prs) => {
+        asked.push(prs.map((one) => one.number));
+        return ok(states);
+      },
+    });
+    return { fake, asked };
+  }
+
+  describe("restacks", () => {
+    const quiet = { ...query, branchPrs: [], branchCi: [] };
+    const before = listingOf([stackPr(1), stackPr(2, "b1")]);
+    const RESTACK: Restack = {
+      child: stackPr(2).key,
+      childSha: "s2",
+      parent: {
+        key: stackPr(1).key,
+        number: 1,
+        forge: "github",
+        branch: "b1",
+        sha: "s1",
+        base: "main",
+        state: "merged",
+      },
+    };
+
+    test("a child whose parent was merged needs a restack", async () => {
+      const { fake, asked } = stacked([stackPr(2, "b1")], new Map([[stackPr(1).key, "merged"]]));
+      const found = await fetchListing(fake, gh, http, quiet, before);
+      expect(asked).toEqual([[1]]);
+      expect(found.ok && found.value.restacks).toEqual([RESTACK]);
+    });
+
+    test.each([
+      ["still open", new Map<PrKey, PrState>([[stackPr(1).key, "open"]])],
+      ["unknown", new Map<PrKey, PrState>()],
+    ])("none when the parent is %s", async (_, states) => {
+      const { fake } = stacked([stackPr(2, "b1")], states);
+      const found = await fetchListing(fake, gh, http, quiet, before);
+      expect(found.ok && found.value.restacks).toEqual([]);
+    });
+
+    test("asks nothing on a first listing, or with no parent gone", async () => {
+      const { fake, asked } = stacked([stackPr(1), stackPr(2, "b1")], new Map());
+      await fetchListing(fake, gh, http, quiet, null);
+      await fetchListing(fake, gh, http, quiet, before);
+      expect(asked).toEqual([]);
+    });
+
+    test("keeps a restack until the child's head moves, without asking again", async () => {
+      const pending = { ...listingOf([stackPr(2, "b1")]), restacks: [RESTACK] };
+      const same = stacked([stackPr(2, "b1")], new Map());
+      const kept = await fetchListing(same.fake, gh, http, quiet, pending);
+      expect(kept.ok && kept.value.restacks).toEqual([RESTACK]);
+      expect(same.asked).toEqual([]);
+      const head = { repo: REPO, branch: "b2", sha: "new" };
+      const moved = stacked([stackPr(2, "main", { head })], new Map());
+      const gone = await fetchListing(moved.fake, gh, http, quiet, pending);
+      expect(gone.ok && gone.value.restacks).toEqual([]);
+    });
+
+    test("fails when the states fail", async () => {
+      const { fake } = adapter({
+        list: async () => ok({ prs: [stackPr(2, "b1")], inbox: [] }),
+        states: rateLimited,
+      });
+      expect(await fetchListing(fake, gh, http, quiet, before)).toEqual(
+        err({ kind: "rate_limited" }),
+      );
+    });
   });
 });

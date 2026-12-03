@@ -254,6 +254,30 @@ export type LogResult =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "browser"; readonly url: string; readonly error: ForgeError | null };
 
+/** Where a PR is now. */
+export type PrState = "open" | "merged" | "closed";
+
+/**
+ * A listed PR whose parent in a stack was merged or closed since an earlier
+ * listing: its branch still holds the parent's commits.
+ */
+export interface Restack {
+  readonly child: PrKey;
+  /** The child's head when its parent went: a new head means it was restacked. */
+  readonly childSha: string;
+  readonly parent: {
+    readonly key: PrKey;
+    readonly number: number;
+    readonly forge: ForgeKind;
+    readonly branch: string;
+    /** Its head as last listed: where the child's own commits start. */
+    readonly sha: string;
+    /** Where it was merging into: where the child goes now. */
+    readonly base: string;
+    readonly state: Exclude<PrState, "open">;
+  };
+}
+
 /** One account's answer to a poll. */
 export interface Listing {
   /** Yours, and others' PRs found on a space's branch (with no role). */
@@ -261,6 +285,7 @@ export interface Listing {
   readonly inbox: readonly InboxItem[];
   /** The pipelines asked for; a branch the forge does not have is left out. */
   readonly branches: readonly BranchCi[];
+  readonly restacks: readonly Restack[];
 }
 
 /** Orders CI states worst first, as the rollup ranks them. */
