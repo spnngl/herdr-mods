@@ -89,6 +89,11 @@ export interface Store<V, E> {
   state(key: string): EntryState<V, E>;
   /** A load is in flight. */
   busy(key: string): boolean;
+  /**
+   * Shows `value`, loaded at `at` before a restart, until `key` loads: only
+   * for a key that has nothing yet.
+   */
+  seed(key: string, value: V, at: number, signature: string): void;
   /** Marks `copy` alive. Call it on every tick, hidden or not. */
   tick(copy: Copy, now: number): void;
   /**
@@ -167,6 +172,11 @@ export function createStore<V, E>(now: () => number): Store<V, E> {
     },
     state,
     busy: (key) => flights.has(key),
+    seed(key, value, at, signature) {
+      if (states.has(key)) return;
+      states.set(key, { status: "ok", value, at, signature });
+      version += 1;
+    },
     tick(copy, at) {
       seen.set(copy, at);
     },

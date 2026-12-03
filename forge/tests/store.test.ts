@@ -213,6 +213,30 @@ describe("createStore", () => {
     expect(calls).toHaveLength(1);
   });
 
+  test("shows a seeded value until its key loads, and loads it as its signature says", async () => {
+    const { store, calls, at, a, job } = harness();
+    store.seed("a", "cached", -5, "old");
+    store.seed("b", "cached", -5, "");
+    expect(store.state("a")).toEqual({ status: "ok", value: "cached", at: -5, signature: "old" });
+    store.poll({}, [a, job("b")], at(0));
+    expect(calls.map((call) => call.key)).toEqual(["a"]);
+    expect(store.state("a")).toMatchObject({ value: "cached" });
+    await calls[0]?.answer(ok("v"));
+    expect(store.state("a")).toMatchObject({ value: "v" });
+  });
+
+  test("a seed never replaces what a key has", async () => {
+    const { store, calls, at, a } = harness();
+    store.poll({}, [a], at(0));
+    await calls[0]?.answer(ok("v"));
+    const version = store.version;
+    store.seed("a", "cached", -5, "");
+    expect([store.state("a"), store.version]).toEqual([
+      { status: "ok", value: "v", at: 0, signature: "" },
+      version,
+    ]);
+  });
+
   test("starts background jobs only while there is room, and keeps those waiting", async () => {
     const { store, calls, at, job } = harness();
     const copy = {};
