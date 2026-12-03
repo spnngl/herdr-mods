@@ -1,8 +1,6 @@
 import type { CheckoutError, HandoffSubject } from "./checkout";
-import { branchKey, controlled, numberLabel, repoKey, sameRepoHead } from "./model";
+import { controlled, numberLabel, repoKey, sameRepoHead } from "./model";
 import type {
-  Account,
-  BranchCi,
   ControlledJob,
   Detail,
   Job,
@@ -15,11 +13,10 @@ import { PROMPT_LABEL, promptKinds } from "./prompts";
 import type { PromptKind } from "./prompts";
 import type { Result } from "./result";
 import type { State } from "./state";
-import { NO_STACK, stackFacts } from "./stacks";
+import type { Target } from "./target";
+import { NO_STACK } from "./stacks";
 import type { StackFacts } from "./stacks";
-import { shownValue } from "./store";
 import { describeError } from "./view";
-import type { AccountInput, Row } from "./view";
 
 /** A write the mod can send to a forge. */
 export type Action =
@@ -280,70 +277,6 @@ export function actionStatus(state: ActionState, target: string, now: number): A
   }
 }
 
-/** Who a row's writes go to, and what they act on. */
-export interface ActionTarget {
-  /** The row's key: a `PrKey`, `host/path@branch`, or the inbox row's id. */
-  readonly key: string;
-  readonly account: Account;
-  /** `null` for a branch or an inbox item. */
-  readonly pr: PullRequest | null;
-  /** A pipeline with no PR. */
-  readonly branch: BranchCi | null;
-  /** The unread notification threads about it. */
-  readonly unread: readonly string[];
-  /** A PR's stack; `NO_STACK` for other rows. */
-  readonly stack: StackFacts;
-}
-
-/** `row`'s target; `null` for a row its listing dropped. */
-export function actionTarget(accounts: readonly AccountInput[], row: Row): ActionTarget | null {
-  for (const input of accounts) {
-    const listing = shownValue(input.state);
-    if (listing === null) continue;
-    const { account } = input;
-    switch (row.kind) {
-      case "inbox":
-        if (account.id === row.account)
-          return {
-            key: row.id,
-            account,
-            pr: null,
-            branch: null,
-            unread: [row.thread],
-            stack: NO_STACK,
-          };
-        break;
-      case "pr": {
-        const pr = listing.prs.find((candidate) => candidate.key === row.key);
-        if (pr !== undefined) {
-          const unread = listing.inbox
-            .filter((item) => item.subject.kind === "pr" && item.subject.key === row.key)
-            .map((item) => item.id);
-          return {
-            key: row.key,
-            account,
-            pr,
-            branch: null,
-            unread,
-            stack: stackFacts(listing, pr),
-          };
-        }
-        break;
-      }
-      case "branch": {
-        const branch = listing.branches.find((candidate) => branchKey(candidate.ref) === row.key);
-        if (branch !== undefined)
-          return { key: row.key, account, pr: null, branch, unread: [], stack: NO_STACK };
-        break;
-      }
-      default:
-        row satisfies never;
-        throw new Error("unknown row");
-    }
-  }
-  return null;
-}
-
 /** The merge a PR offers: its repo's methods, the last one used there first. */
 export interface MergeOffer {
   readonly methods: readonly MergeMethod[];
@@ -406,17 +339,18 @@ const handoffOffer = (
   prompts: agent ? promptKinds(subject, detail, stack) : [],
 });
 
-export function offers(target: ActionTarget | null, input: OfferInput): Offers {
+export function offers(target: Target | null, input: OfferInput): Offers {
   if (target === null) return NO_OFFERS;
-  const { pr, branch } = target;
+  const { subject } = target;
   const read = target.unread.length > 0;
-  if (branch !== null)
+  if (subject.kind === "branch")
     return {
       ...NO_OFFERS,
       read,
-      handoff: handoffOffer({ kind: "branch", branch }, NO_STACK, input),
+      handoff: handoffOffer({ kind: "branch", branch: subject.branch }, NO_STACK, input),
     };
-  if (pr === null) return { ...NO_OFFERS, read };
+  if (subject.kind === "inbox") return { ...NO_OFFERS, read };
+  const { pr, stack } = subject;
   const remembered = input.state.mergeMethods[repoKey(pr.repo)];
   const [first] = pr.mergeMethods;
   const method =
@@ -429,12 +363,12 @@ export function offers(target: ActionTarget | null, input: OfferInput): Offers {
             methods: pr.mergeMethods,
             method,
             canDeleteBranch: sameRepoHead(pr),
-            parent: target.stack.parent === null ? null : numberLabel(target.stack.parent),
+            parent: stack.parent === null ? null : numberLabel(stack.parent),
           },
     approve: !pr.roles.includes("author"),
     comment: true,
     read,
-    handoff: handoffOffer({ kind: "pr", pr }, target.stack, input),
+    handoff: handoffOffer({ kind: "pr", pr }, stack, input),
   };
 }
 

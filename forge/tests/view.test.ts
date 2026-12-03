@@ -6,9 +6,10 @@ import type { SpaceGit } from "../src/core/git";
 import { prKey } from "../src/core/model";
 import type { BranchCi, ForgeError, InboxItem, Listing, PullRequest } from "../src/core/model";
 import type { EntryState } from "../src/core/store";
-import { actionable, age, describeError, detailView, listView } from "../src/core/view";
+import { actionable, age, describeError, listView } from "../src/core/view";
 import type { ListInput, SpaceInput } from "../src/core/view";
 import { account } from "./accounts";
+import { detailIn } from "./rows";
 
 type AccountState = EntryState<Listing, ForgeError>;
 
@@ -414,7 +415,7 @@ function firstRow(prs: readonly PullRequest[], inbox: readonly InboxItem[] = [])
 describe("detailView", () => {
   test("describes a PR", () => {
     const one = pr(4, { roles: ["author", "reviewer"], review: "changes_requested", unread: 1 });
-    expect(detailView(accounts([one]), firstRow([one]), NOW)).toEqual({
+    expect(detailIn(accounts([one]), firstRow([one]), NOW)).toEqual({
       title: "Title 4",
       ref: "org/repo#4",
       url: "https://github.com/org/repo/pull/4",
@@ -452,7 +453,7 @@ describe("detailView", () => {
     "%j shows %s %s",
     (fields, label, value) => {
       const one = pr(1, fields);
-      const detail = detailView(accounts([one]), firstRow([one]), NOW);
+      const detail = detailIn(accounts([one]), firstRow([one]), NOW);
       const shown =
         label === "title"
           ? detail?.title
@@ -463,7 +464,7 @@ describe("detailView", () => {
 
   test("describes an inbox item", () => {
     const row = firstRow([], [item("1", { reason: "review_requested" })]);
-    expect(detailView(accounts([]), row, NOW)).toEqual({
+    expect(detailIn(accounts([]), row, NOW)).toEqual({
       title: "About 1",
       ref: "org/repo",
       url: "https://github.com/org/repo/issues/1",
@@ -475,7 +476,7 @@ describe("detailView", () => {
   });
 
   test("is null once the PR left the listings", () => {
-    expect(detailView(accounts([]), firstRow([pr(1)]), NOW)).toBeNull();
+    expect(detailIn(accounts([]), firstRow([pr(1)]), NOW)).toBeNull();
   });
 });
 
@@ -633,7 +634,7 @@ describe("detailView of the new rows", () => {
     };
     const row = listView({ ...input, sections: ["pipelines"] }).rows[0];
     if (row === undefined) throw new Error("no row");
-    expect(detailView(input.accounts, row, NOW)).toEqual({
+    expect(detailIn(input.accounts, row, NOW)).toEqual({
       title: "main",
       ref: "org/repo",
       url: "https://github.com/org/repo/commit/main",
@@ -643,7 +644,7 @@ describe("detailView of the new rows", () => {
       ],
     });
     const none = { ...row, ci: null, spaces: [] };
-    expect(detailView(input.accounts, none, NOW)?.facts).toEqual([
+    expect(detailIn(input.accounts, none, NOW)?.facts).toEqual([
       { label: "CI", value: "none" },
       { label: "Spaces", value: "none" },
     ]);
@@ -660,7 +661,7 @@ describe("detailView of the new rows", () => {
     };
     const row = listView({ ...input, sections: ["this_space"] }).rows[0];
     if (row === undefined) throw new Error("no row");
-    const facts = detailView(input.accounts, row, NOW)?.facts ?? [];
+    const facts = detailIn(input.accounts, row, NOW)?.facts ?? [];
     expect(facts.filter((fact) => fact.label === "You are" || fact.label === "Spaces")).toEqual([
       { label: "You are", value: "not involved; a space has its branch" },
       { label: "Spaces", value: "space s1" },

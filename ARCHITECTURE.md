@@ -43,8 +43,9 @@ asked once (`Adapter.states`) and its child kept as "needs restack" until
 its head moves. Each fetched listing is compared once, in the store's
 load, with what the account showed last (`core/notify.ts`, remembered in
 shared state): the changes become toasts, so two copies never post the
-same one, and a restart posts nothing old. The selected row → its detail and job logs, fetched
-on demand. A key press → an `Action` (`core/actions.ts`: armed, running,
+same one, and a restart posts nothing old. The selected row → its target
+(`core/target.ts`: account, PR, branch or inbox item) → its detail and job
+logs, fetched on demand, and the writes it offers. A key press → an `Action` (`core/actions.ts`: armed, running,
 done or failed) → host runs it (a forge write, or a checkout and agent
 handoff in a space) → refresh.
 

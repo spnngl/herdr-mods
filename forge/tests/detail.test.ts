@@ -12,7 +12,8 @@ import {
 import type { CiState, Comment, Detail, Discussion, ForgeError, Job } from "../src/core/model";
 import { sorted } from "../src/core/sorted";
 import type { EntryState } from "../src/core/store";
-import type { AccountInput } from "../src/core/view";
+import { targetOf } from "../src/core/target";
+import type { AccountInput, Row } from "../src/core/view";
 import { account } from "./accounts";
 import { MAIN, NOW, REPO, branchRow, fetched, gh, inboxRow, listing, pr, prRow } from "./rows";
 
@@ -31,6 +32,12 @@ const work = account("work", { host: "ghe.example.io" });
 const ok = fetched;
 const INBOX = inboxRow("1");
 
+// The source of the target a row finds.
+const sourceOf = (accounts: readonly AccountInput[], row: Row) => {
+  const target = targetOf(accounts, row);
+  return target === null ? null : detailSource(target);
+};
+
 describe("detailSource", () => {
   const accounts: AccountInput[] = [
     { account: work, state: { status: "loading" }, busy: true },
@@ -42,17 +49,17 @@ describe("detailSource", () => {
   ];
 
   test("finds a PR row's PR and account, signed by its update and CI", () => {
-    expect(detailSource(accounts, prRow(1))).toEqual({
+    expect(sourceOf(accounts, prRow(1))).toEqual({
       key: "gh:org/repo!1",
       signature: "2026-12-01T12:00:00Z\0success",
       account: gh,
       target: { kind: "pr", pr: pr(1) },
     });
-    expect(detailSource(accounts, prRow(2))?.signature).toBe("2026-12-01T12:00:00Z\0none");
+    expect(sourceOf(accounts, prRow(2))?.signature).toBe("2026-12-01T12:00:00Z\0none");
   });
 
   test("finds a branch row's branch, signed by its head commit and CI", () => {
-    expect(detailSource(accounts, branchRow("github.com/org/repo@main"))).toEqual({
+    expect(sourceOf(accounts, branchRow("github.com/org/repo@main"))).toEqual({
       key: "github.com/org/repo@main",
       signature: "https://github.com/org/repo/commit/abc\0failure",
       account: gh,
@@ -75,8 +82,8 @@ describe("detailSource", () => {
         busy: false,
       },
     ];
-    expect(detailSource(failed, prRow(1))?.account).toBe(gh);
-    expect(detailSource(failed, branchRow("github.com/org/repo@main"))?.signature).toBe(
+    expect(sourceOf(failed, prRow(1))?.account).toBe(gh);
+    expect(sourceOf(failed, branchRow("github.com/org/repo@main"))?.signature).toBe(
       "https://github.com/org/repo/commit/abc\0none",
     );
   });
@@ -86,7 +93,7 @@ describe("detailSource", () => {
     ["a PR no listing has", prRow(9)],
     ["a branch no listing has", branchRow("github.com/org/repo@gone")],
   ])("has none for %s", (_, row) => {
-    expect(detailSource(accounts, row)).toBeNull();
+    expect(sourceOf(accounts, row)).toBeNull();
   });
 
   test("has none from a failed account with no listing yet", () => {
@@ -104,7 +111,7 @@ describe("detailSource", () => {
         busy: false,
       },
     ];
-    expect(detailSource(failed, prRow(1))).toBeNull();
+    expect(sourceOf(failed, prRow(1))).toBeNull();
   });
 });
 

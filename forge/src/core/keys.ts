@@ -1,5 +1,7 @@
 import { JOB_KEYS, jobActions, mergeAction } from "./actions";
-import type { Action, ActionState, ActionTarget, Offers } from "./actions";
+import type { Action, ActionState, Offers } from "./actions";
+import { prOf } from "./target";
+import type { Target } from "./target";
 import type { JobView } from "./detail";
 import type { Job, PrKey } from "./model";
 import type { PromptKind } from "./prompts";
@@ -26,7 +28,7 @@ export interface KeyState {
   readonly filtered: boolean;
   readonly focus: KeyFocus;
   readonly actions: ActionState;
-  readonly target: ActionTarget | null;
+  readonly target: Target | null;
   readonly offered: Offers;
   readonly deleteBranch: boolean;
   /** The highlighted prompt while the agent menu is open. */
@@ -140,7 +142,7 @@ const detailKey = (key: string, selected: Row, state: KeyState): KeyCommand | "u
 const actionKey = (key: string, state: KeyState): KeyCommand | null => {
   const { target, offered, actions } = state;
   if (target === null) return null;
-  const { pr } = target;
+  const pr = prOf(target);
   const { merge, handoff } = offered;
   if (key === "a" && pr !== null && offered.approve)
     return { kind: "press", action: { kind: "approve", pr } };
