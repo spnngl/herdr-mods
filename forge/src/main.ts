@@ -8,28 +8,13 @@ import {
   focused,
   nextCommand,
   props,
-  run,
   settings,
   watchFolder,
   window,
 } from "herdr";
-import {
-  CONFIRM_MS,
-  IDLE,
-  NO_OFFERS,
-  actionStatus,
-  armedFor,
-  disarm,
-  jobActions,
-  offers,
-  press,
-  settle,
-  unexpired,
-} from "./core/actions";
+import { disarm, unexpired } from "./core/actions";
 import { shownValue } from "./core/store";
-import type { Action, ActionState, Offers } from "./core/actions";
 import { prOf, targetOf } from "./core/target";
-import type { Target } from "./core/target";
 import type { Config } from "./core/config";
 import { pipelineRefs } from "./core/listing";
 import { nearbySources } from "./core/prefetch";
@@ -42,22 +27,21 @@ import { keyCommand, keyName } from "./core/keys";
 import type { BackStep, KeyCommand, KeyFocus, KeyState, LogKeys } from "./core/keys";
 import { logView } from "./core/log";
 import type { Detail, Job, PrKey } from "./core/model";
-import type { PromptKind } from "./core/prompts";
 import { detailView, listView } from "./core/view";
 import type { ListInput, ListView, Row } from "./core/view";
-import { foldStack, runAction } from "./host/actions";
+import { foldStack } from "./host/actions";
 import { readState } from "./host/state";
 import { tendCache } from "./host/cache";
 import { logKey, sharedDetails } from "./host/detail";
 import type { OpenLog } from "./host/detail";
 import { sharedForge } from "./host/forge";
 import { fetchCount } from "./host/herdr";
-import { actionBar, composer, jobButtons, statusLine } from "./ui/actions";
-import type { ActionHandlers } from "./ui/actions";
+import { composer } from "./ui/actions";
 import { detail } from "./ui/detail";
 import { sections } from "./ui/list";
 import { log } from "./ui/log";
 import { besides, configScreen, header, listColumn, message } from "./ui/screens";
+import { Writes, selectSpace } from "./writes";
 
 /** Under this width (logical px) the detail replaces the list instead of sitting beside it. */
 const NARROW = 520;
@@ -84,11 +68,6 @@ const findJob = (view: ExtraView, id: string | null): JobView | null =>
 const zoom = (): number => {
   const value = settings()["zoom"];
   return typeof value === "number" && value > 0 ? value : 1;
-};
-
-/** Shows a space: a chip click or `s` on a row checked out in one. */
-const selectSpace = (id: string): void => {
-  run("space.select", { id });
 };
 
 export default class Forge extends View {
@@ -129,16 +108,13 @@ export default class Forge extends View {
   private scrolledLog: string | null = null;
   /** The row the list last scrolled to. */
   private scrolledTo: string | null = null;
-  private actions: ActionState = IDLE;
-  /** Delete the branch with the merge; off again on another row. */
-  private deleteBranch = false;
   /** The comment box has the keyboard. */
   private composing = false;
-  /** The selected row's write target and offers, as last rendered. */
-  private target: Target | null = null;
-  private offered: Offers = NO_OFFERS;
-  /** The highlighted prompt while the agent menu is open. */
-  private menu: number | null = null;
+  /** The selected row's writes, as last rendered. */
+  private readonly writes = new Writes((task, action, ok) => {
+    if (ok && action.kind === "comment") this.handles?.comment.set_value("");
+    this.tick(task, true);
+  });
 
   // A tab's copy gets no `given` props, only `props()`. Read them once, here:
   // a later `props()` can answer for another copy (docs/platform.md, Props).
@@ -226,53 +202,9 @@ export default class Forge extends View {
   }
 
   private sendComment(cx: Context): void {
-    const { target, handles } = this;
-    const body = handles?.comment.value().trim() ?? "";
-    const pr = prOf(target);
-    if (target === null || pr === null || body === "") return;
-    this.pressAction(target, { kind: "comment", pr, body }, cx);
-  }
-
-  /** Arms or runs a write; once it answers, refreshes the list and the detail. */
-  private pressAction(target: Target, action: Action, cx: Context): void {
-    const before = this.actions;
-    const after = press(before, target.key, action, Date.now());
-    this.actions = after;
-    this.redrawWhenAskingEnds(cx);
-    if (after.kind === "running" && before.kind !== "running")
-      cx.spawn(async (task) => this.runAction(task, target, after.action));
-    cx.notify();
-  }
-
-  /** Redraw once an arming runs out, so its question goes away. */
-  private redrawWhenAskingEnds(cx: Context): void {
-    if (this.actions.kind === "armed") cx.timer.after(CONFIRM_MS + 50, (timer) => timer.notify());
-  }
-
-  private async runAction(task: AsyncContext, target: Target, action: Action): Promise<void> {
-    const result = await runAction(target.account, action);
-    this.actions = settle(this.actions, result, Date.now());
-    this.redrawWhenAskingEnds(task);
-    if (result.ok && action.kind === "comment") this.handles?.comment.set_value("");
-    if (result.ok && action.kind === "handoff") this.menu = null;
-    this.tick(task, true);
-    task.notify();
-  }
-
-  /** Checks the selected row out, and starts the agent on `prompt` when one is given. */
-  private handoff(prompt: PromptKind | null, cx: Context): void {
-    const { target } = this;
-    const offer = this.offered.handoff;
-    if (target === null || offer === null) return;
-    const action: Action = {
-      kind: "handoff",
-      subject: offer.subject,
-      prompt,
-      detail: this.fetchedDetail(),
-      stack: offer.stack,
-      clone: null,
-    };
-    this.pressAction(target, action, cx);
+    const body = this.handles?.comment.value().trim() ?? "";
+    const pr = prOf(this.writes.target);
+    if (pr !== null && body !== "") this.writes.press({ kind: "comment", pr, body }, cx);
   }
 
   /** The selected row's detail, as last fetched. */
@@ -398,10 +330,10 @@ export default class Forge extends View {
   private back(step: BackStep, handles: Handles): void {
     switch (step) {
       case "disarm":
-        this.actions = disarm(this.actions);
+        this.writes.actions = disarm(this.writes.actions);
         return;
       case "close_menu":
-        this.menu = null;
+        this.writes.menu = null;
         return;
       case "blur_comment":
         handles.comment.blur();
@@ -433,7 +365,7 @@ export default class Forge extends View {
 
   /** What the keys see of this copy. */
   private keyState(selected: Row | null, fetched: ExtraView): KeyState {
-    const { openLog } = this;
+    const { openLog, writes } = this;
     let logKeys: LogKeys | null = null;
     if (openLog !== null) {
       const shown = logView(this.loader.logs.state(logKey(openLog.source.key, openLog.job)));
@@ -447,11 +379,11 @@ export default class Forge extends View {
       composing: this.composing,
       filtered: this.filter !== "",
       focus: this.keyFocus,
-      actions: unexpired(this.actions, Date.now()),
-      target: this.target,
-      offered: this.offered,
-      deleteBranch: this.deleteBranch,
-      menu: this.menu,
+      actions: unexpired(writes.actions, Date.now()),
+      target: writes.target,
+      offered: writes.offered,
+      deleteBranch: writes.deleteBranch,
+      menu: writes.menu,
       selected,
       jobs: jobOrder(fetched),
       cursor: this.cursor,
@@ -477,7 +409,7 @@ export default class Forge extends View {
   }
 
   private perform(command: KeyCommand, cx: Context, handles: Handles, view: ListView): void {
-    const { target, openLog } = this;
+    const { openLog, writes } = this;
     switch (command.kind) {
       case "back":
         this.back(command.step, handles);
@@ -493,17 +425,17 @@ export default class Forge extends View {
         this.cursor = command.id;
         return;
       case "menu":
-        this.menu = command.at;
+        writes.menu = command.at;
         return;
       case "press":
-        if (target !== null) this.pressAction(target, command.action, cx);
+        writes.press(command.action, cx);
         return;
       case "handoff":
-        if (command.at !== null) this.menu = command.at;
-        this.handoff(command.prompt, cx);
+        if (command.at !== null) writes.menu = command.at;
+        writes.handoff(command.prompt, this.fetchedDetail(), cx);
         return;
       case "delete_branch":
-        this.deleteBranch = !this.deleteBranch;
+        writes.deleteBranch = !writes.deleteBranch;
         return;
       case "comment":
         if (this.narrow()) this.screen = { kind: "detail" };
@@ -602,18 +534,12 @@ export default class Forge extends View {
     );
     if (this.keyFocus === "detail" && findJob(fetched, this.cursor) === null)
       this.cursor = jobOrder(fetched)[0]?.id ?? null;
-    if (target?.key !== this.target?.key) {
-      this.deleteBranch = false;
-      this.menu = null;
-      this.actions = disarm(this.actions);
-    }
-    this.target = target;
-    this.offered = offers(target, {
+    const { writes } = this;
+    writes.show(target, {
       state: readState(),
       detail: this.fetchedDetail(),
       agent: config.agent !== null,
     });
-    if (this.menu !== null && (this.offered.handoff?.prompts.length ?? 0) === 0) this.menu = null;
     const shown = selected === null ? null : detailView(selected, prOf(target), now);
     const cursorJob =
       this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
@@ -626,21 +552,15 @@ export default class Forge extends View {
         cursor: this.keyFocus === "detail" ? this.cursor : null,
       },
       {
-        actions: actionBar(
-          target,
-          this.offered,
-          { deleteBranch: this.deleteBranch, armed: this.armed(), menu: this.menu },
-          this.actionHandlers(
-            shown?.url ?? null,
-            selected === null || selected.kind === "inbox"
-              ? null
-              : (selected.spaces[0]?.id ?? null),
-          ),
+        actions: writes.bar(
+          shown?.url ?? null,
+          selected === null || selected.kind === "inbox" ? null : (selected.spaces[0]?.id ?? null),
+          () => this.fetchedDetail(),
           t,
         ),
-        status: this.status(t, now),
-        jobs: cursorJob === null ? null : this.jobButtons(cursorJob, t),
-        composer: this.offered.comment
+        status: writes.status(t),
+        jobs: cursorJob === null ? null : writes.jobButtons(cursorJob, t),
+        composer: writes.offered.comment
           ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t)
           : null,
       },
@@ -655,42 +575,6 @@ export default class Forge extends View {
       .on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched))
       .child(header(view.accounts, this.dev ? fetchCount() : null, t))
       .child(layout);
-  }
-
-  /** The `actionId` waiting for its second press on the selected row. */
-  private armed(): string | null {
-    const { target } = this;
-    return target === null ? null : armedFor(this.actions, target.key, Date.now());
-  }
-
-  private actionHandlers(url: string | null, space: string | null): ActionHandlers {
-    return {
-      press: (action, cx) => {
-        if (this.target !== null) this.pressAction(this.target, action, cx);
-      },
-      open: (cx) => {
-        if (url !== null) cx.open_url(url);
-      },
-      toggleDeleteBranch: (cx) => {
-        this.deleteBranch = !this.deleteBranch;
-        cx.notify();
-      },
-      handoff: (prompt, cx) => this.handoff(prompt, cx),
-      toggleMenu: (cx) => {
-        this.menu = this.menu === null ? 0 : null;
-        cx.notify();
-      },
-      openSpace: space === null ? null : () => selectSpace(space),
-    };
-  }
-
-  private status(t: Theme, now: number): Element | null {
-    const { target } = this;
-    return target === null ? null : statusLine(actionStatus(this.actions, target.key, now), t);
-  }
-
-  private jobButtons(job: Job, t: Theme): Element | null {
-    return jobButtons(jobActions(job), this.armed(), this.actionHandlers(null, null), t);
   }
 
   /** The log, or the list beside the detail pane, or a narrow copy's one screen. */
@@ -722,8 +606,8 @@ export default class Forge extends View {
           },
           open: (url, clickCx) => clickCx.open_url(url),
         },
-        this.jobButtons(job, t),
-        this.status(t, Date.now()),
+        this.writes.jobButtons(job, t),
+        this.writes.status(t),
         t,
       );
     }

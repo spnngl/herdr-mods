@@ -9,7 +9,6 @@ import {
   focused,
   nextCommand,
   props,
-  run as run2,
   settings,
   watchFolder,
   window
@@ -10950,6 +10949,101 @@ var header = (accounts, fetches, t) => h_flex5().p(10).gap(10).items_center().bo
 var listColumn = (filter, typing, scroll, rows, t) => v_flex5().flex_1().min_w(0).h_full().child(h_flex5().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(typing ? t.ring : t.border).child(Input.new(filter).flex_1().h_full().text_size(12.5))).child(v_flex5().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(scroll).pb(8).children(rows));
 var besides = (list, pane, paneFocused, t) => h_flex5().flex_1().min_h(0).child(list).child(div6().w(380).flex_none().h_full().border_l(1).border_color(paneFocused ? t.ring : t.border).child(pane));
 
+// src/writes.ts
+import { run as run2 } from "herdr";
+var selectSpace = (id) => {
+  run2("space.select", { id });
+};
+
+class Writes {
+  actions = IDLE;
+  deleteBranch = false;
+  menu = null;
+  target = null;
+  offered = NO_OFFERS;
+  answered;
+  constructor(answered) {
+    this.answered = answered;
+  }
+  show(target, input) {
+    if (target?.key !== this.target?.key) {
+      this.deleteBranch = false;
+      this.menu = null;
+      this.actions = disarm(this.actions);
+    }
+    this.target = target;
+    this.offered = offers(target, input);
+    if (this.menu !== null && (this.offered.handoff?.prompts.length ?? 0) === 0)
+      this.menu = null;
+  }
+  press(action, cx) {
+    const { target } = this;
+    if (target === null)
+      return;
+    const before = this.actions;
+    const after = press(before, target.key, action, Date.now());
+    this.actions = after;
+    this.redrawWhenAskingEnds(cx);
+    if (after.kind === "running" && before.kind !== "running")
+      cx.spawn(async (task) => this.run(task, target, after.action));
+    cx.notify();
+  }
+  handoff(prompt, detail, cx) {
+    const offer = this.offered.handoff;
+    if (offer === null)
+      return;
+    const { subject, stack } = offer;
+    this.press({ kind: "handoff", subject, prompt, detail, stack, clone: null }, cx);
+  }
+  armed() {
+    const { target } = this;
+    return target === null ? null : armedFor(this.actions, target.key, Date.now());
+  }
+  bar(url, space, detail, t) {
+    const bar = { deleteBranch: this.deleteBranch, armed: this.armed(), menu: this.menu };
+    return actionBar(this.target, this.offered, bar, this.handlers(url, space, detail), t);
+  }
+  status(t) {
+    const { target } = this;
+    return target === null ? null : statusLine(actionStatus(this.actions, target.key, Date.now()), t);
+  }
+  jobButtons(job, t) {
+    return jobButtons(jobActions(job), this.armed(), this.handlers(null, null, () => null), t);
+  }
+  redrawWhenAskingEnds(cx) {
+    if (this.actions.kind === "armed")
+      cx.timer.after(CONFIRM_MS + 50, (timer) => timer.notify());
+  }
+  async run(task, target, action) {
+    const result = await runAction(target.account, action);
+    this.actions = settle2(this.actions, result, Date.now());
+    this.redrawWhenAskingEnds(task);
+    if (result.ok && action.kind === "handoff")
+      this.menu = null;
+    this.answered(task, action, result.ok);
+    task.notify();
+  }
+  handlers(url, space, detail) {
+    return {
+      press: (action, cx) => this.press(action, cx),
+      open: (cx) => {
+        if (url !== null)
+          cx.open_url(url);
+      },
+      toggleDeleteBranch: (cx) => {
+        this.deleteBranch = !this.deleteBranch;
+        cx.notify();
+      },
+      handoff: (prompt, cx) => this.handoff(prompt, detail(), cx),
+      toggleMenu: (cx) => {
+        this.menu = this.menu === null ? 0 : null;
+        cx.notify();
+      },
+      openSpace: space === null ? null : () => selectSpace(space)
+    };
+  }
+}
+
 // src/main.ts
 var NARROW = 520;
 var REDRAW_MS = 30000;
@@ -10958,9 +11052,6 @@ var findJob = (view, id) => jobOrder(view).find((job) => job.id === id) ?? null;
 var zoom = () => {
   const value = settings()["zoom"];
   return typeof value === "number" && value > 0 ? value : 1;
-};
-var selectSpace = (id) => {
-  run2("space.select", { id });
 };
 
 class Forge extends View {
@@ -10986,12 +11077,12 @@ class Forge extends View {
   listed = null;
   scrolledLog = null;
   scrolledTo = null;
-  actions = IDLE;
-  deleteBranch = false;
   composing = false;
-  target = null;
-  offered = NO_OFFERS;
-  menu = null;
+  writes = new Writes((task, action, ok) => {
+    if (ok && action.kind === "comment")
+      this.handles?.comment.set_value("");
+    this.tick(task, true);
+  });
   init(given, cx) {
     const raw = given ?? props();
     this.pending = parseProps(raw).select ?? null;
@@ -11069,51 +11160,10 @@ class Forge extends View {
     return box;
   }
   sendComment(cx) {
-    const { target, handles } = this;
-    const body = handles?.comment.value().trim() ?? "";
-    const pr = prOf(target);
-    if (target === null || pr === null || body === "")
-      return;
-    this.pressAction(target, { kind: "comment", pr, body }, cx);
-  }
-  pressAction(target, action, cx) {
-    const before = this.actions;
-    const after = press(before, target.key, action, Date.now());
-    this.actions = after;
-    this.redrawWhenAskingEnds(cx);
-    if (after.kind === "running" && before.kind !== "running")
-      cx.spawn(async (task) => this.runAction(task, target, after.action));
-    cx.notify();
-  }
-  redrawWhenAskingEnds(cx) {
-    if (this.actions.kind === "armed")
-      cx.timer.after(CONFIRM_MS + 50, (timer) => timer.notify());
-  }
-  async runAction(task, target, action) {
-    const result = await runAction(target.account, action);
-    this.actions = settle2(this.actions, result, Date.now());
-    this.redrawWhenAskingEnds(task);
-    if (result.ok && action.kind === "comment")
-      this.handles?.comment.set_value("");
-    if (result.ok && action.kind === "handoff")
-      this.menu = null;
-    this.tick(task, true);
-    task.notify();
-  }
-  handoff(prompt, cx) {
-    const { target } = this;
-    const offer = this.offered.handoff;
-    if (target === null || offer === null)
-      return;
-    const action = {
-      kind: "handoff",
-      subject: offer.subject,
-      prompt,
-      detail: this.fetchedDetail(),
-      stack: offer.stack,
-      clone: null
-    };
-    this.pressAction(target, action, cx);
+    const body = this.handles?.comment.value().trim() ?? "";
+    const pr = prOf(this.writes.target);
+    if (pr !== null && body !== "")
+      this.writes.press({ kind: "comment", pr, body }, cx);
   }
   fetchedDetail() {
     const { source } = this;
@@ -11219,10 +11269,10 @@ class Forge extends View {
   back(step, handles) {
     switch (step) {
       case "disarm":
-        this.actions = disarm(this.actions);
+        this.writes.actions = disarm(this.writes.actions);
         return;
       case "close_menu":
-        this.menu = null;
+        this.writes.menu = null;
         return;
       case "blur_comment":
         handles.comment.blur();
@@ -11250,7 +11300,7 @@ class Forge extends View {
     handles.focus.focus();
   }
   keyState(selected, fetched) {
-    const { openLog } = this;
+    const { openLog, writes } = this;
     let logKeys = null;
     if (openLog !== null) {
       const shown = logView(this.loader.logs.state(logKey2(openLog.source.key, openLog.job)));
@@ -11264,11 +11314,11 @@ class Forge extends View {
       composing: this.composing,
       filtered: this.filter !== "",
       focus: this.keyFocus,
-      actions: unexpired(this.actions, Date.now()),
-      target: this.target,
-      offered: this.offered,
-      deleteBranch: this.deleteBranch,
-      menu: this.menu,
+      actions: unexpired(writes.actions, Date.now()),
+      target: writes.target,
+      offered: writes.offered,
+      deleteBranch: writes.deleteBranch,
+      menu: writes.menu,
       selected,
       jobs: jobOrder(fetched),
       cursor: this.cursor,
@@ -11287,7 +11337,7 @@ class Forge extends View {
     cx.notify();
   }
   perform(command, cx, handles, view) {
-    const { target, openLog } = this;
+    const { openLog, writes } = this;
     switch (command.kind) {
       case "back":
         this.back(command.step, handles);
@@ -11303,19 +11353,18 @@ class Forge extends View {
         this.cursor = command.id;
         return;
       case "menu":
-        this.menu = command.at;
+        writes.menu = command.at;
         return;
       case "press":
-        if (target !== null)
-          this.pressAction(target, command.action, cx);
+        writes.press(command.action, cx);
         return;
       case "handoff":
         if (command.at !== null)
-          this.menu = command.at;
-        this.handoff(command.prompt, cx);
+          writes.menu = command.at;
+        writes.handoff(command.prompt, this.fetchedDetail(), cx);
         return;
       case "delete_branch":
-        this.deleteBranch = !this.deleteBranch;
+        writes.deleteBranch = !writes.deleteBranch;
         return;
       case "comment":
         if (this.narrow())
@@ -11407,19 +11456,12 @@ class Forge extends View {
     const fetched = extraView(source === null ? null : this.loader.details.state(source.key), this.expanded, now);
     if (this.keyFocus === "detail" && findJob(fetched, this.cursor) === null)
       this.cursor = jobOrder(fetched)[0]?.id ?? null;
-    if (target?.key !== this.target?.key) {
-      this.deleteBranch = false;
-      this.menu = null;
-      this.actions = disarm(this.actions);
-    }
-    this.target = target;
-    this.offered = offers(target, {
+    const { writes } = this;
+    writes.show(target, {
       state: readState(),
       detail: this.fetchedDetail(),
       agent: config.agent !== null
     });
-    if (this.menu !== null && (this.offered.handoff?.prompts.length ?? 0) === 0)
-      this.menu = null;
     const shown = selected === null ? null : detailView(selected, prOf(target), now);
     const cursorJob = this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
     const pane = detail3(shown, fetched, {
@@ -11427,46 +11469,13 @@ class Forge extends View {
       toggleThread: (id, clickCx) => this.toggleThread(id, clickCx),
       cursor: this.keyFocus === "detail" ? this.cursor : null
     }, {
-      actions: actionBar(target, this.offered, { deleteBranch: this.deleteBranch, armed: this.armed(), menu: this.menu }, this.actionHandlers(shown?.url ?? null, selected === null || selected.kind === "inbox" ? null : selected.spaces[0]?.id ?? null), t),
-      status: this.status(t, now),
-      jobs: cursorJob === null ? null : this.jobButtons(cursorJob, t),
-      composer: this.offered.comment ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t) : null
+      actions: writes.bar(shown?.url ?? null, selected === null || selected.kind === "inbox" ? null : selected.spaces[0]?.id ?? null, () => this.fetchedDetail(), t),
+      status: writes.status(t),
+      jobs: cursorJob === null ? null : writes.jobButtons(cursorJob, t),
+      composer: writes.offered.comment ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t) : null
     }, t);
     const layout = this.layout(view, selected, pane, fetched, handles, t);
     return v_flex6().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched)).child(header(view.accounts, this.dev ? fetchCount() : null, t)).child(layout);
-  }
-  armed() {
-    const { target } = this;
-    return target === null ? null : armedFor(this.actions, target.key, Date.now());
-  }
-  actionHandlers(url, space) {
-    return {
-      press: (action, cx) => {
-        if (this.target !== null)
-          this.pressAction(this.target, action, cx);
-      },
-      open: (cx) => {
-        if (url !== null)
-          cx.open_url(url);
-      },
-      toggleDeleteBranch: (cx) => {
-        this.deleteBranch = !this.deleteBranch;
-        cx.notify();
-      },
-      handoff: (prompt, cx) => this.handoff(prompt, cx),
-      toggleMenu: (cx) => {
-        this.menu = this.menu === null ? 0 : null;
-        cx.notify();
-      },
-      openSpace: space === null ? null : () => selectSpace(space)
-    };
-  }
-  status(t, now) {
-    const { target } = this;
-    return target === null ? null : statusLine(actionStatus(this.actions, target.key, now), t);
-  }
-  jobButtons(job, t) {
-    return jobButtons(jobActions(job), this.armed(), this.actionHandlers(null, null), t);
   }
   layout(view, selected, pane, fetched, handles, t) {
     const { openLog } = this;
@@ -11485,7 +11494,7 @@ class Forge extends View {
           clickCx.notify();
         },
         open: (url, clickCx) => clickCx.open_url(url)
-      }, this.jobButtons(job, t), this.status(t, Date.now()), t);
+      }, this.writes.jobButtons(job, t), this.writes.status(t), t);
     }
     const body = this.narrow() && this.screen.kind === "detail" ? pane : this.listPane(view, selected, handles, t);
     return this.narrow() ? body : besides(body, pane, this.keyFocus === "detail", t);
