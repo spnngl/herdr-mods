@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { CONFIRM_MS, IDLE, NO_OFFERS } from "../src/core/actions";
-import type { Action, ActionTarget, Offers } from "../src/core/actions";
+import type { Action, Offers } from "../src/core/actions";
+import type { Target } from "../src/core/target";
 import { NO_STACK } from "../src/core/stacks";
 import type { JobView } from "../src/core/detail";
 import { backStep, keyCommand, keyName } from "../src/core/keys";
@@ -33,13 +34,11 @@ const shown = (job: Job): JobView => ({
 });
 const JOBS = [FAILED, PASSED, EXTERNAL].map(shown);
 
-const TARGET: ActionTarget = {
+const TARGET: Target = {
   key: KEY,
   account: gh,
-  pr: pr(1),
-  branch: null,
+  subject: { kind: "pr", pr: pr(1), stack: NO_STACK },
   unread: ["9"],
-  stack: NO_STACK,
 };
 
 const OFFERED: Offers = {
@@ -304,7 +303,7 @@ describe("writes", () => {
   });
 
   test.each(["a", "m"])("%s needs a PR", (key) => {
-    expect<unknown>(keyOf(key, { target: { ...TARGET, pr: null } })).toBeNull();
+    expect<unknown>(keyOf(key, { target: { ...TARGET, subject: { kind: "inbox" } } })).toBeNull();
   });
 
   test("m merges with the branch when asked", () => {

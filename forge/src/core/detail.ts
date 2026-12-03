@@ -1,4 +1,4 @@
-import { branchKey, byCiRank, ciState, rollupCi } from "./model";
+import { byCiRank, ciState, rollupCi } from "./model";
 import type {
   Account,
   BranchRef,
@@ -12,10 +12,9 @@ import type {
   Verdict,
 } from "./model";
 import { sorted } from "./sorted";
-import { shownValue } from "./store";
 import type { EntryState } from "./store";
+import type { Target } from "./target";
 import { age, describeError } from "./view";
-import type { AccountInput, Row } from "./view";
 
 /** What to fetch for a row's detail, and from which account. */
 export interface DetailSource {
@@ -29,33 +28,25 @@ export interface DetailSource {
     | { readonly kind: "branch"; readonly ref: BranchRef };
 }
 
-/** Where `row`'s detail comes from; `null` for an inbox item, or a row its listing dropped. */
-export function detailSource(accounts: readonly AccountInput[], row: Row): DetailSource | null {
-  if (row.kind === "inbox") return null;
-  for (const { account, state } of accounts) {
-    const listing = shownValue(state);
-    if (listing === null) continue;
-    if (row.kind === "pr") {
-      const pr = listing.prs.find((candidate) => candidate.key === row.key);
-      if (pr !== undefined)
-        return {
-          key: row.key,
-          signature: `${pr.updatedAt}\0${ciState(pr.ci) ?? "none"}`,
-          account,
-          target: { kind: "pr", pr },
-        };
-    } else {
-      const branch = listing.branches.find((candidate) => branchKey(candidate.ref) === row.key);
-      if (branch !== undefined)
-        return {
-          key: row.key,
-          signature: `${branch.url}\0${ciState(branch.ci) ?? "none"}`,
-          account,
-          target: { kind: "branch", ref: branch.ref },
-        };
+/** Where `target`'s detail comes from; `null` for an inbox item, which has none. */
+export function detailSource({ key, account, subject }: Target): DetailSource | null {
+  switch (subject.kind) {
+    case "pr": {
+      const { pr } = subject;
+      const signature = `${pr.updatedAt}\0${ciState(pr.ci) ?? "none"}`;
+      return { key, signature, account, target: { kind: "pr", pr } };
     }
+    case "branch": {
+      const { branch } = subject;
+      const signature = `${branch.url}\0${ciState(branch.ci) ?? "none"}`;
+      return { key, signature, account, target: { kind: "branch", ref: branch.ref } };
+    }
+    case "inbox":
+      return null;
+    default:
+      subject satisfies never;
+      throw new Error("unknown subject");
   }
-  return null;
 }
 
 export interface JobView {

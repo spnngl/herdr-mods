@@ -3,16 +3,11 @@ import type { Context, Element } from "gpui-kit";
 import { Textarea, h_flex, v_flex } from "gpui-base";
 import type { TextareaState, Theme } from "gpui-base";
 import { JOB_KEYS, actionId, actionLabel, handoffId, mergeAction } from "../core/actions";
-import type {
-  Action,
-  ActionStatus,
-  ActionTarget,
-  HandoffOffer,
-  JobActions,
-  Offers,
-} from "../core/actions";
+import type { Action, ActionStatus, HandoffOffer, JobActions, Offers } from "../core/actions";
 import { PROMPT_LABEL } from "../core/prompts";
 import type { PromptKind } from "../core/prompts";
+import { prOf } from "../core/target";
+import type { Target } from "../core/target";
 import { AMBER, GREEN, button } from "./style";
 
 export interface ActionHandlers {
@@ -102,13 +97,13 @@ export interface BarState {
 
 /** The writes a row offers, beside "Open", and the agent menu when open. */
 export function actionBar(
-  target: ActionTarget | null,
+  target: Target | null,
   offers: Offers,
   { deleteBranch, armed, menu }: BarState,
   handlers: ActionHandlers,
   t: Theme,
 ): Element {
-  const pr = target?.pr ?? null;
+  const pr = prOf(target);
   const buttons: Element[] = [button("forge-open", "Open  o", handlers.open, t)];
   if (handlers.openSpace !== null)
     buttons.push(button("forge-open-space", "Open space  s", handlers.openSpace, t));

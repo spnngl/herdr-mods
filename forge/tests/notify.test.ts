@@ -4,7 +4,7 @@ import { NOTIFY_EVENTS } from "../src/core/config";
 import type { NotifyEvent } from "../src/core/config";
 import { prRef } from "../src/core/model";
 import type { InboxItem, Listing, PullRequest } from "../src/core/model";
-import { MAX_TOASTS, badgeText, seenOf, toasts, transitions } from "../src/core/notify";
+import { MAX_TOASTS, badgeText, openForge, seenOf, toasts, transitions } from "../src/core/notify";
 import type { Event } from "../src/core/notify";
 import { REPO, gh, listing, pr } from "./rows";
 
@@ -184,7 +184,7 @@ describe("toasts", () => {
     ["merged", "Merged", "success"],
   ] as const)("says %s about the PR, and opens it", (kind, title, level) => {
     expect(toasts([{ kind, pr: pr(12) }])).toEqual([
-      { title, level, body: "org/repo#12 Title 12", select: pr(12).key },
+      { title, level, body: "org/repo#12 Title 12", action: openForge(pr(12).key) },
     ]);
   });
 
@@ -196,13 +196,21 @@ describe("toasts", () => {
 
   test("says where you were mentioned, and opens the PR", () => {
     expect(toasts([mention(onPr(2))])).toEqual([
-      { title: "Mentioned", level: "info", body: "org/repo: Item 3", select: pr(2).key },
+      { title: "Mentioned", level: "info", body: "org/repo: Item 3", action: openForge(pr(2).key) },
     ]);
   });
 
   test("a mention outside a PR opens forge on nothing", () => {
     const issue = { kind: "other", url: "https://github.com/org/repo/issues/2" } as const;
-    expect(toasts([mention(issue)])[0]?.select).toBeNull();
+    expect(toasts([mention(issue)])[0]?.action).toEqual(openForge(null));
+  });
+
+  test("a click opens a forge tab on the PR", () => {
+    expect(openForge(pr(1).key)).toEqual({
+      name: "tab.new",
+      args: { mod: "forge", name: "Forge", props: { select: pr(1).key } },
+    });
+    expect(openForge(null).args.props).toEqual({});
   });
 
   test(`shows ${MAX_TOASTS}, then counts the rest`, () => {
@@ -213,7 +221,7 @@ describe("toasts", () => {
       title: "2 more",
       body: "Open forge to see them.",
       level: "info",
-      select: null,
+      action: openForge(null),
     });
     expect(toasts(events.slice(0, MAX_TOASTS))).toHaveLength(MAX_TOASTS);
     expect(toasts([])).toEqual([]);

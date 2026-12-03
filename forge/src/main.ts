@@ -1,6 +1,6 @@
-import { View, div } from "gpui-kit";
-import type { AsyncContext, Color, Context, Element, FocusHandle, KeyEvent } from "gpui-kit";
-import { Input, InputState, ScrollHandle, TextareaState, h_flex, v_flex } from "gpui-base";
+import { View } from "gpui-kit";
+import type { AsyncContext, Context, Element, FocusHandle, KeyEvent } from "gpui-kit";
+import { InputState, ScrollHandle, TextareaState, v_flex } from "gpui-base";
 import type { Theme } from "gpui-base";
 import {
   appHome,
@@ -18,7 +18,6 @@ import {
   IDLE,
   NO_OFFERS,
   actionStatus,
-  actionTarget,
   armedFor,
   disarm,
   jobActions,
@@ -28,7 +27,9 @@ import {
   unexpired,
 } from "./core/actions";
 import { shownValue } from "./core/store";
-import type { Action, ActionState, ActionTarget, Offers } from "./core/actions";
+import type { Action, ActionState, Offers } from "./core/actions";
+import { prOf, targetOf } from "./core/target";
+import type { Target } from "./core/target";
 import type { Config } from "./core/config";
 import { pipelineRefs } from "./core/listing";
 import { parseProps } from "./core/props";
@@ -51,8 +52,9 @@ import { fetchCount } from "./host/herdr";
 import { actionBar, composer, jobButtons, statusLine } from "./ui/actions";
 import type { ActionHandlers } from "./ui/actions";
 import { detail } from "./ui/detail";
-import { chips, sections } from "./ui/list";
+import { sections } from "./ui/list";
 import { log } from "./ui/log";
+import { besides, configScreen, header, listColumn, message } from "./ui/screens";
 
 /** Under this width (logical px) the detail replaces the list instead of sitting beside it. */
 const NARROW = 520;
@@ -60,16 +62,6 @@ const NARROW = 520;
 const REDRAW_MS = 30_000;
 /** Fetch a detail once its row stays selected this long: holding a key fetches nothing. */
 const DETAIL_DELAY = 200;
-
-const EXAMPLE = JSON.stringify(
-  {
-    accounts: [
-      { id: "gh", forge: "github", host: "github.com", token_command: ["gh", "auth", "token"] },
-    ],
-  },
-  null,
-  2,
-);
 
 /** Retained UI state, which only `init` can create. */
 interface Handles {
@@ -101,17 +93,6 @@ const zoom = (): number => {
 const selectSpace = (id: string): void => {
   run("space.select", { id });
 };
-
-const message = (text: string, t: Theme): Element =>
-  div().p(16).text_color(t.muted_foreground).child(text);
-
-/** What is wrong with forge.json: a line, then `mono` text. */
-const configNote = (text: string, mono: string, color: Color, t: Theme): Element =>
-  v_flex()
-    .p(16)
-    .gap(8)
-    .child(text)
-    .child(div().font_family(t.typography.mono).text_size(12).text_color(color).child(mono));
 
 export default class Forge extends View {
   private handles: Handles | null = null;
@@ -147,7 +128,7 @@ export default class Forge extends View {
   /** The comment box has the keyboard. */
   private composing = false;
   /** The selected row's write target and offers, as last rendered. */
-  private target: ActionTarget | null = null;
+  private target: Target | null = null;
   private offered: Offers = NO_OFFERS;
   /** The highlighted prompt while the agent menu is open. */
   private menu: number | null = null;
@@ -239,12 +220,13 @@ export default class Forge extends View {
   private sendComment(cx: Context): void {
     const { target, handles } = this;
     const body = handles?.comment.value().trim() ?? "";
-    if (target === null || target.pr === null || body === "") return;
-    this.pressAction(target, { kind: "comment", pr: target.pr, body }, cx);
+    const pr = prOf(target);
+    if (target === null || pr === null || body === "") return;
+    this.pressAction(target, { kind: "comment", pr, body }, cx);
   }
 
   /** Arms or runs a write; once it answers, refreshes the list and the detail. */
-  private pressAction(target: ActionTarget, action: Action, cx: Context): void {
+  private pressAction(target: Target, action: Action, cx: Context): void {
     const before = this.actions;
     const after = press(before, target.key, action, Date.now());
     this.actions = after;
@@ -259,7 +241,7 @@ export default class Forge extends View {
     if (this.actions.kind === "armed") cx.timer.after(CONFIRM_MS + 50, (timer) => timer.notify());
   }
 
-  private async runAction(task: AsyncContext, target: ActionTarget, action: Action): Promise<void> {
+  private async runAction(task: AsyncContext, target: Target, action: Action): Promise<void> {
     const result = await runAction(target.account, action);
     this.actions = settle(this.actions, result, Date.now());
     this.redrawWhenAskingEnds(task);
@@ -562,28 +544,8 @@ export default class Forge extends View {
         sizeCx.notify();
       });
     if (this.handles === null) return root;
-    switch (config.kind) {
-      case "loading":
-        return root.child(message("Reading forge.json…", t));
-      case "missing":
-        return root.child(
-          configNote(
-            `No forge.json yet. Create ${forge.configPath}, for example:`,
-            EXAMPLE,
-            t.muted_foreground,
-            t,
-          ),
-        );
-      case "invalid":
-        return root.child(
-          configNote(`${forge.configPath} is not valid:`, config.message, t.destructive, t),
-        );
-      case "ok":
-        return root.child(this.main(config.config, this.handles, cx, t, now));
-      default:
-        config satisfies never;
-        throw new Error("unknown config state");
-    }
+    if (config.kind !== "ok") return root.child(configScreen(config, forge.configPath, t));
+    return root.child(this.main(config.config, this.handles, cx, t, now));
   }
 
   private main(config: Config, handles: Handles, cx: Context, t: Theme, now: number): Element {
@@ -599,7 +561,8 @@ export default class Forge extends View {
       }
     }
     const selected = current(view.rows, this.selection);
-    const source = selected === null ? null : detailSource(input.accounts, selected);
+    const target = selected === null ? null : targetOf(input.accounts, selected);
+    const source = target === null ? null : detailSource(target);
     if (source?.key !== this.source?.key) {
       this.sourceAt = now;
       this.openLog = null;
@@ -613,7 +576,6 @@ export default class Forge extends View {
     );
     if (this.keyFocus === "detail" && findJob(fetched, this.cursor) === null)
       this.cursor = jobOrder(fetched)[0]?.id ?? null;
-    const target = selected === null ? null : actionTarget(input.accounts, selected);
     if (target?.key !== this.target?.key) {
       this.deleteBranch = false;
       this.menu = null;
@@ -626,7 +588,7 @@ export default class Forge extends View {
       agent: config.agent !== null,
     });
     if (this.menu !== null && (this.offered.handoff?.prompts.length ?? 0) === 0) this.menu = null;
-    const shown = selected === null ? null : detailView(input.accounts, selected, now);
+    const shown = selected === null ? null : detailView(selected, prOf(target), now);
     const cursorJob =
       this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
     const pane = detail(
@@ -665,21 +627,7 @@ export default class Forge extends View {
       .min_h(0)
       .track_focus(handles.focus)
       .on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched))
-      .child(
-        h_flex()
-          .p(10)
-          .gap(10)
-          .items_center()
-          .border_b(1)
-          .border_color(t.border)
-          .child(chips(view.accounts, t))
-          .child(div().flex_1())
-          .when(this.dev, (el) =>
-            el.child(
-              div().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetchCount()}`),
-            ),
-          ),
-      )
+      .child(header(view.accounts, this.dev ? fetchCount() : null, t))
       .child(layout);
   }
 
@@ -757,20 +705,7 @@ export default class Forge extends View {
       this.narrow() && this.screen.kind === "detail"
         ? pane
         : this.listPane(view, selected, handles, t);
-    if (this.narrow()) return body;
-    return h_flex()
-      .flex_1()
-      .min_h(0)
-      .child(body)
-      .child(
-        div()
-          .w(380)
-          .flex_none()
-          .h_full()
-          .border_l(1)
-          .border_color(this.keyFocus === "detail" ? t.ring : t.border)
-          .child(pane),
-      );
+    return this.narrow() ? body : besides(body, pane, this.keyFocus === "detail", t);
   }
 
   private listPane(view: ListView, selected: Row | null, handles: Handles, t: Theme): Element {
@@ -794,31 +729,6 @@ export default class Forge extends View {
     if (scrollTo !== null && scrollTo !== this.scrolledTo)
       handles.scroll.scroll_to_item(selectedChild);
     this.scrolledTo = scrollTo;
-    return v_flex()
-      .flex_1()
-      .min_w(0)
-      .h_full()
-      .child(
-        h_flex()
-          .mx(10)
-          .my(8)
-          .h(30)
-          .px(8)
-          .items_center()
-          .rounded(6)
-          .border_1()
-          .border_color(this.typing ? t.ring : t.border)
-          .child(Input.new(handles.input).flex_1().h_full().text_size(12.5)),
-      )
-      .child(
-        v_flex()
-          .id("forge-rows")
-          .flex_1()
-          .min_h(0)
-          .overflow_y_scroll()
-          .track_scroll(handles.scroll)
-          .pb(8)
-          .children(children),
-      );
+    return listColumn(handles.input, this.typing, handles.scroll, children, t);
   }
 }

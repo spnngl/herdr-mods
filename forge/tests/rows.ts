@@ -1,7 +1,9 @@
 import { prKey } from "../src/core/model";
 import type { BranchCi, ForgeError, Listing, PullRequest } from "../src/core/model";
 import type { EntryState } from "../src/core/store";
-import type { BranchRow, InboxRow, PrRow } from "../src/core/view";
+import { prOf, targetOf } from "../src/core/target";
+import { detailView } from "../src/core/view";
+import type { AccountInput, BranchRow, DetailView, InboxRow, PrRow, Row } from "../src/core/view";
 import { account } from "./accounts";
 
 /** The account the builders below put everything in. */
@@ -108,3 +110,10 @@ export const stackPr = (
   fields: Partial<PullRequest> = {},
 ): PullRequest =>
   pr(number, { head: { repo: REPO, branch: `b${number}`, sha: `s${number}` }, base, ...fields });
+
+/** The detail pane for `row`, with the PR its target finds. */
+export const detailIn = (
+  accounts: readonly AccountInput[],
+  row: Row,
+  now: number,
+): DetailView | null => detailView(row, prOf(targetOf(accounts, row)), now);

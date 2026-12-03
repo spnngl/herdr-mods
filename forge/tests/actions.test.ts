@@ -7,7 +7,6 @@ import {
   actionId,
   actionLabel,
   actionStatus,
-  actionTarget,
   armedFor,
   describeActionError,
   disarm,
@@ -18,7 +17,9 @@ import {
   press,
   settle,
 } from "../src/core/actions";
-import type { Action, ActionState, ActionTarget, OfferInput } from "../src/core/actions";
+import type { Action, ActionState, OfferInput } from "../src/core/actions";
+import { prOf, targetOf } from "../src/core/target";
+import type { Target } from "../src/core/target";
 import { MERGE_METHODS } from "../src/core/model";
 import type { CiState, ControlledJob, InboxItem, Job } from "../src/core/model";
 import { err, ok } from "../src/core/result";
@@ -100,14 +101,15 @@ const about = (id: string, number: number | null): InboxItem => ({
   updatedAt: "2026-12-01T00:00:00Z",
 });
 
-const target = (fields: Parameters<typeof pr>[1] = {}, unread: string[] = []): ActionTarget => ({
+const target = (fields: Parameters<typeof pr>[1] = {}, unread: string[] = []): Target => ({
   key: KEY,
   account: gh,
-  pr: pr(1, fields),
-  branch: null,
+  subject: { kind: "pr", pr: pr(1, fields), stack: NO_STACK },
   unread,
-  stack: NO_STACK,
 });
+
+const stackIn = (found: Target | null) =>
+  found?.subject.kind === "pr" ? found.subject.stack : null;
 
 const jobIn = (state: CiState): ControlledJob => ({ ...JOB, state });
 
@@ -375,7 +377,7 @@ describe("labels and status", () => {
   });
 });
 
-describe("actionTarget", () => {
+describe("targetOf", () => {
   const work = account("work", { host: "ghe.example.io" });
   const accounts: AccountInput[] = [
     { account: work, state: { status: "loading" }, busy: true },
@@ -389,36 +391,30 @@ describe("actionTarget", () => {
   ];
 
   test("a PR row: its PR and the unread threads about it", () => {
-    expect(actionTarget(accounts, prRow(1))).toEqual({
+    expect(targetOf(accounts, prRow(1))).toEqual({
       key: KEY,
       account: gh,
-      pr: pr(1),
-      branch: null,
+      subject: { kind: "pr", pr: pr(1), stack: NO_STACK },
       unread: ["8", "9"],
-      stack: NO_STACK,
     });
-    expect(actionTarget(accounts, prRow(2))?.unread).toEqual([]);
+    expect(targetOf(accounts, prRow(2))?.unread).toEqual([]);
   });
 
   test("a branch row: its branch, no PR", () => {
-    expect(actionTarget(accounts, branchRow("github.com/org/repo@main"))).toEqual({
+    expect(targetOf(accounts, branchRow("github.com/org/repo@main"))).toEqual({
       key: "github.com/org/repo@main",
       account: gh,
-      pr: null,
-      branch: MAIN,
+      subject: { kind: "branch", branch: MAIN },
       unread: [],
-      stack: NO_STACK,
     });
   });
 
   test("an inbox row: its own thread", () => {
-    expect(actionTarget(accounts, inboxRow("7"))).toEqual({
+    expect(targetOf(accounts, inboxRow("7"))).toEqual({
       key: "inbox:gh:7",
       account: gh,
-      pr: null,
-      branch: null,
+      subject: { kind: "inbox" },
       unread: ["7"],
-      stack: NO_STACK,
     });
   });
 
@@ -435,13 +431,13 @@ describe("actionTarget", () => {
       },
       busy: false,
     };
-    expect(actionTarget([failed], prRow(1))?.pr).toEqual(pr(1));
-    expect(actionTarget([{ ...failed, state: { status: "loading" } }], prRow(1))).toBeNull();
+    expect(prOf(targetOf([failed], prRow(1)))).toEqual(pr(1));
+    expect(targetOf([{ ...failed, state: { status: "loading" } }], prRow(1))).toBeNull();
   });
 
   test("an inbox row belongs to its own account", () => {
     const other: AccountInput = { account: work, state: fetched(listing([])), busy: false };
-    expect(actionTarget([other, ...accounts], inboxRow("7"))?.account).toEqual(gh);
+    expect(targetOf([other, ...accounts], inboxRow("7"))?.account).toEqual(gh);
   });
 
   test("a branch row is found among others", () => {
@@ -451,15 +447,15 @@ describe("actionTarget", () => {
       state: fetched(listing([], [dev, MAIN])),
       busy: false,
     };
-    expect(actionTarget([both], branchRow("github.com/org/repo@main"))?.key).toBe(
+    expect(targetOf([both], branchRow("github.com/org/repo@main"))?.key).toBe(
       "github.com/org/repo@main",
     );
   });
 
   test("a row its listing dropped has no target", () => {
-    expect(actionTarget(accounts, prRow(3))).toBeNull();
-    expect(actionTarget(accounts, branchRow("github.com/org/repo@dev"))).toBeNull();
-    expect(actionTarget(accounts.slice(0, 1), inboxRow("7"))).toBeNull();
+    expect(targetOf(accounts, prRow(3))).toBeNull();
+    expect(targetOf(accounts, branchRow("github.com/org/repo@dev"))).toBeNull();
+    expect(targetOf(accounts.slice(0, 1), inboxRow("7"))).toBeNull();
   });
 });
 
@@ -475,13 +471,11 @@ describe("offers", () => {
   });
 
   test("an inbox row offers mark read when unread", () => {
-    const inbox: ActionTarget = {
+    const inbox: Target = {
       key: "b",
       account: gh,
-      pr: null,
-      branch: null,
+      subject: { kind: "inbox" },
       unread: ["1"],
-      stack: NO_STACK,
     };
     expect(offers(inbox, INPUT)).toEqual({
       merge: null,
@@ -494,13 +488,11 @@ describe("offers", () => {
 
   test("a branch row offers its checkout, and fix CI when red", () => {
     const red = { ...MAIN, ci: { kind: "known", state: "failure", url: "u" } } as const;
-    const branch: ActionTarget = {
+    const branch: Target = {
       key: "b",
       account: gh,
-      pr: null,
-      branch: red,
+      subject: { kind: "branch", branch: red },
       unread: [],
-      stack: NO_STACK,
     };
     expect(offers(branch, INPUT)).toEqual({
       merge: null,
@@ -605,7 +597,7 @@ describe("stacks", () => {
   const accounts: AccountInput[] = [{ account: gh, state: fetched(listing(STACK)), busy: false }];
 
   test("a PR row's target knows its stack", () => {
-    expect(actionTarget(accounts, prRow(2))?.stack).toEqual({
+    expect(stackIn(targetOf(accounts, prRow(2)))).toEqual({
       parent: stackPr(1),
       restack: null,
       above: [stackPr(3, "b2")],
@@ -613,24 +605,25 @@ describe("stacks", () => {
   });
 
   test("merging a PR on an open one names it, and mergeAction carries it", () => {
-    const child = actionTarget(accounts, prRow(2));
+    const child = targetOf(accounts, prRow(2));
     const merge = offers(child, INPUT).merge;
     expect(merge?.parent).toBe("#1");
-    if (merge === null || child === null || child.pr === null) throw new Error("no merge");
-    expect(mergeAction(child.pr, merge, "squash", true)).toEqual({
+    const childPr = prOf(child);
+    if (merge === null || childPr === null) throw new Error("no merge");
+    expect(mergeAction(childPr, merge, "squash", true)).toEqual({
       kind: "merge",
-      pr: child.pr,
+      pr: childPr,
       method: "squash",
       deleteBranch: true,
       parent: "#1",
     });
-    expect(offers(actionTarget(accounts, prRow(1)), INPUT).merge?.parent).toBeNull();
+    expect(offers(targetOf(accounts, prRow(1)), INPUT).merge?.parent).toBeNull();
   });
 
   test("a PR behind its parent offers a restack, and the checkout carries the stack", () => {
     const behind = [stackPr(1), stackPr(2, "b1", { mergeable: "behind" })];
     const input: AccountInput[] = [{ account: gh, state: fetched(listing(behind)), busy: false }];
-    const handoff = offers(actionTarget(input, prRow(2)), INPUT).handoff;
+    const handoff = offers(targetOf(input, prRow(2)), INPUT).handoff;
     expect(handoff?.prompts).toEqual(["review", "restack"]);
     expect(handoff?.stack.parent).toEqual(stackPr(1));
   });
