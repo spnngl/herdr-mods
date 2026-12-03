@@ -53,7 +53,7 @@ live account config="forge.dev.json":
 forgejo:
     sh scripts/forgejo.sh
 
-# Install the mod into your real setup. Use it once M1 works. Herdr loads a
+# Install the mod into your real setup, as a symlink. Herdr loads a
 # symlinked mod at start only: restart Herdr after `just forge build`.
 link:
     ln -s "$PWD/mods/forge" ~/.config/herdr-app/mods/forge

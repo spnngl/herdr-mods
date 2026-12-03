@@ -272,3 +272,15 @@ herdr-app 0.1.18, macOS, 2026-12-02.
   parsed in `render`, the same log was interrupted.
 - `TextView.markdown` renders a PR body with inline code and paragraphs.
 - `setShared("forge.state", ...)` lands in `shared.json` at once.
+
+## Wishes for Herdr
+
+Upstream changes that would help, none needed today. Before proposing one,
+answer the three questions in herdr-app `AGENTS.md` and get the maintainer to
+agree before writing code (`crates/herdr-shell/src/engine/quickjs/standard/fetch.rs`,
+then `just api-update`).
+
+- `fetch` response headers, read-only: ETag/304 polling, `Link` paging,
+  rate-limit backoff. The strongest case: polling cost on GitHub.
+- `fetch` option `redirect: "manual"`: read the `Location` of GitHub's job
+  log redirect. Forge already works around it (`fetch` above).
