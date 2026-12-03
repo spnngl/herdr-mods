@@ -7024,6 +7024,147 @@ function extraView(state, expanded, now) {
 }
 var jobOrder = (view) => view.kind === "ok" && view.checks === null ? view.groups.flatMap((group) => group.jobs) : [];
 
+// src/core/keys.ts
+var keyName = (key, shift) => shift && key.length === 1 ? key.toUpperCase() : key;
+var backStep = (state) => {
+  if (state.actions.kind === "armed")
+    return "disarm";
+  if (state.menu !== null)
+    return "close_menu";
+  if (state.composing)
+    return "blur_comment";
+  if (state.log !== null)
+    return "close_log";
+  if (state.focus === "detail")
+    return "leave_detail";
+  if (state.typing || state.filtered)
+    return "clear_filter";
+  return "show_list";
+};
+var UP = new Set(["up", "k"]);
+var DOWN = new Set(["down", "j"]);
+var jobKey = (key, job, state) => {
+  const kind = JOB_KEYS.find(([, name]) => name === key)?.[0];
+  if (state.target === null || kind === undefined)
+    return null;
+  const action = jobActions(job)[kind];
+  return action === null ? "used" : { kind: "press", action };
+};
+var menuKey = (key, at, state) => {
+  const prompts = state.offered.handoff?.prompts ?? [];
+  if (prompts.length === 0)
+    return null;
+  if (UP.has(key))
+    return { kind: "menu", at: Math.max(at - 1, 0) };
+  if (DOWN.has(key))
+    return { kind: "menu", at: Math.min(at + 1, prompts.length - 1) };
+  const index = key === "enter" ? at : /^[1-9]$/.test(key) ? Number(key) - 1 : -1;
+  const prompt = prompts[index];
+  return prompt === undefined ? null : { kind: "handoff", prompt, at: index };
+};
+var logKey = (key, log, state) => {
+  if (key === "c" && log.copy !== null)
+    return { kind: "copy", text: log.copy };
+  if (key === "o")
+    return { kind: "open", url: log.url };
+  if (key === "r")
+    return { kind: "reload_log" };
+  return jobKey(key, log.job, state);
+};
+var detailKey = (key, selected, state) => {
+  const { jobs } = state;
+  const at = jobs.findIndex((job) => job.id === state.cursor);
+  const cursor = jobs[at] ?? null;
+  const moveBy = (delta) => ({
+    kind: "cursor",
+    id: jobs[Math.min(Math.max(at + delta, 0), jobs.length - 1)]?.id ?? null
+  });
+  if (UP.has(key))
+    return moveBy(-1);
+  if (DOWN.has(key))
+    return moveBy(1);
+  if (key === "enter" && cursor !== null)
+    return { kind: "pick_job", job: cursor };
+  if (key === "o")
+    return { kind: "open", url: cursor?.url ?? selected.url };
+  const job = state.fetched.find((fetched) => fetched.id === cursor?.id);
+  return job === undefined ? null : jobKey(key, job, state);
+};
+var actionKey = (key, state) => {
+  const { target, offered, actions } = state;
+  if (target === null)
+    return null;
+  const { pr } = target;
+  const { merge, handoff } = offered;
+  if (key === "a" && pr !== null && offered.approve)
+    return { kind: "press", action: { kind: "approve", pr } };
+  if (key === "m" && pr !== null && merge !== null) {
+    const armed = actions.kind === "armed" && actions.target === target.key && actions.action.kind === "merge" ? actions.action : null;
+    const action = armed ?? {
+      kind: "merge",
+      pr,
+      method: merge.method,
+      deleteBranch: state.deleteBranch
+    };
+    return { kind: "press", action };
+  }
+  if (key === "w" && handoff !== null)
+    return { kind: "handoff", prompt: null, at: null };
+  if (key === "g" && (handoff?.prompts.length ?? 0) > 0)
+    return { kind: "menu", at: state.menu === null ? 0 : null };
+  if (key === "d" && merge?.canDeleteBranch === true)
+    return { kind: "delete_branch" };
+  if (key === "x" && offered.read)
+    return { kind: "press", action: { kind: "read", threads: target.unread } };
+  if (key === "c" && offered.comment)
+    return { kind: "comment" };
+  return null;
+};
+var listKey = (key, state) => {
+  const { selected } = state;
+  if (key === "up" && !state.composing)
+    return { kind: "move", delta: -1 };
+  if (key === "down" && !state.composing)
+    return { kind: "move", delta: 1 };
+  if (state.typing || state.composing)
+    return null;
+  if (key === "tab" && state.focus === "detail")
+    return { kind: "back", step: backStep(state) };
+  if (key === "tab" && selected !== null && selected.kind !== "inbox")
+    return { kind: "enter_detail" };
+  if (key === "k")
+    return { kind: "move", delta: -1 };
+  if (key === "j")
+    return { kind: "move", delta: 1 };
+  if (key === "enter")
+    return { kind: "open_detail" };
+  if (key === "o" && selected !== null)
+    return { kind: "open", url: selected.url };
+  const space = selected === null || selected.kind === "inbox" ? undefined : selected.spaces[0];
+  if (key === "s" && space !== undefined)
+    return { kind: "space", id: space.id };
+  if (key === "r")
+    return { kind: "refresh" };
+  if (key === "/")
+    return { kind: "filter" };
+  return null;
+};
+var keyCommand = (key, state) => {
+  if (key === "escape")
+    return { kind: "back", step: backStep(state) };
+  const typing = state.typing || state.composing;
+  if (state.log !== null)
+    return typing ? null : logKey(key, state.log, state);
+  if (typing)
+    return listKey(key, state);
+  const menu = state.menu === null ? null : menuKey(key, state.menu, state);
+  if (menu !== null)
+    return menu;
+  const { selected } = state;
+  const inDetail = state.focus === "detail" && selected !== null ? detailKey(key, selected, state) : null;
+  return inDetail ?? actionKey(key, state) ?? listKey(key, state);
+};
+
 // src/host/actions.ts
 import { setShared, shared } from "herdr";
 
@@ -9596,7 +9737,7 @@ async function runAction(account, action) {
 
 // src/host/detail.ts
 var KEPT = 20;
-var logKey = (source, job) => `${source.key}\x00${job.id}`;
+var logKey2 = (source, job) => `${source.key}\x00${job.id}`;
 function createDetailLoader() {
   const details = createStore(Date.now);
   const logs = createStore(Date.now);
@@ -9631,7 +9772,7 @@ function createDetailLoader() {
       const ports = { http: sharedForge().http(account), fetch: herdrFetch, exec: herdrExec };
       logs.poll(copy, [
         {
-          key: logKey(source, picked),
+          key: logKey2(source, picked),
           signature: "",
           load: async () => ok(keepTail(await adapterFor(account.forge).log(account, ports, picked)))
         }
@@ -10082,61 +10223,6 @@ class Forge extends View {
   fetchedJob(id) {
     return this.fetchedDetail()?.jobs.find((job) => job.id === id) ?? null;
   }
-  menuKey(key, at, cx) {
-    const prompts = this.offered.handoff?.prompts ?? [];
-    const digit = /^[1-9]$/.test(key) ? Number(key) - 1 : null;
-    if (key === "up" || key === "k")
-      this.menu = Math.max(at - 1, 0);
-    else if (key === "down" || key === "j")
-      this.menu = Math.min(at + 1, prompts.length - 1);
-    else if (key === "enter" || digit !== null && digit < prompts.length) {
-      const index = digit ?? at;
-      this.menu = index;
-      const prompt = prompts[index];
-      if (prompt !== undefined)
-        this.handoff(prompt, cx);
-    } else
-      return false;
-    return true;
-  }
-  jobKey(key, job, cx) {
-    const { target } = this;
-    const kind = JOB_KEYS.find(([, jobKey]) => jobKey === key)?.[0];
-    if (target === null || kind === undefined)
-      return false;
-    const action = jobActions(job)[kind];
-    if (action !== null)
-      this.pressAction(target, action, cx);
-    return true;
-  }
-  actionKey(key, cx, handles) {
-    const { target, offered } = this;
-    if (target === null)
-      return false;
-    const { pr } = target;
-    const { merge } = offered;
-    if (key === "a" && pr !== null && offered.approve)
-      this.pressAction(target, { kind: "approve", pr }, cx);
-    else if (key === "m" && pr !== null && merge !== null) {
-      const { actions } = this;
-      const armedMerge = actions.kind === "armed" && actions.target === target.key && actions.action.kind === "merge" ? actions.action : null;
-      this.pressAction(target, armedMerge ?? { kind: "merge", pr, method: merge.method, deleteBranch: this.deleteBranch }, cx);
-    } else if (key === "w" && offered.handoff !== null)
-      this.handoff(null, cx);
-    else if (key === "g" && (offered.handoff?.prompts.length ?? 0) > 0)
-      this.menu = this.menu === null ? 0 : null;
-    else if (key === "d" && merge?.canDeleteBranch === true)
-      this.deleteBranch = !this.deleteBranch;
-    else if (key === "x" && offered.read)
-      this.pressAction(target, { kind: "read", threads: target.unread }, cx);
-    else if (key === "c" && offered.comment) {
-      if (this.narrow())
-        this.screen = { kind: "detail" };
-      handles.comment.focus();
-    } else
-      return false;
-    return true;
-  }
   tick(cx, force) {
     const forge = sharedForge();
     const now = Date.now();
@@ -10218,128 +10304,146 @@ class Forge extends View {
     }
     cx.notify();
   }
-  back(handles) {
-    if (this.actions.kind === "armed")
-      this.actions = disarm(this.actions);
-    else if (this.menu !== null)
-      this.menu = null;
-    else if (this.composing) {
-      handles.comment.blur();
-      handles.focus.focus();
-    } else if (this.openLog !== null)
-      this.openLog = null;
-    else if (this.keyFocus === "detail") {
-      this.keyFocus = "list";
-      this.screen = { kind: "list" };
-    } else if (this.typing || this.filter !== "")
-      this.clearFilter(handles);
-    else
-      this.screen = { kind: "list" };
-  }
-  logKey(key, cx, open, view) {
-    const shown = logView(this.loader.logs.state(logKey(open.source, open.job)));
-    if (key === "c" && shown.kind === "text")
-      cx.write_to_clipboard(shown.copy);
-    else if (key === "o")
-      cx.open_url(findJob(view, open.job.id)?.url ?? open.job.url);
-    else if (key === "r")
-      this.loader.pollLog(this, open.source, open.job, Date.now(), true);
-    else
-      return this.jobKey(key, this.fetchedJob(open.job.id) ?? open.job, cx);
-    return true;
-  }
-  detailKey(key, cx, view, selected) {
-    const jobs = jobOrder(view);
-    const at = jobs.findIndex((job) => job.id === this.cursor);
-    const moveBy = (delta) => {
-      const next = jobs[Math.min(Math.max(at + delta, 0), jobs.length - 1)];
-      this.cursor = next?.id ?? null;
-    };
-    const cursor = jobs[at] ?? null;
-    if (key === "up" || key === "k")
-      moveBy(-1);
-    else if (key === "down" || key === "j")
-      moveBy(1);
-    else if (key === "enter" && cursor !== null)
-      this.pickJob(cursor, cx);
-    else if (key === "o")
-      cx.open_url(cursor?.url ?? selected.url);
-    else {
-      const job = cursor === null ? null : this.fetchedJob(cursor.id);
-      return job !== null && this.jobKey(key, job, cx);
+  back(step, handles) {
+    switch (step) {
+      case "disarm":
+        this.actions = disarm(this.actions);
+        return;
+      case "close_menu":
+        this.menu = null;
+        return;
+      case "blur_comment":
+        handles.comment.blur();
+        handles.focus.focus();
+        return;
+      case "close_log":
+        this.openLog = null;
+        return;
+      case "leave_detail":
+        this.keyFocus = "list";
+        this.screen = { kind: "list" };
+        return;
+      case "clear_filter":
+        this.clearFilter(handles);
+        return;
+      case "show_list":
+        this.screen = { kind: "list" };
+        return;
+      default:
     }
-    return true;
   }
   clearFilter(handles) {
     handles.input.set_value("");
     this.filter = "";
     handles.focus.focus();
   }
+  keyState(selected, fetched) {
+    const { openLog } = this;
+    let logKeys = null;
+    if (openLog !== null) {
+      const shown = logView(this.loader.logs.state(logKey2(openLog.source, openLog.job)));
+      logKeys = {
+        job: this.fetchedJob(openLog.job.id) ?? openLog.job,
+        copy: shown.kind === "text" ? shown.copy : null,
+        url: findJob(fetched, openLog.job.id)?.url ?? openLog.job.url
+      };
+    }
+    return {
+      typing: this.typing,
+      composing: this.composing,
+      filtered: this.filter !== "",
+      focus: this.keyFocus,
+      actions: this.actions,
+      target: this.target,
+      offered: this.offered,
+      deleteBranch: this.deleteBranch,
+      menu: this.menu,
+      selected,
+      jobs: jobOrder(fetched),
+      cursor: this.cursor,
+      fetched: this.fetchedDetail()?.jobs ?? [],
+      log: logKeys
+    };
+  }
   keyDown(event, cx, handles, view, selected, fetched) {
-    const key = event.modifiers.shift && event.key.length === 1 ? event.key.toUpperCase() : event.key;
-    if (!this.handleKey(key, cx, handles, view, selected, fetched))
+    const key = keyName(event.key, event.modifiers.shift);
+    const command = keyCommand(key, this.keyState(selected, fetched));
+    if (command === null)
       return;
+    if (command !== "used")
+      this.perform(command, cx, handles, view);
     cx.stop_propagation();
     cx.notify();
   }
-  handleKey(key, cx, handles, view, selected, fetched) {
-    if (key === "escape") {
-      this.back(handles);
-      return true;
+  perform(command, cx, handles, view) {
+    const { target, openLog } = this;
+    switch (command.kind) {
+      case "back":
+        this.back(command.step, handles);
+        return;
+      case "move":
+        this.selection = move(view.rows, this.selection, command.delta);
+        this.cursor = null;
+        this.keyFocus = "list";
+        cx.timer.after(DETAIL_DELAY + 50, (timer) => this.tick(timer, false));
+        return;
+      case "cursor":
+        this.cursor = command.id;
+        return;
+      case "menu":
+        this.menu = command.at;
+        return;
+      case "press":
+        if (target !== null)
+          this.pressAction(target, command.action, cx);
+        return;
+      case "handoff":
+        if (command.at !== null)
+          this.menu = command.at;
+        this.handoff(command.prompt, cx);
+        return;
+      case "delete_branch":
+        this.deleteBranch = !this.deleteBranch;
+        return;
+      case "comment":
+        if (this.narrow())
+          this.screen = { kind: "detail" };
+        handles.comment.focus();
+        return;
+      case "open":
+        cx.open_url(command.url);
+        return;
+      case "pick_job":
+        this.pickJob(command.job, cx);
+        return;
+      case "copy":
+        cx.write_to_clipboard(command.text);
+        return;
+      case "reload_log":
+        if (openLog !== null)
+          this.loader.pollLog(this, openLog.source, openLog.job, Date.now(), true);
+        return;
+      case "enter_detail":
+        this.keyFocus = "detail";
+        this.expanded.add(CHECKS_ID);
+        this.cursor = null;
+        if (this.narrow())
+          this.screen = { kind: "detail" };
+        return;
+      case "open_detail":
+        this.openDetail(cx);
+        return;
+      case "space":
+        selectSpace(command.id);
+        return;
+      case "refresh":
+        this.tick(cx, true);
+        return;
+      case "filter":
+        handles.input.focus();
+        return;
+      default:
     }
-    const typing = this.typing || this.composing;
-    if (this.openLog !== null)
-      return !typing && this.logKey(key, cx, this.openLog, fetched);
-    if (typing)
-      return this.listKey(key, cx, handles, view, selected);
-    if (this.menu !== null && this.menuKey(key, this.menu, cx))
-      return true;
-    if (this.keyFocus === "detail" && selected !== null && this.detailKey(key, cx, fetched, selected))
-      return true;
-    if (this.actionKey(key, cx, handles))
-      return true;
-    return this.listKey(key, cx, handles, view, selected);
-  }
-  listKey(key, cx, handles, view, selected) {
-    const moveBy = (delta) => {
-      this.selection = move(view.rows, this.selection, delta);
-      this.cursor = null;
-      this.keyFocus = "list";
-      cx.timer.after(DETAIL_DELAY + 50, (timer) => this.tick(timer, false));
-    };
-    if (key === "up")
-      moveBy(-1);
-    else if (key === "down")
-      moveBy(1);
-    else if (this.typing || this.composing)
-      return false;
-    else if (key === "tab" && this.keyFocus === "detail")
-      this.back(handles);
-    else if (key === "tab" && selected !== null && selected.kind !== "inbox") {
-      this.keyFocus = "detail";
-      this.expanded.add(CHECKS_ID);
-      this.cursor = null;
-      if (this.narrow())
-        this.screen = { kind: "detail" };
-    } else if (key === "k")
-      moveBy(-1);
-    else if (key === "j")
-      moveBy(1);
-    else if (key === "enter")
-      this.openDetail(cx);
-    else if (key === "o" && selected !== null)
-      cx.open_url(selected.url);
-    else if (key === "s" && selected !== null && selected.kind !== "inbox") {
-      const [space] = selected.spaces;
-      if (space !== undefined)
-        selectSpace(space.id);
-    } else if (key === "r")
-      this.tick(cx, true);
-    else if (key === "/")
-      handles.input.focus();
-    else
-      return false;
-    return true;
   }
   render(cx) {
     const t = cx.theme();
@@ -10459,7 +10563,7 @@ class Forge extends View {
   layout(view, selected, pane, fetched, handles, t) {
     const { openLog } = this;
     if (openLog !== null) {
-      const key = logKey(openLog.source, openLog.job);
+      const key = logKey2(openLog.source, openLog.job);
       const shown = logView(this.loader.logs.state(key));
       if (shown.kind === "text" && this.scrolledLog !== key) {
         this.scrolledLog = key;
