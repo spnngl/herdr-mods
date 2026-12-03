@@ -22,6 +22,7 @@ function view(
     pipelines: [],
     filter: "",
     folds: [],
+    hidden: new Set(),
     now: NOW,
     ...fields,
   };

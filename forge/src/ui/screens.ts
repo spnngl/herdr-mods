@@ -5,6 +5,7 @@ import type { InputState, ScrollHandle, Theme } from "gpui-base";
 import type { ConfigState } from "../core/config";
 import type { AccountChip } from "../core/view";
 import { chips } from "./list";
+import type { PickAccount } from "./list";
 
 const EXAMPLE = JSON.stringify(
   {
@@ -53,14 +54,19 @@ export function configScreen(
 }
 
 /** The account chips, and the dev window's fetch count when given. */
-export const header = (accounts: readonly AccountChip[], fetches: number | null, t: Theme) =>
+export const header = (
+  accounts: readonly AccountChip[],
+  pick: PickAccount,
+  fetches: number | null,
+  t: Theme,
+) =>
   h_flex()
     .p(10)
     .gap(10)
     .items_center()
     .border_b(1)
     .border_color(t.border)
-    .child(chips(accounts, t))
+    .child(chips(accounts, pick, t))
     .child(div().flex_1())
     .children(
       fetches === null

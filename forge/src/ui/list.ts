@@ -12,6 +12,7 @@ import type {
   SpaceChip,
   StackCell,
 } from "../core/view";
+import type { AccountId } from "../core/model";
 import { AMBER, GREEN, ciMark } from "./style";
 
 /** Indent per stack level, after the fold toggle's room. */
@@ -29,8 +30,17 @@ export interface ListHandlers {
   readonly fold: (stack: StackCell, cx: Context) => void;
 }
 
-function chip(account: AccountChip, t: Theme): Element {
+/** Picks an account: alone, or with ⌘ or ctrl, hides or shows just it. */
+export type PickAccount = (id: AccountId, one: boolean, cx: Context) => void;
+
+function chip(account: AccountChip, pick: PickAccount, t: Theme): Element {
   const base = h_flex()
+    .id(`account:${account.id}`)
+    .cursor_pointer()
+    .on_click((event, cx) =>
+      pick(account.id, event.modifiers.platform || event.modifiers.control, cx),
+    )
+    .opacity(account.hidden ? 0.4 : 1)
     .gap(4)
     .px(6)
     .h(20)
@@ -59,11 +69,11 @@ function chip(account: AccountChip, t: Theme): Element {
   }
 }
 
-export function chips(accounts: readonly AccountChip[], t: Theme): Element {
+export function chips(accounts: readonly AccountChip[], pick: PickAccount, t: Theme): Element {
   return h_flex()
     .gap(6)
     .flex_wrap()
-    .children(accounts.map((account) => chip(account, t)));
+    .children(accounts.map((account) => chip(account, pick, t)));
 }
 
 const tag = (text: string, color: Color): Element =>

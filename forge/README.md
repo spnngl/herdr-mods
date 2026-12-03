@@ -145,12 +145,17 @@ layout.
 
 ## Keys
 
+Click an account chip to show only that account, again to show them all;
+⌘-click (ctrl-click) hides or shows just that one. Hidden accounts still
+refresh, toast and count in the badge.
+
 | Key               | Does                                                                             |
 | ----------------- | -------------------------------------------------------------------------------- |
 | `↑` `↓` / `k` `j` | Move in the list; in the detail, move between checks                             |
 | `enter`           | Open the detail; on a check, its log                                             |
 | `tab`             | Switch between the list and the detail                                           |
 | `/`               | Filter by repo, title, author, `#N` or `!N`                                      |
+| `1-9` / `0`       | Show only one account (press again for all) / show all                           |
 | `o`               | Open in the browser                                                              |
 | `s`               | Go to the space on this PR's branch                                              |
 | `r`               | Refresh now (in a log: read it again)                                            |
