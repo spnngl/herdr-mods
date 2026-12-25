@@ -1,13 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { branchSource, prSource } from "../src/core/detail";
-import { branchKey } from "../src/core/model";
 import type { CiState, Detail, Job, JobControl, PullRequest, Role } from "../src/core/model";
 import {
   NEARBY,
   PREFETCH_LOGS,
   PREFETCH_PER_ACCOUNT,
-  cachedSources,
   logsAhead,
+  moving,
   nearbySources,
   prefetchSources,
 } from "../src/core/prefetch";
@@ -33,8 +32,16 @@ describe("prefetchSources", () => {
     ["a PR with unread news", asked(1, ["mentioned"], { unread: 1 }), true],
     ["your green PR", asked(1, ["author"]), false],
     ["a PR you were mentioned in, read", asked(1, ["mentioned"]), false],
-  ])("%s", (_label, one, wanted) => {
-    expect(keysOf([one])).toEqual(wanted ? [one.key] : []);
+  ])("%s", (_label, one, first) => {
+    const newer = asked(2, ["author"], { updatedAt: "2027-01-01T00:00:00Z" });
+    expect(keysOf([newer, one])).toEqual(first ? [one.key, newer.key] : [newer.key, one.key]);
+  });
+
+  test("takes the branches after the PRs", () => {
+    expect(prefetchSources(gh, listing([pr(1)], [MAIN]))).toEqual([
+      prSource(gh, pr(1)),
+      branchSource(gh, MAIN),
+    ]);
   });
 
   test("takes the most recently updated first, up to the cap", () => {
@@ -63,18 +70,20 @@ describe("prefetchSources", () => {
 const numbers = (sources: readonly { readonly key: string }[]): string[] =>
   sources.map((source) => source.key.replace(/^.*!/, ""));
 
-describe("cachedSources", () => {
-  test("keeps the cached details of PRs still listed, as the listing has them", () => {
-    const listed = listing([pr(1), pr(2), pr(3)]);
-    const keys = new Set([pr(3).key, pr(1).key, pr(9).key]);
-    expect(cachedSources(gh, listed, keys)).toEqual([prSource(gh, pr(1)), prSource(gh, pr(3))]);
+describe("moving", () => {
+  test.each<[CiState, boolean]>([
+    ["running", true],
+    ["queued", true],
+    ["success", false],
+    ["failure", false],
+  ])("a PR whose CI is %s: %p", (state, expected) => {
+    expect(moving(prSource(gh, pr(1, { ci: { kind: "known", state, url: "" } })))).toBe(expected);
   });
 
-  test("keeps the cached details of branches still listed", () => {
-    const dev = { ...MAIN, ref: { repo: REPO, branch: "dev" } };
-    const listed = listing([pr(1)], [MAIN, dev]);
-    const keys = new Set([branchKey(dev.ref), "github.com/org/gone@main"]);
-    expect(cachedSources(gh, listed, keys)).toEqual([branchSource(gh, dev)]);
+  test("not a PR without CI, nor a branch", () => {
+    const running = { ...MAIN, ci: { kind: "known", state: "running", url: "" } } as const;
+    expect(moving(prSource(gh, pr(1, { ci: { kind: "none" } })))).toBe(false);
+    expect(moving(branchSource(gh, running))).toBe(false);
   });
 });
 

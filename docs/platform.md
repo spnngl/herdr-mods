@@ -180,7 +180,7 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
   keys, 8 MiB per store (herdr-app `crates/herdr-shell/src/storage.rs`).
   A value counts as Herdr writes it, a JSON string: text holding JSON
   pays its quotes and backslashes twice. A refused `setItem` throws.
-  forge keeps each account's last listing, details and logs there
+  forge keeps each account's last listing, runs, details and logs there
   (`forge.cache.<account>`), written by copies without props.
 - No database: no SQLite, no IndexedDB.
 - `shared(key)` / `setShared(key, value)` is one persisted value every mod

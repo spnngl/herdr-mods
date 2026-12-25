@@ -8182,15 +8182,18 @@ var stopsOf = (view) => view.kind === "ok" ? view.groups.flatMap((group) => [
 ]) : [];
 
 // src/core/prefetch.ts
-var PREFETCH_PER_ACCOUNT = 15;
+var PREFETCH_PER_ACCOUNT = 60;
 var NEARBY = 2;
 var PREFETCH_LOGS = 3;
 var wanted = (pr) => actionable(pr) || pr.roles.includes("assignee");
-var prefetchSources = (account, listing) => sorted(listing.prs.filter((pr) => wanted(pr)), (a, b) => byTime(b.updatedAt, a.updatedAt)).slice(0, PREFETCH_PER_ACCOUNT).map((pr) => prSource(account, pr));
-var cachedSources = (account, listing, keys) => [
-  ...listing.prs.filter((pr) => keys.has(pr.key)).map((pr) => prSource(account, pr)),
-  ...listing.branches.filter((branch) => keys.has(branchKey(branch.ref))).map((branch) => branchSource(account, branch))
-];
+var prefetchSources = (account, listing) => [
+  ...sorted([...listing.prs], (a, b) => Number(wanted(b)) - Number(wanted(a)) || byTime(b.updatedAt, a.updatedAt)).map((pr) => prSource(account, pr)),
+  ...listing.branches.map((branch) => branchSource(account, branch))
+].slice(0, PREFETCH_PER_ACCOUNT);
+function moving({ target }) {
+  const state = target.kind === "pr" ? ciState(target.pr.ci) : null;
+  return state !== null && pending2({ state });
+}
 function nearbySources(accounts, rows, selected) {
   if (selected === null)
     return [];
@@ -11552,6 +11555,7 @@ var spacesSignature = () => JSON.stringify([focused()?.space ?? null, liveSpaces
 
 // src/host/forge.ts
 var SPACE_MAX_AGE = 5 * 60000;
+var RUNS_AHEAD_MAX_AGE = 5 * 60000;
 var spaceKey = (folder, machine) => `${machine ?? ""}\x00${folder}`;
 function createForge() {
   const configPath = `${appHome()}/forge.json`;
@@ -11584,7 +11588,7 @@ function createForge() {
   });
   const pollRuns = (copy, current, request) => {
     const { now, visible, force } = request;
-    if (!visible || !request.runs) {
+    if (!visible) {
       runs.tick(copy, now);
       return;
     }
@@ -11603,12 +11607,14 @@ function createForge() {
         }
       ];
     });
-    runs.poll(copy, jobs, { now, maxAgeMs: current.pollSeconds * 1000, force });
+    const maxAgeMs = request.runs ? current.pollSeconds * 1000 : RUNS_AHEAD_MAX_AGE;
+    runs.poll(copy, jobs, { now, maxAgeMs, force: force && request.runs });
   };
   return {
     configPath,
     accounts,
     runs: (account) => adapterFor(account.forge).runs === null ? null : runs.state(account.id),
+    seedRuns: (account, before, at) => runs.seed(account, before, at, ""),
     config: () => config,
     version: () => accounts.version + runs.version + gits.version + configVersion,
     async reloadConfig() {
@@ -11837,7 +11843,9 @@ async function checkout(ports, request) {
 
 // src/host/detail.ts
 var KEPT = 40;
-var AHEAD_AT_ONCE = 2;
+var DETAILS_AT_ONCE = 8;
+var LOGS_AT_ONCE = 2;
+var MOVING_MAX_AGE = 2 * 60000;
 var logKey2 = (key, job) => `${key}\x00${job.id}`;
 function byKey(items) {
   const seen = new Set;
@@ -11900,13 +11908,14 @@ function createDetailLoader() {
       for (const [other, { at }] of copies)
         if (now - at >= COPY_TIMEOUT)
           copies.delete(other);
+      const never = Number.POSITIVE_INFINITY;
       const wants = [...copies.values()].map((live) => live.wanted);
       const shown = wants.flatMap((one) => one.shown);
       kept = byKey([...shown, ...kept]).slice(0, KEPT);
       const ahead = [...wants.flatMap((one) => one.nearby), ...prefetched(), ...kept];
       const detailJobs = byKey([
         ...shown.map((source) => detailJob(source, maxAgeMs, false)),
-        ...ahead.map((source) => detailJob(source, Number.POSITIVE_INFINITY, true))
+        ...ahead.map((source) => detailJob(source, moving(source) ? MOVING_MAX_AGE : never, true))
       ]);
       const logsRead = [...shown, ...ahead].flatMap((source) => {
         const detail = shownValue(details.state(source.key));
@@ -11927,16 +11936,21 @@ function createDetailLoader() {
       for (const key of refreshes.keys())
         if (!keys.has(key))
           refreshes.delete(key);
-      const background = visible ? AHEAD_AT_ONCE : 0;
-      details.poll(copy, detailJobs, { now, maxAgeMs, force: false, background });
-      const never = Number.POSITIVE_INFINITY;
-      logs.poll(copy, logJobs, { now, maxAgeMs: never, force: false, background });
+      details.poll(copy, detailJobs, {
+        now,
+        maxAgeMs,
+        force: false,
+        background: visible ? DETAILS_AT_ONCE : 0
+      });
+      logs.poll(copy, logJobs, {
+        now,
+        maxAgeMs: never,
+        force: false,
+        background: visible ? LOGS_AT_ONCE : 0
+      });
     },
     refresh(key) {
       refreshes.set(key, (refreshes.get(key) ?? 0) + 1);
-    },
-    keep(sources) {
-      kept = byKey([...kept, ...sources]).slice(0, KEPT);
     },
     held: () => held
   };
@@ -12072,7 +12086,12 @@ async function runAction(account, action) {
 }
 
 // src/core/cache.ts
-var EMPTY_CACHE = { listing: null, details: [], logs: [] };
+var EMPTY_CACHE = {
+  listing: null,
+  runs: null,
+  details: [],
+  logs: []
+};
 var CACHE_PREFIX = "forge.cache.";
 var cacheKey = (account) => `${CACHE_PREFIX}${account}`;
 var CACHE_MAX_BYTES = 1e6;
@@ -12147,6 +12166,21 @@ var CommentSchema3 = object({
   createdAt: string2(),
   url: string2()
 });
+var RunOriginFields = {
+  id: number2(),
+  workflowId: string2(),
+  event: string2(),
+  createdAt: string2(),
+  firstAttempt: boolean2(),
+  url: string2()
+};
+var RunSchema = object({
+  ...RunOriginFields,
+  head: string2(),
+  workflow: string2(),
+  state: _enum(CI_STATES),
+  updatedAt: string2()
+});
 var DetailSchema3 = object({
   body: string2().nullable(),
   discussions: array(discriminatedUnion("kind", [
@@ -12184,14 +12218,7 @@ var DetailSchema3 = object({
     ]),
     time: object({ startedAt: string2(), endedAt: string2().nullable() }).nullable()
   })),
-  runs: array(object({
-    id: number2(),
-    workflowId: string2(),
-    event: string2(),
-    createdAt: string2(),
-    firstAttempt: boolean2(),
-    url: string2()
-  })),
+  runs: array(object(RunOriginFields)),
   rules: object({ checks: union([literal("all"), array(string2())]), threads: boolean2() }).nullable(),
   changes: array(_enum(CHANGE_KINDS))
 });
@@ -12199,6 +12226,7 @@ var entry = (value) => object({ key: string2(), signature: string2(), at: number
 var CacheSchema = object({
   format: literal(FORMAT),
   listing: entry(ListingSchema).nullable(),
+  runs: entry(array(RunSchema)).nullable(),
   details: array(entry(DetailSchema3)),
   logs: array(entry(string2()))
 });
@@ -12214,8 +12242,8 @@ function parseCache(text) {
   const parsed = CacheSchema.safeParse(value);
   if (!parsed.success)
     return EMPTY_CACHE;
-  const { listing, details, logs } = parsed.data;
-  return { listing, details, logs };
+  const { listing, runs, details, logs } = parsed.data;
+  return { listing, runs, details, logs };
 }
 function utf8Bytes(text) {
   const wide = text.replaceAll(/[\0-\u007F]+/g, "");
@@ -12228,8 +12256,8 @@ function utf8Bytes(text) {
 }
 var stored = (value) => utf8Bytes(JSON.stringify(JSON.stringify(value))) - 2;
 function cacheText(cache, max = CACHE_MAX_BYTES) {
-  const { listing } = cache;
-  let room = max - stored({ format: FORMAT, listing, details: [], logs: [] });
+  const { listing, runs } = cache;
+  let room = max - stored({ format: FORMAT, listing, runs, details: [], logs: [] });
   if (room < 0)
     return null;
   const fitting = (entries) => {
@@ -12245,7 +12273,7 @@ function cacheText(cache, max = CACHE_MAX_BYTES) {
   };
   const details = fitting(cache.details);
   const logs = fitting(cache.logs);
-  return JSON.stringify({ format: FORMAT, listing, details, logs });
+  return JSON.stringify({ format: FORMAT, listing, runs, details, logs });
 }
 
 // src/host/cache.ts
@@ -12256,9 +12284,11 @@ var entryOf = (key, state) => state.status === "ok" ? [{ key, signature: state.s
 function cacheOf(account) {
   const loader = sharedDetails();
   const held = loader.held();
+  const runs = sharedForge().runs(account);
   const mine = (one) => one.account.id === account.id;
   return {
     listing: entryOf(account.id, sharedForge().accounts.state(account.id))[0] ?? null,
+    runs: runs === null ? null : entryOf(account.id, runs)[0] ?? null,
     details: held.details.filter((source) => mine(source)).flatMap((source) => entryOf(source.key, loader.details.state(source.key))),
     logs: held.logs.filter(({ source }) => mine(source)).flatMap(({ source, job }) => {
       const key = logKey2(source.key, job);
@@ -12267,21 +12297,18 @@ function cacheOf(account) {
     })
   };
 }
-var stamp = ({ listing, details, logs }) => [listing, ...details, ...logs].map((one) => `${one?.key}@${one?.at}`).join(`
+var stamp = ({ listing, runs, details, logs }) => [listing, runs, ...details, ...logs].map((one) => `${one?.key}@${one?.at}`).join(`
 `);
 function restore(account, now) {
   const cache = parseCache(localStorage.getItem(cacheKey(account.id)));
-  const loader = sharedDetails();
-  const { details, logs } = loader;
-  const { listing } = cache;
+  const { details, logs } = sharedDetails();
+  const { listing, runs } = cache;
   if (listing !== null)
     sharedForge().accounts.seed(account.id, listing.value, listing.at, "");
+  if (runs !== null)
+    sharedForge().seedRuns(account.id, runs.value, runs.at);
   for (const one of cache.details)
     details.seed(one.key, one.value, one.at, one.signature);
-  if (listing !== null) {
-    const keys = new Set(cache.details.map((one) => one.key));
-    loader.keep(cachedSources(account, listing.value, keys));
-  }
   for (const one of cache.logs)
     logs.seed(one.key, { kind: "text", text: one.value }, one.at, one.signature);
   written.set(account.id, { at: now, stamp: stamp(cache) });
@@ -13157,7 +13184,7 @@ class Forge extends View {
     ].join("\x00");
   }
   wantedWorkflows({ accounts }) {
-    const listed = this.tab === "prs" ? [] : accounts.flatMap((account) => {
+    const listed = accounts.flatMap((account) => {
       const state = sharedForge().runs(account);
       const runs = state === null ? null : shownValue(state);
       return (runs ?? []).filter(pending2).map(({ workflowId }) => ({ account, workflowId }));

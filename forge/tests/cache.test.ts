@@ -10,7 +10,7 @@ import {
   utf8Bytes,
 } from "../src/core/cache";
 import type { AccountCache, Entry } from "../src/core/cache";
-import type { Detail, Listing, Mergeable, Restack, Verdict } from "../src/core/model";
+import type { Detail, Listing, Mergeable, Restack, Run, Verdict } from "../src/core/model";
 import { MAIN, REPO, gh, listing, pr, stackPr } from "./rows";
 
 const LISTING: Listing = {
@@ -81,8 +81,22 @@ const at = <V>(key: string, when: number, value: V): Entry<V> => ({
   value,
 });
 
+const RUN: Run = {
+  id: 1,
+  workflowId: "W1",
+  event: "push",
+  createdAt: "2026-12-01T10:00:00Z",
+  firstAttempt: true,
+  url: "https://run",
+  head: pr(1).key,
+  workflow: "CI",
+  state: "running",
+  updatedAt: "2026-12-01T10:05:00Z",
+};
+
 const CACHE: AccountCache = {
   listing: at("gh", 1, LISTING),
+  runs: at("gh", 1, [RUN]),
   details: [at(pr(1).key, 2, DETAIL)],
   logs: [at(`${pr(1).key}\0j1`, 3, "line 1\nline 2")],
 };
@@ -138,6 +152,21 @@ describe("parseCache", () => {
         ],
       }),
     ],
+    [
+      "a PR's size",
+      withListing({ prs: [pr(1, { size: { additions: 1, deletions: 2, files: 3 } })] }),
+    ],
+    ["rules that ask for every check", withDetail({ rules: { checks: "all", threads: false } })],
+    [
+      "when a job ran",
+      withDetail({
+        jobs: DETAIL.jobs.map((job) => ({
+          ...job,
+          time: { startedAt: "2026-12-01T10:00:00Z", endedAt: null },
+        })),
+      }),
+    ],
+    ["an account without runs", { ...CACHE, runs: null }],
     ["a restack after a merge", withListing({ restacks: [restack("merged")] })],
     ["a restack after a close", withListing({ restacks: [restack("closed")] })],
     ...VERDICTS.map((verdict): [string, AccountCache] => [
@@ -261,9 +290,12 @@ describe("cacheText", () => {
     );
   });
 
-  test("nothing when the listing alone does not fit", () => {
+  test("nothing when the listing and runs alone do not fit", () => {
     const alone = { ...EMPTY_CACHE, listing: CACHE.listing };
+    const withRuns = storedSize(cacheText({ ...alone, runs: CACHE.runs }));
     expect(cacheText(alone, base)).not.toBeNull();
-    expect(cacheText(CACHE, base - 1)).toBeNull();
+    expect(cacheText(alone, base - 1)).toBeNull();
+    expect(parseCache(cacheText(CACHE, withRuns))).toEqual({ ...CACHE, details: [], logs: [] });
+    expect(cacheText(CACHE, withRuns - 1)).toBeNull();
   });
 });

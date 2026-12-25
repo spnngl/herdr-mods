@@ -3,7 +3,7 @@ import { adapterFor } from "../core/forges/adapter";
 import { LIVE_LOG_MS, keepTail, writing } from "../core/log";
 import type { Detail, ForgeError, Job, LogResult } from "../core/model";
 import { ok } from "../core/result";
-import { logsAhead, prefetchSources } from "../core/prefetch";
+import { logsAhead, moving, prefetchSources } from "../core/prefetch";
 import { COPY_TIMEOUT, createStore, shownValue } from "../core/store";
 import type { Copy, Job as StoreJob, Store } from "../core/store";
 import { sharedForge } from "./forge";
@@ -11,8 +11,15 @@ import { herdrExec, herdrFetch } from "./herdr";
 
 /** Details kept once seen, so going back to a PR shows it at once. */
 const KEPT = 40;
-/** Loads fetched ahead at once: they never crowd out what you open. */
-const AHEAD_AT_ONCE = 2;
+/**
+ * Details fetched ahead at once, what you open not counted. GitHub takes 0.9 s
+ * for each, however many run: 27 PRs take 12.7 s two at a time, 4.5 s six.
+ */
+const DETAILS_AT_ONCE = 8;
+/** Logs fetched ahead at once: each can be megabytes. */
+const LOGS_AT_ONCE = 2;
+/** A detail whose CI is pending is fetched ahead again this often. */
+const MOVING_MAX_AGE = 2 * 60_000;
 
 /** A job whose log is shown. */
 export interface OpenLog {
@@ -44,15 +51,13 @@ export interface DetailLoader {
   /**
    * Keeps what every live copy wants loaded, `copy`'s `wanted` included, and
    * marks `copy` alive. Fetches ahead, a few at a time, the rows around each
-   * selection, the PRs each account's listing says wait on you, and the
-   * failing logs of your PRs. A detail not on screen is fetched again only
-   * once its signature changes; a log, only when refreshed.
+   * selection, what each account lists, and the failing logs of your PRs. A
+   * detail not on screen is fetched again once its signature changes, or every
+   * `MOVING_MAX_AGE` while its CI is pending; a log, only when refreshed.
    */
   poll(copy: Copy, wanted: Wanted, options: LoaderPoll): void;
   /** Fetches the detail or log under `key` again on the next poll. */
   refresh(key: string): void;
-  /** Keeps `sources` among the details seen, as if opened: the ones restored from the cache. */
-  keep(sources: readonly DetailSource[]): void;
   /** The details and logs the last poll kept. */
   held(): Held;
 }
@@ -141,13 +146,14 @@ function createDetailLoader(): DetailLoader {
     poll(copy, wanted, { now, maxAgeMs, visible }) {
       copies.set(copy, { wanted, at: now });
       for (const [other, { at }] of copies) if (now - at >= COPY_TIMEOUT) copies.delete(other);
+      const never = Number.POSITIVE_INFINITY;
       const wants = [...copies.values()].map((live) => live.wanted);
       const shown = wants.flatMap((one) => one.shown);
       kept = byKey([...shown, ...kept]).slice(0, KEPT);
       const ahead = [...wants.flatMap((one) => one.nearby), ...prefetched(), ...kept];
       const detailJobs = byKey([
         ...shown.map((source) => detailJob(source, maxAgeMs, false)),
-        ...ahead.map((source) => detailJob(source, Number.POSITIVE_INFINITY, true)),
+        ...ahead.map((source) => detailJob(source, moving(source) ? MOVING_MAX_AGE : never, true)),
       ]);
       const logsRead = [...shown, ...ahead].flatMap((source) => {
         const detail = shownValue(details.state(source.key));
@@ -168,16 +174,21 @@ function createDetailLoader(): DetailLoader {
       };
       const keys = new Set([...detailJobs, ...logJobs].map((job) => job.key));
       for (const key of refreshes.keys()) if (!keys.has(key)) refreshes.delete(key);
-      const background = visible ? AHEAD_AT_ONCE : 0;
-      details.poll(copy, detailJobs, { now, maxAgeMs, force: false, background });
-      const never = Number.POSITIVE_INFINITY;
-      logs.poll(copy, logJobs, { now, maxAgeMs: never, force: false, background });
+      details.poll(copy, detailJobs, {
+        now,
+        maxAgeMs,
+        force: false,
+        background: visible ? DETAILS_AT_ONCE : 0,
+      });
+      logs.poll(copy, logJobs, {
+        now,
+        maxAgeMs: never,
+        force: false,
+        background: visible ? LOGS_AT_ONCE : 0,
+      });
     },
     refresh(key) {
       refreshes.set(key, (refreshes.get(key) ?? 0) + 1);
-    },
-    keep(sources) {
-      kept = byKey([...kept, ...sources]).slice(0, KEPT);
     },
     held: () => held,
   };

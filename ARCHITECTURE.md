@@ -50,15 +50,16 @@ logs, and the writes it offers. The row under the pointer gets its detail
 the same way, to grow in place (`core/grown.ts`). Why a PR cannot merge is worked
 out from both (`core/blockers.ts`). The Actions tab (`core/runs.ts`) groups
 the workflow runs by the PR or branch of the listings whose head they ran on
-(`Adapter.runs`, `null` where a forge has none yet), read only while a
-visible copy shows it; a row's target is that PR or branch. How long CI takes
-(`core/stats.ts`) comes from the detail's jobs and runs; when it will be done,
-from the past runs of each pending workflow (`Adapter.pastRuns`,
-`host/history.ts`), read again every 6 h. Details are also fetched ahead, two at a
-time and only while Herdr is visible (`core/prefetch.ts`): the rows around
-each selection, the PRs that wait on you or are assigned to you, and the
-failing job logs of your PRs (which the Fix CI prompt then reuses). A
-detail not selected is read again only when its PR changed; a log, only
+(`Adapter.runs`, `null` where a forge has none yet), read ahead every 5 min,
+and as often as the listings while a visible copy shows it; a row's target is
+that PR or branch. How long CI takes (`core/stats.ts`) comes from the detail's
+jobs and runs; when it will be done, from the past runs of each pending
+workflow (`Adapter.pastRuns`, `host/history.ts`), read again every 6 h.
+Details are also fetched ahead, eight at a time and only while Herdr is visible (`core/prefetch.ts`): the rows around
+each selection, then up to 60 PRs and branches per account, those that wait on
+you first, and the failing job logs of your PRs (which the Fix CI prompt then
+reuses). A detail not on screen is read again when its PR changed, or every
+2 min while its CI is pending, which its PR does not show; a log, only
 on `r`, or every 15 s while its job is queued or running. A key press → an `Action` (`core/actions.ts`: armed, running,
 done or failed) → host runs it (a forge write, or a checkout and agent
 handoff in a space) → refresh.
@@ -80,8 +81,8 @@ handoff in a space) → refresh.
 - What forge last showed is cached in `localStorage`, one value per account
   (`core/cache.ts`, `host/cache.ts`): restored at start, shown while each
   account loads again, written at most once a minute, one account per tick.
-  Restored details of PRs and branches still listed stay among the 40 kept,
-  so a restart does not shrink the cache. A value this build cannot parse is no cache.
+  It holds the listing, the runs, then the details and logs that fit. A value
+  this build cannot parse is no cache.
 - A token lives in module memory only, and is redacted from every error.
 - Forge text (titles, bodies, comments, logs) is data. An agent prompt says
   so, and forbids pushing, posting or resolving unless asked. A fork's PR
