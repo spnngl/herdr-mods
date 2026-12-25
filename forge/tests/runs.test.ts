@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { grownView } from "../src/core/grown";
 import { spaceRepos } from "../src/core/git";
 import { branchKey, prKey } from "../src/core/model";
 import type { CiState, ForgeError, Run } from "../src/core/model";
@@ -9,9 +8,9 @@ import { latestRuns, runsView } from "../src/core/runs";
 import type { RunsState } from "../src/core/runs";
 import { NO_HISTORY } from "../src/core/stats";
 import { targetOf } from "../src/core/target";
-import type { ListInput, SpaceInput } from "../src/core/view";
+import type { CiRow, ListInput, SpaceInput } from "../src/core/view";
 import { account } from "./accounts";
-import { MAIN, NOW, REPO, detailIn, fetched, gh, listing, pr } from "./rows";
+import { MAIN, NOW, REPO, detailIn, fetched, gh, listing, pr, prRow } from "./rows";
 
 const PR1 = prKey(gh.id, REPO, 1);
 const ON_MAIN = branchKey(MAIN.ref);
@@ -51,7 +50,7 @@ const ERROR: ForgeError = { kind: "rate_limited" };
 const failed = <T>(last: T | null) =>
   ({ status: "error", error: ERROR, last, failures: 1, retryAt: NOW, signature: "" }) as const;
 
-const onFeature: SpaceInput = {
+const spaceOn = (branch: string): SpaceInput => ({
   id: "s1",
   name: "space s1",
   repos: ok(
@@ -59,14 +58,14 @@ const onFeature: SpaceInput = {
       {
         top: "/repo",
         remotes: [{ name: "origin", url: "git@github.com:org/repo.git" }],
-        head: { branch: "feature", upstream: { remote: "origin", branch: "feature" } },
+        head: { branch, upstream: { remote: "origin", branch } },
         defaults: [],
         sshHosts: {},
       },
       [gh],
     ),
   ),
-};
+});
 
 const INPUT: ListInput = {
   accounts: [{ account: gh, state: fetched(listing([pr(1)], [MAIN])), busy: false }],
@@ -83,7 +82,7 @@ const INPUT: ListInput = {
 const noPast = () => NO_HISTORY;
 
 const view = (runs: readonly Run[], input: Partial<ListInput> = {}) =>
-  runsView({ ...INPUT, ...input }, () => read(runs), noPast);
+  runsView({ ...INPUT, ...input }, () => read(runs), noPast, true);
 const ids = (runs: readonly Run[], input: Partial<ListInput> = {}) =>
   view(runs, input).rows.map((row) => row.id);
 
@@ -136,86 +135,158 @@ const times = (createdAt: string, updatedAt: string) => ({
   updatedAt: `2026-12-02T${updatedAt}:00Z`,
 });
 
-const notes = (state: RunsState | null) => runsView(INPUT, () => state, noPast).notes;
+const notes = (state: RunsState | null) => runsView(INPUT, () => state, noPast, true).notes;
+
+const ON_PR1 = `ci:gh:${PR1}`;
+const ON_BRANCH = `ci:gh:${ON_MAIN}`;
+
+const rowOf = (runs: readonly Run[], input: Partial<ListInput> = {}): CiRow => {
+  const [row] = view(runs, input).rows;
+  if (row?.kind !== "ci") throw new Error("no row");
+  return row;
+};
 
 describe("runsView", () => {
-  test("sorts by state, failures first, and leaves empty sections out", () => {
-    const all = view(STATES.map((state, i) => run(i, { state })));
+  test("has a row per PR or branch, in the section of its worst workflow", () => {
+    const heads = STATES.map((_, i) => pr(i + 1));
+    const all = view(
+      STATES.map((state, i) => run(i, { state, head: prKey(gh.id, REPO, i + 1) })),
+      { accounts: [{ account: gh, state: fetched(listing(heads)), busy: false }] },
+    );
     expect(all.sections.map(({ title, rows }) => [title, rows.length])).toEqual([
       ["Failed", 1],
       ["Running", 1],
       ["Waiting", 2],
       ["Canceled", 1],
-      ["Passed", 1],
-      ["Skipped", 2],
+      ["Passed", 3],
     ]);
     expect(all.rows).toEqual(all.sections.flatMap((section) => section.rows));
-    expect(view([run(1)]).sections.map((section) => section.id)).toEqual(["passed"]);
+    const together = view(STATES.map((state, i) => run(i, { state })));
+    expect(together.sections.map(({ id, rows }) => [id, rows.length])).toEqual([["failed", 1]]);
   });
 
-  test("puts the newest first: by its end once done, by its start before", () => {
+  test("lists the workflows of a head worst first, then by name", () => {
+    const { workflows, ci } = rowOf([
+      run(1, { workflow: "b", state: "success" }),
+      run(2, { workflow: "a", state: "success" }),
+      run(3, { workflow: "s", state: "skipped" }),
+      run(4, { workflow: "c", state: "canceled" }),
+      run(5, { workflow: "m", state: "manual" }),
+      run(6, { workflow: "q", state: "queued" }),
+      run(7, { workflow: "r", state: "running" }),
+    ]);
+    expect(workflows.map(({ name }) => name).join("")).toBe("rqmcabs");
+    expect(ci).toBe("running");
+  });
+
+  test("tells two events of a workflow apart", () => {
+    const { workflows } = rowOf([
+      run(1, { workflow: "ci" }),
+      run(2, { workflow: "ci", event: "push" }),
+      run(3, { workflow: "lint" }),
+    ]);
+    expect(workflows.map(({ name }) => name)).toEqual(["ci (pull request)", "ci (push)", "lint"]);
+  });
+
+  test("puts the newest first, by when its worst workflows moved", () => {
+    const both = (one: Partial<Run>, two: Partial<Run>) =>
+      ids([run(1, one), run(2, { head: ON_MAIN, ...two })]);
     const early = times("08:00", "11:50");
     const late = times("09:00", "11:30");
-    expect(ids([run(1, late), run(2, early)])).toEqual(["run:gh:2", "run:gh:1"]);
+    expect(both(late, early)).toEqual([ON_BRANCH, ON_PR1]);
     const running = { state: "running" } as const;
-    expect(ids([run(1, { ...early, ...running }), run(2, { ...late, ...running })])).toEqual([
-      "run:gh:2",
-      "run:gh:1",
-    ]);
-    expect(view([run(1, early)]).rows[0]).toMatchObject({ age: "10m" });
-    expect(view([run(1, { ...early, ...running })]).rows[0]).toMatchObject({ age: "4h" });
+    expect(both({ ...early, ...running }, { ...late, ...running })).toEqual([ON_BRANCH, ON_PR1]);
+    expect(rowOf([run(1, early)]).age).toBe("10m");
+    expect(rowOf([run(1, { ...early, ...running })]).age).toBe("4h");
+    const failure = { state: "failure" } as const;
+    const failures = [run(1, { ...late, ...failure }), run(2, { ...early, ...failure }), run(3)];
+    expect(rowOf(failures).age).toBe("10m");
+    const swapped = [run(1, { ...early, ...failure }), run(2, { ...late, ...failure })];
+    expect(rowOf(swapped).age).toBe("10m");
+    expect(rowOf([run(1, { ...late, ...failure }), run(2, early)]).age).toBe("30m");
   });
 
-  test("names the PR or the branch it ran on, and the spaces there", () => {
+  test("names the PR or the branch, and the spaces there", () => {
     const { rows } = view([run(1), run(2, { head: ON_MAIN, event: "push" })], {
-      spaces: [onFeature],
+      spaces: [spaceOn("feature")],
     });
     expect(rows).toEqual([
       {
-        kind: "run",
-        id: "run:gh:1",
+        kind: "ci",
+        id: ON_PR1,
         key: PR1,
-        run: 1,
         repo: "org/repo",
-        workflow: "w1",
         subject: "#1 Title 1",
-        event: "pull_request",
         ci: "success",
-        url: "https://run/1",
+        url: "https://github.com/org/repo/pull/1",
         age: "1h",
-        time: "took 1h",
-        progress: null,
+        summary: "1 passed · took 1h",
+        workflows: [{ run: 1, name: "w1", state: "success", time: "took 1h", progress: null }],
         spaces: [{ id: "s1", name: "space s1" }],
       },
-      expect.objectContaining({ id: "run:gh:2", subject: "main", event: "push", spaces: [] }),
+      expect.objectContaining({ id: ON_BRANCH, subject: "main", url: MAIN.url, spaces: [] }),
     ]);
   });
 
-  test("says when a pending run should be done, from its account's past runs", () => {
+  test("names the spaces on a branch", () => {
+    const spaces = [spaceOn("main")];
+    expect(rowOf([run(1, { head: ON_MAIN })], { spaces }).spaces).toEqual([
+      { id: "s1", name: "space s1" },
+    ]);
+  });
+
+  test("says when pending workflows should be done, from their account's past runs", () => {
     const past = Array.from({ length: 5 }, () => ({ event: "pull_request", ms: 3 * 3_600_000 }));
-    const shown = runsView(
-      INPUT,
-      () => read([run(1, { state: "running" }), run(2, { state: "queued" })]),
-      (of) => (id) => (of.id === gh.id && id === "W1" ? past : null),
-    );
-    expect(shown.rows).toMatchObject([
-      { run: 1, time: "done in 1h", progress: 2 / 3 },
-      { run: 2, time: null, progress: null },
+    const shown = (states: readonly CiState[]) =>
+      runsView(
+        INPUT,
+        () => read(states.map((state, i) => run(i + 1, { state }))),
+        (of) => (id) => (of.id === gh.id && id === "W1" ? past : null),
+        true,
+      ).rows;
+    expect(shown(["running", "success"])).toMatchObject([
+      {
+        summary: "1 running, 1 passed · done in 1h",
+        workflows: [
+          { run: 1, time: "done in 1h", progress: 2 / 3 },
+          { run: 2, time: "took 1h", progress: null },
+        ],
+      },
+    ]);
+    // One of them cannot be told, so neither can the whole.
+    expect(shown(["running", "queued"])).toMatchObject([
+      { summary: "1 running, 1 queued", workflows: [{ run: 1 }, { run: 2, time: null }] },
     ]);
   });
 
-  test("drops a run whose PR left the listing", () => {
+  test("folds what passed, until unfolded or filtered", () => {
+    const runs = [run(1), run(2, { head: ON_MAIN, state: "failure" })];
+    const shown = (unfolded: boolean, filter = "") =>
+      runsView({ ...INPUT, filter }, () => read(runs), noPast, unfolded);
+    expect(shown(false).rows.map((row) => row.id)).toEqual([ON_BRANCH]);
+    expect(shown(false).sections.map(({ id, fold }) => [id, fold])).toEqual([
+      ["failed", null],
+      ["passed", { folded: true, count: 1 }],
+    ]);
+    expect(shown(true).rows.map((row) => row.id)).toEqual([ON_BRANCH, ON_PR1]);
+    expect(shown(true).sections[1]?.fold).toEqual({ folded: false, count: 1 });
+    expect(shown(false, "title").rows.map((row) => row.id)).toEqual([ON_PR1]);
+    expect(shown(false, "title").sections[0]?.fold).toBeNull();
+    expect(shown(false, " ").rows).toHaveLength(1);
+  });
+
+  test("drops a head that left the listing", () => {
     expect(ids([run(1, { head: prKey(gh.id, REPO, 9) })])).toEqual([]);
   });
 
   test.each([
-    ["ORG/", ["run:gh:1", "run:gh:2"]],
-    [" title 1 ", ["run:gh:1"]],
-    ["#1", ["run:gh:1"]],
-    ["feature", ["run:gh:1"]],
-    ["me", ["run:gh:1"]],
-    ["w2", ["run:gh:2"]],
-    ["main", ["run:gh:2"]],
+    ["ORG/", [ON_PR1, ON_BRANCH]],
+    [" title 1 ", [ON_PR1]],
+    ["#1", [ON_PR1]],
+    ["feature", [ON_PR1]],
+    ["me", [ON_PR1]],
+    ["w2", [ON_BRANCH]],
+    ["main", [ON_BRANCH]],
     ["nothing", []],
   ])("filters by %p", (filter, kept) => {
     expect(ids([run(1), run(2, { head: ON_MAIN })], { filter })).toEqual(kept);
@@ -229,99 +300,65 @@ describe("runsView", () => {
   });
 
   test("keeps the last runs beside a failure", () => {
-    const shown = runsView(INPUT, () => failed([run(1)]), noPast);
+    const shown = runsView(INPUT, () => failed([run(1)]), noPast, true);
     expect(shown.rows).toHaveLength(1);
     expect(shown.notes).toEqual(["gh: rate limited"]);
   });
 
   test("names every account without runs in one line, but the hidden ones", () => {
-    const other = (id: string) => ({ ...INPUT.accounts[0], account: account(id) });
     const accounts = ["a", "b", "c"].map((id) => ({
-      ...other(id),
+      account: account(id),
       state: fetched(listing([])),
       busy: false,
     }));
     const hidden = new Set([account("b").id]);
-    const shown = runsView({ ...INPUT, accounts, hidden }, () => null, noPast);
+    const shown = runsView({ ...INPUT, accounts, hidden }, () => null, noPast, true);
     expect(shown.notes).toEqual(["a, c: GitHub only for now."]);
     expect(shown.accounts.map((chip) => chip.hidden)).toEqual([false, true, false]);
   });
 
+  test("keeps the runs of an account whose listing failed since", () => {
+    const accounts = [{ account: gh, state: failed(listing([pr(1)])), busy: false }];
+    expect(ids([run(1)], { accounts })).toEqual([ON_PR1]);
+  });
+
+  test("waits for the runs while the listing loads", () => {
+    const accounts = [{ account: gh, state: { status: "loading" } as const, busy: false }];
+    const shown = runsView({ ...INPUT, accounts }, () => ({ status: "loading" }), noPast, true);
+    expect(shown.notes).toEqual(["gh: reading runs…"]);
+  });
+
   test("does not wait for the runs of an account whose listing failed", () => {
     const accounts = [{ account: gh, state: failed(null), busy: false }];
-    expect(runsView({ ...INPUT, accounts }, () => ({ status: "loading" }), noPast).notes).toEqual(
-      [],
-    );
+    const shown = runsView({ ...INPUT, accounts }, () => ({ status: "loading" }), noPast, true);
+    expect(shown.notes).toEqual([]);
   });
 });
 
-const rowOf = (fields: Partial<Run>) => {
-  const [row] = view([run(1, fields)]).rows;
-  if (row === undefined) throw new Error("no row");
-  return row;
-};
-
-const job = (id: number, runId: number, state: CiState) => ({
-  id: String(id),
-  name: `j${id}`,
-  group: null,
-  state,
-  url: "",
-  time: null,
-  control: { kind: "run", repo: REPO, runId, jobId: id, playable: false } as const,
-});
-
-describe("a run's row", () => {
-  test("stands for its PR, or its branch", () => {
-    expect(targetOf(INPUT.accounts, rowOf({}))).toMatchObject({
+describe("a row's target and detail", () => {
+  test("are its PR's", () => {
+    const row = rowOf([run(1)]);
+    expect(targetOf(INPUT.accounts, row)).toMatchObject({
       key: PR1,
       subject: { kind: "pr", pr: { number: 1 } },
     });
-    expect(targetOf(INPUT.accounts, rowOf({ head: ON_MAIN }))).toMatchObject({
+    expect(detailIn(INPUT.accounts, row, NOW)).toEqual(detailIn(INPUT.accounts, prRow(1), NOW));
+  });
+
+  test("or its branch's", () => {
+    const row = rowOf([run(1, { head: ON_MAIN })]);
+    expect(targetOf(INPUT.accounts, row)).toMatchObject({
       key: ON_MAIN,
       subject: { kind: "branch", branch: MAIN },
     });
-  });
-
-  test("has its own detail", () => {
-    expect(detailIn(INPUT.accounts, rowOf({}), NOW)).toEqual({
-      title: "w1",
+    expect(detailIn(INPUT.accounts, row, NOW)).toEqual({
+      title: "main",
       ref: "org/repo",
-      url: "https://run/1",
+      url: MAIN.url,
       facts: [
-        { label: "For", value: "#1 Title 1" },
-        { label: "Event", value: "pull request" },
         { label: "CI", value: "success" },
         { label: "Spaces", value: "none" },
-        { label: "Updated", value: "1h" },
       ],
     });
-  });
-
-  test("grows to count its own jobs", () => {
-    const jobs = [job(1, 1, "failure"), job(2, 1, "success"), job(3, 2, "failure")];
-    const detail = {
-      body: null,
-      discussions: [],
-      jobs,
-      runs: [],
-      rules: null,
-      changes: [],
-    };
-    expect(grownView(rowOf({}), null, detail, NO_HISTORY, NOW)).toEqual({
-      bar: [
-        { state: "failure", count: 1 },
-        { state: "success", count: 1 },
-      ],
-      lines: [
-        { text: "1 failed (j1), 1 passed", tone: "bad" },
-        { text: "pull request · org/repo", tone: "muted" },
-      ],
-    });
-    expect(grownView(rowOf({}), null, null, NO_HISTORY, NOW)?.lines[0]?.text).toBe("Loading…");
-    const others = { ...detail, jobs: [job(3, 2, "failure")] };
-    expect(grownView(rowOf({}), null, others, NO_HISTORY, NOW)?.lines[0]?.text).toBe("No job ran");
-    const started = rowOf({ state: "running" });
-    expect(grownView(started, null, others, NO_HISTORY, NOW)?.lines[0]?.text).toBe("No job yet");
   });
 });

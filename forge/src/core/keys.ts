@@ -1,15 +1,15 @@
-import { JOB_ORDER, jobActions, mergeAction } from "./actions";
-import type { Action, ActionState, Offers } from "./actions";
+import { JOB_ORDER, jobActions, mergeAction, runActions } from "./actions";
+import type { Action, ActionState, JobActions, Offers } from "./actions";
 import { prOf } from "./target";
 import type { Target } from "./target";
-import type { JobView } from "./detail";
+import type { JobView, Stop } from "./detail";
 import { CHANGE_COMMAND } from "./keymap";
 import type { Command, Keys } from "./keymap";
 import type { Job, PrKey } from "./model";
 import type { PromptKind } from "./prompts";
 import type { Row } from "./view";
 
-/** Where the keys go. In the detail pane, up and down move through the jobs. */
+/** Where the keys go. In the detail pane, up and down move through the checks. */
 export type KeyFocus = "list" | "detail";
 
 /** The open log, as the keys see it. */
@@ -36,9 +36,11 @@ export interface KeyState {
   /** The highlighted prompt while the agent menu is open. */
   readonly menu: number | null;
   readonly selected: Row | null;
-  /** The detail pane's jobs, in their shown order. */
-  readonly jobs: readonly JobView[];
-  /** The job the detail pane's cursor is on. */
+  /** The list has a section that folds: what passed, in the Actions tab. */
+  readonly folds: boolean;
+  /** The detail pane's checks, in their shown order. */
+  readonly stops: readonly Stop[];
+  /** The `Stop.id` the detail pane's cursor is on. */
   readonly cursor: string | null;
   /** The selected row's jobs, as last fetched. */
   readonly fetched: readonly Job[];
@@ -81,6 +83,8 @@ export type KeyCommand =
   | { readonly kind: "comment" }
   | { readonly kind: "open"; readonly url: string }
   | { readonly kind: "pick_job"; readonly job: JobView }
+  /** Folds or opens a group of checks: its `toggle`. */
+  | { readonly kind: "toggle"; readonly id: string }
   | { readonly kind: "copy"; readonly text: string }
   | { readonly kind: "reload_log" }
   | { readonly kind: "enter_detail" }
@@ -89,6 +93,8 @@ export type KeyCommand =
   | { readonly kind: "refresh" }
   /** Folds or unfolds the stack whose bottom PR is `root`; the selection moves to `row`. */
   | { readonly kind: "fold"; readonly root: PrKey; readonly row: string }
+  /** Folds or opens the list's section that folds. */
+  | { readonly kind: "fold_section" }
   | { readonly kind: "filter" }
   /** The other tab: PRs, or Actions. */
   | { readonly kind: "view" }
@@ -134,11 +140,11 @@ const digit = (key: string): number => (key.length === 1 ? Number(key) - 1 : -1)
 const clamp = (index: number, delta: number, size: number): number =>
   Math.min(Math.max(index + delta, 0), size - 1);
 
-/** Start, re-run and cancel on a job. A job key with nothing to do still counts as used. */
-const jobKey = (key: string, job: Job, state: KeyState): KeyCommand | "used" | null => {
+/** Start, re-run and cancel on a job or a run. Their keys with nothing to do still count as used. */
+const jobKey = (key: string, actions: JobActions, state: KeyState): KeyCommand | "used" | null => {
   const kind = JOB_ORDER.find((command) => is(state, command, key));
   if (state.target === null || kind === undefined) return null;
-  const action = jobActions(job)[kind];
+  const action = actions[kind];
   return action === null ? "used" : { kind: "press", action };
 };
 
@@ -161,21 +167,30 @@ const logKey = (key: string, log: LogKeys, state: KeyState): KeyCommand | "used"
   if (is(state, "browser", key)) return { kind: "open", url: log.job.url };
   if (is(state, "refresh", key)) return { kind: "reload_log" };
   if (is(state, "left", key)) return { kind: "back", step: "close_log" };
-  return jobKey(key, log.job, state);
+  return jobKey(key, jobActions(log.job), state);
 };
 
-/** Keys while the detail pane has the keyboard: the moves go through the jobs. */
+/** Keys while the detail pane has the keyboard: the moves go through the checks. */
 const detailKey = (key: string, selected: Row, state: KeyState): KeyCommand | "used" | null => {
-  const { jobs } = state;
-  const at = jobs.findIndex((job) => job.id === state.cursor);
-  const cursor = jobs[at] ?? null;
+  const { stops } = state;
+  const at = stops.findIndex((stop) => stop.id === state.cursor);
+  const cursor = stops[at];
   const delta = moveBy(key, state);
   if (delta !== null)
-    return { kind: "cursor", id: jobs[clamp(at, delta, jobs.length)]?.id ?? null };
-  if (is(state, "open", key) && cursor !== null) return { kind: "pick_job", job: cursor };
-  if (is(state, "browser", key)) return { kind: "open", url: cursor?.url ?? selected.url };
-  const job = state.fetched.find((fetched) => fetched.id === cursor?.id);
-  return job === undefined ? null : jobKey(key, job, state);
+    return { kind: "cursor", id: stops[clamp(at, delta, stops.length)]?.id ?? null };
+  const opens = is(state, "open", key);
+  const browses = is(state, "browser", key);
+  if (cursor === undefined) return browses ? { kind: "open", url: selected.url } : null;
+  if (cursor.kind === "group") {
+    const { group } = cursor;
+    if (opens) return { kind: "toggle", id: group.toggle };
+    if (browses) return { kind: "open", url: group.run?.url ?? selected.url };
+    return jobKey(key, runActions(group), state);
+  }
+  if (opens) return { kind: "pick_job", job: cursor.job };
+  if (browses) return { kind: "open", url: cursor.job.url };
+  const job = state.fetched.find((fetched) => fetched.id === cursor.id);
+  return job === undefined ? null : jobKey(key, jobActions(job), state);
 };
 
 /** The writes on the selected row: approve, merge, change, check out, agent menu, delete branch, mark read, comment. */
@@ -236,6 +251,7 @@ const listKey = (key: string, state: KeyState): KeyCommand | null => {
   const stack = selected?.kind === "pr" ? selected.stack : null;
   if (is(state, "fold", key) && stack !== null && stack.rootRow !== null)
     return { kind: "fold", root: stack.root, row: stack.rootRow };
+  if (is(state, "fold", key) && state.folds) return { kind: "fold_section" };
   if (is(state, "filter", key)) return { kind: "filter" };
   if (is(state, "view", key)) return { kind: "view" };
   if (key === "0") return { kind: "accounts", index: null };

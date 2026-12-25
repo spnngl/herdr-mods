@@ -1,4 +1,5 @@
-import { branchKey, byCiRank, ciState, rollupCi } from "./model";
+import { countsText } from "./grown";
+import { branchKey, byCiRank, ciState, rollupCi, workflowLabel } from "./model";
 import type {
   Account,
   BranchCi,
@@ -11,10 +12,12 @@ import type {
   Job,
   JobTime,
   PullRequest,
+  RunOrigin,
   Verdict,
 } from "./model";
 import { sorted } from "./sorted";
-import { runJobs } from "./stats";
+import { ciText } from "./stats";
+import type { HistoryOf } from "./stats";
 import type { EntryState } from "./store";
 import type { Target } from "./target";
 import { age, describeError } from "./view";
@@ -73,11 +76,20 @@ export interface JobView {
 }
 
 export interface JobGroup {
+  /** The same after a refresh, and never a job's. */
+  readonly id: string;
   /** The workflow or app; "Other" for commit statuses. */
   readonly name: string;
   readonly state: CiState;
   readonly jobs: readonly JobView[];
+  /** The jobs behind `jobs`: what its writes act on. */
+  readonly members: readonly Job[];
+  /** Its workflow run; `null` for other checks, or where forge does not read runs. */
+  readonly run: RunOrigin | null;
 }
+
+/** The `JobGroup.id` of a workflow run. */
+export const runGroupId = (run: number): string => `run:${run}`;
 
 const OTHER = "Other";
 
@@ -91,9 +103,12 @@ const jobView = (job: Job): JobView => ({
 });
 
 /** `members` is never empty: a group exists for its jobs. */
-function jobGroup(name: string, members: readonly Job[]): JobGroup {
+function jobGroup(name: string, members: readonly Job[], run: RunOrigin | null): JobGroup {
   return {
+    id: run === null ? `group:${name}` : runGroupId(run.id),
     name,
+    run,
+    members,
     state: rollupCi(members.map((job) => job.state)) ?? "neutral",
     jobs: sorted(
       members.map(jobView),
@@ -105,22 +120,38 @@ function jobGroup(name: string, members: readonly Job[]): JobGroup {
 /** Groups already made, by the jobs they show: a render must not sort them again. */
 const grouped = new WeakMap<readonly Job[], JobGroup[]>();
 
-/** Jobs by group, worst first in each; groups worst first, commit statuses last. */
-export function jobGroups(jobs: readonly Job[]): JobGroup[] {
+/**
+ * Jobs by group, a workflow's runs apart, worst first in each; groups worst
+ * first, commit statuses last. `runs` are those of the same detail.
+ */
+export function jobGroups({ jobs, runs }: Pick<Detail, "jobs" | "runs">): JobGroup[] {
   const known = grouped.get(jobs);
   if (known !== undefined) return known;
-  const byGroup = new Map<string, Job[]>();
+  const origins = new Map(runs.map((run) => [run.id, run]));
+  const byGroup = new Map<
+    string,
+    { readonly name: string; readonly run: RunOrigin | null; readonly members: Job[] }
+  >();
   const statuses: Job[] = [];
   for (const job of jobs) {
-    const group = job.group === null ? statuses : byGroup.get(job.group);
-    if (group !== undefined) group.push(job);
-    else if (job.group !== null) byGroup.set(job.group, [job]);
+    if (job.group === null) {
+      statuses.push(job);
+      continue;
+    }
+    const run = job.control.kind === "run" ? (origins.get(job.control.runId) ?? null) : null;
+    const key = `${job.group}\0${run?.id ?? ""}`;
+    const group = byGroup.get(key);
+    if (group === undefined) byGroup.set(key, { name: job.group, run, members: [job] });
+    else group.members.push(job);
   }
+  const names = [...byGroup.values()].map((group) => group.name);
   const groups = sorted(
-    [...byGroup].map(([name, members]) => jobGroup(name, members)),
+    [...byGroup.values()].map(({ name, run, members }) =>
+      jobGroup(run === null ? name : workflowLabel(name, run.event, names), members, run),
+    ),
     (a, b) => byCiRank(a.state, b.state) || a.name.localeCompare(b.name),
   );
-  const made = statuses.length === 0 ? groups : [...groups, jobGroup(OTHER, statuses)];
+  const made = statuses.length === 0 ? groups : [...groups, jobGroup(OTHER, statuses, null)];
   grouped.set(jobs, made);
   return made;
 }
@@ -204,6 +235,47 @@ export function discussionViews(
   });
 }
 
+const PASSED: ReadonlySet<CiState> = new Set(["success", "skipped", "neutral"]);
+
+/** A block of checks: one that passed is folded until opened, another open until folded. */
+export interface GroupView extends JobGroup {
+  readonly folded: boolean;
+  /** What `expanded` holds once it was folded or opened by hand. */
+  readonly toggle: string;
+  /** `1 failed, 6 passed`. */
+  readonly counts: string;
+  /** `pull request · took 12m · waited 11m`; `null` without a run. */
+  readonly facts: string | null;
+}
+
+/** The `expanded` id that opens a group that passed. */
+export const openId = (group: string): string => `open:${group}`;
+/** The `expanded` id that folds a group that did not. */
+export const shutId = (group: string): string => `shut:${group}`;
+
+function groupView(
+  group: JobGroup,
+  detail: Detail,
+  expanded: ReadonlySet<string>,
+  past: HistoryOf,
+  now: number,
+): GroupView {
+  const { id, run, state, members } = group;
+  const passed = PASSED.has(state);
+  const toggle = passed ? openId(id) : shutId(id);
+  const times = run === null ? null : ciText(detail, run.id, past, now);
+  return {
+    ...group,
+    folded: passed !== expanded.has(toggle),
+    toggle,
+    counts: countsText(members),
+    facts:
+      run === null
+        ? null
+        : [run.event.replaceAll("_", " "), ...(times === null ? [] : [times])].join(" · "),
+  };
+}
+
 /** The fetched part of the detail pane. */
 export type ExtraView =
   /** An inbox item: nothing to fetch. */
@@ -214,67 +286,58 @@ export type ExtraView =
       readonly kind: "ok";
       readonly body: string | null;
       readonly discussions: readonly DiscussionView[];
-      readonly groups: readonly JobGroup[];
-      /** The one line that stands for the checks while nothing needs a look; `null` lists them. */
-      readonly checks: string | null;
+      readonly groups: readonly GroupView[];
       /** Why this is an older answer: the last fetch failed. */
       readonly stale: string | null;
     };
 
-/** The `expanded` id that lists checks that all passed. */
-export const CHECKS_ID = "checks";
-
-const PASSED: ReadonlySet<CiState> = new Set(["success", "skipped", "neutral"]);
-
-const checks = (count: number): string => (count === 1 ? "1 check" : `${count} checks`);
-
-/** "All 14 checks passed", or `null` while a check failed, runs, or waits. */
-export function passedChecks(jobs: readonly Job[]): string | null {
-  if (jobs.length === 0 || !jobs.every((job) => PASSED.has(job.state))) return null;
-  const passed = jobs.filter((job) => job.state === "success").length;
-  if (passed === jobs.length)
-    return passed === 1 ? "1 check passed" : `All ${passed} checks passed`;
-  return `${checks(passed)} passed, ${jobs.length - passed} skipped`;
-}
-
 const shown = (
   detail: Detail,
-  jobs: readonly Job[],
   expanded: ReadonlySet<string>,
+  past: HistoryOf,
   now: number,
   stale: ForgeError | null,
 ): ExtraView => ({
   kind: "ok",
   body: detail.body,
   discussions: discussionViews(detail.discussions, expanded, now),
-  groups: jobGroups(jobs),
-  checks: expanded.has(CHECKS_ID) ? null : passedChecks(jobs),
+  groups: jobGroups(detail).map((group) => groupView(group, detail, expanded, past, now)),
   stale: stale === null ? null : describeError(stale),
 });
 
-/** `state` is `null` for a row with no detail to fetch; `run` lists only that run's jobs. */
+/** `state` is `null` for a row with no detail to fetch. */
 export function extraView(
   state: EntryState<Detail, ForgeError> | null,
   expanded: ReadonlySet<string>,
+  past: HistoryOf,
   now: number,
-  run: number | null = null,
 ): ExtraView {
   if (state === null) return { kind: "none" };
   switch (state.status) {
     case "loading":
       return { kind: "loading" };
     case "ok":
-      return shown(state.value, runJobs(state.value.jobs, run), expanded, now, null);
+      return shown(state.value, expanded, past, now, null);
     case "error":
       return state.last === null
         ? { kind: "error", message: describeError(state.error) }
-        : shown(state.last, runJobs(state.last.jobs, run), expanded, now, state.error);
+        : shown(state.last, expanded, past, now, state.error);
     default:
       state satisfies never;
       throw new Error("unknown detail state");
   }
 }
 
-/** The jobs in the order the pane lists them: what up and down move through. */
-export const jobOrder = (view: ExtraView): JobView[] =>
-  view.kind === "ok" && view.checks === null ? view.groups.flatMap((group) => group.jobs) : [];
+/** A line of the pane the keyboard stops on. */
+export type Stop =
+  | { readonly kind: "group"; readonly id: string; readonly group: GroupView }
+  | { readonly kind: "job"; readonly id: string; readonly job: JobView };
+
+/** The groups and their jobs, but the folded ones, as the pane lists them: what up and down move through. */
+export const stopsOf = (view: ExtraView): Stop[] =>
+  view.kind === "ok"
+    ? view.groups.flatMap((group): Stop[] => [
+        { kind: "group", id: group.id, group },
+        ...(group.folded ? [] : group.jobs).map((job): Stop => ({ kind: "job", id: job.id, job })),
+      ])
+    : [];

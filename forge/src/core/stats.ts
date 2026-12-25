@@ -231,15 +231,25 @@ export function runProgress(run: Run, past: HistoryOf, now: number): number | nu
   return elapsed / (elapsed + left.high);
 }
 
-/** How long a listed run took, or when it should be done; `null` when it cannot be told. */
-export function runTime(run: Run, past: HistoryOf, now: number): string | null {
-  if (pending(run)) {
-    const left = runLeft(run, past, now);
-    return left === null ? null : `done ${leftText(left)}`;
-  }
+/** How long an ended run took; none when its dates do not say. */
+function runMs(run: Run): number[] {
   // It waits for someone, or was re-run: its dates are not its run time.
-  if (run.state === "manual" || !run.firstAttempt) return null;
+  if (run.state === "manual" || !run.firstAttempt) return [];
   const took = Date.parse(run.updatedAt) - Date.parse(run.createdAt);
   // GitHub fails a run nobody approved after 30 days: that long, it waited for someone.
-  return took < DAY ? `took ${span(took)}` : null;
+  return took < DAY ? [took] : [];
+}
+
+/**
+ * When the pending ones of `runs` should be done, else how long the longest
+ * took; `null` when it cannot be told.
+ */
+export function runsTime(runs: readonly Run[], past: HistoryOf, now: number): string | null {
+  const unfinished = runs.filter(pending);
+  if (unfinished.length > 0) {
+    const left = allLeft(unfinished, past, now);
+    return left === null ? null : `done ${leftText(left)}`;
+  }
+  const took = longest(runs.flatMap(runMs));
+  return took === null ? null : `took ${span(took)}`;
 }

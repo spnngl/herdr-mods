@@ -48,10 +48,10 @@ same one, and a restart posts nothing old. The selected row → its target
 (`core/target.ts`: account, PR, branch or inbox item) → its detail and job
 logs, and the writes it offers. The row under the pointer gets its detail
 the same way, to grow in place (`core/grown.ts`). Why a PR cannot merge is worked
-out from both (`core/blockers.ts`). The Actions tab (`core/runs.ts`) lists
-the workflow runs on the heads of each listing's PRs and branches
+out from both (`core/blockers.ts`). The Actions tab (`core/runs.ts`) groups
+the workflow runs by the PR or branch of the listings whose head they ran on
 (`Adapter.runs`, `null` where a forge has none yet), read only while a
-visible copy shows it; a run's target is its PR or branch. How long CI takes
+visible copy shows it; a row's target is that PR or branch. How long CI takes
 (`core/stats.ts`) comes from the detail's jobs and runs; when it will be done,
 from the past runs of each pending workflow (`Adapter.pastRuns`,
 `host/history.ts`), read again every 6 h. Details are also fetched ahead, two at a

@@ -42,6 +42,7 @@ const DETAIL: Detail = {
       event: "push",
       createdAt: "2026-12-01T10:00:00Z",
       firstAttempt: true,
+      url: "https://run",
     },
   ],
   rules: { checks: ["build"], threads: true },

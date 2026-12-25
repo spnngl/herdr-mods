@@ -15,6 +15,7 @@ import {
   mergeAction,
   offers,
   press,
+  runActions,
   runsFor,
   settle,
 } from "../src/core/actions";
@@ -22,7 +23,15 @@ import type { Action, ActionState, OfferInput } from "../src/core/actions";
 import { prOf, targetOf } from "../src/core/target";
 import type { Target } from "../src/core/target";
 import { MERGE_METHODS } from "../src/core/model";
-import type { CiState, ControlledJob, Detail, InboxItem, Job, PrChange } from "../src/core/model";
+import type {
+  CiState,
+  ControlledJob,
+  Detail,
+  InboxItem,
+  Job,
+  PrChange,
+  RunOrigin,
+} from "../src/core/model";
 import { err, ok } from "../src/core/result";
 import { NO_STACK } from "../src/core/stacks";
 import { EMPTY_STATE } from "../src/core/state";
@@ -644,6 +653,40 @@ describe("jobActions", () => {
   test("an external job offers nothing", () => {
     const external: Job = { ...JOB, control: { kind: "external" } };
     expect(jobActions(external)).toEqual({ retry: null, cancel: null, play: null });
+  });
+});
+
+describe("runActions", () => {
+  const NONE = { retry: null, cancel: null, play: null };
+  const run: RunOrigin = {
+    id: 2,
+    workflowId: "W",
+    event: "push",
+    createdAt: "2026-12-01T12:00:00Z",
+    firstAttempt: true,
+    url: "https://run/2",
+  };
+
+  test("cancels while a job is pending, though another failed", () => {
+    const members = [jobIn("failure"), jobIn("queued")];
+    expect(runActions({ run, members })).toEqual({
+      ...NONE,
+      cancel: { kind: "cancel", job: jobIn("queued") },
+    });
+  });
+
+  test.each(["failure", "canceled"] as const)("re-runs what failed after a %s", (state) => {
+    expect(runActions({ run, members: [jobIn("success"), jobIn(state)] })).toEqual({
+      ...NONE,
+      retry: { kind: "retry", job: jobIn(state), scope: "failed" },
+    });
+  });
+
+  test("offers nothing once passed, without a run, or for external checks", () => {
+    const external: Job = { ...JOB, control: { kind: "external" } };
+    expect(runActions({ run, members: [jobIn("success")] })).toEqual(NONE);
+    expect(runActions({ run: null, members: [JOB] })).toEqual(NONE);
+    expect(runActions({ run, members: [external] })).toEqual(NONE);
   });
 });
 

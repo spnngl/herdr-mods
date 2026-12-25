@@ -34,8 +34,8 @@ export function targetOf(accounts: readonly AccountInput[], row: Row): Target | 
         break;
       case "pr":
       case "branch":
-      case "run": {
-        // A PR's key and a branch's never look alike, and a run has one or the other.
+      case "ci": {
+        // A PR's key and a branch's never look alike, and a CI row has one or the other.
         const pr = listing.prs.find((candidate) => candidate.key === row.key);
         if (pr !== undefined) {
           const unread = listing.inbox

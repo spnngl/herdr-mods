@@ -6256,6 +6256,7 @@ var prRef = ({ key, id, number, forge, repo, title }) => ({
 });
 var numberLabel = (pr) => `${pr.forge === "gitlab" ? "!" : "#"}${pr.number}`;
 var controlled = (job) => job.control.kind !== "external";
+var workflowLabel = (name, event, names) => names.filter((other) => other === name).length > 1 ? `${name} (${event.replaceAll("_", " ")})` : name;
 var openedAt = (item) => item.kind === "thread" ? item.comments[0].createdAt : item.comment.createdAt;
 var CHANGE_KINDS = [
   "auto_merge",
@@ -6752,15 +6753,20 @@ function runProgress(run, past, now) {
   const elapsed = Math.max(now - Date.parse(run.createdAt), 0);
   return elapsed / (elapsed + left.high);
 }
-function runTime(run, past, now) {
-  if (pending2(run)) {
-    const left = runLeft(run, past, now);
+function runMs(run) {
+  if (run.state === "manual" || !run.firstAttempt)
+    return [];
+  const took = Date.parse(run.updatedAt) - Date.parse(run.createdAt);
+  return took < DAY ? [took] : [];
+}
+function runsTime(runs, past, now) {
+  const unfinished = runs.filter(pending2);
+  if (unfinished.length > 0) {
+    const left = allLeft(unfinished, past, now);
     return left === null ? null : `done ${leftText(left)}`;
   }
-  if (run.state === "manual" || !run.firstAttempt)
-    return null;
-  const took = Date.parse(run.updatedAt) - Date.parse(run.createdAt);
-  return took < DAY ? `took ${span(took)}` : null;
+  const took = longest(runs.flatMap(runMs));
+  return took === null ? null : `took ${span(took)}`;
 }
 
 // src/core/store.ts
@@ -7081,20 +7087,20 @@ function listView(input) {
     const title = TITLES[id];
     if (id === "this_space") {
       const focused = input.spaces.find((space) => space.id === input.focusedSpace);
-      return { id, title, ...thisSpace(focused, listed, cx) };
+      return { id, title, ...thisSpace(focused, listed, cx), fold: null };
     }
     if (id === "inbox") {
       const items = listed.flatMap((l) => l.inbox);
-      return { id, title, rows: inboxRows(items, cx), note: null };
+      return { id, title, rows: inboxRows(items, cx), note: null, fold: null };
     }
     if (id === "pipelines") {
       const byKey = new Map(listed.flatMap((l) => l.branches).map((b) => [branchKey(b.ref), b]));
       const shown = input.pipelines.flatMap((ref) => byKey.get(branchKey(ref)) ?? []);
-      return { id, title, rows: branchRows(id, shown, cx), note: null };
+      return { id, title, rows: branchRows(id, shown, cx), note: null, fold: null };
     }
     const role = SECTION_ROLES[id];
     const mine = role === undefined ? [] : prs.filter((pr) => pr.roles.includes(role));
-    return { id, title, rows: prRows(id, mine, cx), note: null };
+    return { id, title, rows: prRows(id, mine, cx), note: null, fold: null };
   });
   return {
     accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
@@ -7161,17 +7167,16 @@ function detailView(row, pr, detail, past, now) {
           { label: "Spaces", value: spaceNames(row.spaces) }
         ]
       };
-    case "run":
+    case "ci":
+      if (pr !== null)
+        return prDetail(pr, { spaces: row.spaces, stack: null, restack: null }, detail, past, now);
       return {
-        title: row.workflow,
+        title: row.subject,
         ref: row.repo,
         url: row.url,
         facts: [
-          { label: "For", value: row.subject },
-          { label: "Event", value: row.event.replaceAll("_", " ") },
-          ciFact(row.ci, ciText(detail, row.run, past, now)),
-          { label: "Spaces", value: spaceNames(row.spaces) },
-          { label: "Updated", value: row.age }
+          ciFact(row.ci, ciText(detail, null, past, now)),
+          { label: "Spaces", value: spaceNames(row.spaces) }
         ]
       };
     case "pr":
@@ -7657,6 +7662,14 @@ function offers(target, input) {
   };
 }
 var NO_JOB_ACTIONS = { retry: null, cancel: null, play: null };
+function runActions({ run, members }) {
+  const own = run === null ? [] : members.filter(controlled);
+  const unfinished = own.find(pending2);
+  if (unfinished !== undefined)
+    return { ...NO_JOB_ACTIONS, cancel: { kind: "cancel", job: unfinished } };
+  const failed = own.find(({ state }) => state === "failure" || state === "canceled");
+  return failed === undefined ? NO_JOB_ACTIONS : { ...NO_JOB_ACTIONS, retry: { kind: "retry", job: failed, scope: "failed" } };
+}
 var JOB_ORDER = [
   "play",
   "retry",
@@ -7690,6 +7703,7 @@ function jobActions(job) {
 
 // src/core/grown.ts
 var GROWN_LINES = 3;
+var GROWN_WORKFLOWS = 4;
 var COUNTED = {
   failure: "failed",
   canceled: "canceled",
@@ -7700,41 +7714,33 @@ var COUNTED = {
   neutral: "neutral",
   skipped: "skipped"
 };
-function barOf(jobs) {
+function barOf(items) {
   const counts = new Map;
-  for (const { state } of jobs)
+  for (const { state } of items)
     counts.set(state, (counts.get(state) ?? 0) + 1);
   return sorted([...counts], ([a], [b]) => byCiRank(a, b)).map(([state, count]) => ({
     state,
     count
   }));
 }
-function jobCounts(jobs) {
-  const failed = jobs.filter((job) => job.state === "failure").map((job) => job.name);
-  return barOf(jobs).map(({ state, count }) => {
-    const names = state === "failure" ? ` (${someNames(failed)})` : "";
-    return `${count} ${COUNTED[state]}${names}`;
-  }).join(", ");
-}
+var countsText = (items, failed = []) => barOf(items).map(({ state, count }) => {
+  const names = state === "failure" && failed.length > 0 ? ` (${someNames(failed)})` : "";
+  return `${count} ${COUNTED[state]}${names}`;
+}).join(", ");
+var failedNames = (jobs) => jobs.filter((job) => job.state === "failure").map((job) => job.name);
 var sizeText = ({ additions, deletions, files }) => `+${additions} −${deletions}, ${files === 1 ? "1 file" : `${files} files`}`;
 var line = (text, tone = "plain") => ({ text, tone });
-function noJobs(run) {
-  if (run === null)
-    return "No checks";
-  return pending2({ state: run.ci }) ? "No job yet" : "No job ran";
-}
-function ciView(detail, row, past, now) {
+function ciView(detail, past, now) {
   if (detail === null)
     return { bar: [], ci: line("Loading…", "muted"), times: null };
-  const run = row?.run ?? null;
-  const jobs = runJobs(detail.jobs, run);
+  const { jobs } = detail;
   if (jobs.length === 0)
-    return { bar: [], ci: line(noJobs(row), "muted"), times: null };
-  const failed = jobs.some((job) => job.state === "failure");
+    return { bar: [], ci: line("No checks", "muted"), times: null };
+  const failed = failedNames(jobs);
   return {
     bar: barOf(jobs),
-    ci: line(jobCounts(jobs), failed ? "bad" : "plain"),
-    times: ciText(detail, run, past, now)
+    ci: line(countsText(jobs, failed), failed.length > 0 ? "bad" : "plain"),
+    times: ciText(detail, null, past, now)
   };
 }
 var timesLine = (times) => times === null ? [] : [line(times)];
@@ -7749,6 +7755,14 @@ function mergeTone(pr, detail) {
   if (blockers.length > 0)
     return blockers.every(({ kind }) => WAITS.has(kind)) ? "wait" : "bad";
   return pr.mergeable === "clean" ? "good" : "muted";
+}
+function mergeLine(pr, detail, restack, past, now) {
+  const why = restack === null ? "" : ` · restack: ${restack}`;
+  return line(`Merge: ${mergeStatus(pr, detail, past, now)}${why}`, mergeTone(pr, detail));
+}
+function failedIn(workflow, detail) {
+  const names = failedNames(runJobs(detail?.jobs ?? [], workflow.run));
+  return names.length === 0 ? null : someNames(names);
 }
 function factsText(pr, detail) {
   const comments = detail?.discussions.length ?? 0;
@@ -7765,26 +7779,31 @@ function grownView(row, pr, detail, past, now) {
     case "pr": {
       if (pr === null)
         return null;
-      const { bar, ci, times } = ciView(detail, null, past, now);
+      const { bar, ci, times } = ciView(detail, past, now);
       const checks = times === null ? ci : { ...ci, text: `${ci.text} · ${times}` };
-      const restack = row.restack === null ? "" : ` · restack: ${row.restack}`;
-      const merge = `Merge: ${mergeStatus(pr, detail, past, now)}${restack}`;
-      return {
-        bar,
-        lines: [line(merge, mergeTone(pr, detail)), checks, line(factsText(pr, detail), "muted")]
-      };
+      const merge = mergeLine(pr, detail, row.restack, past, now);
+      return { kind: "checks", bar, lines: [merge, checks, line(factsText(pr, detail), "muted")] };
     }
     case "branch": {
-      const { bar, ci, times } = ciView(detail, null, past, now);
-      return { bar, lines: [ci, ...timesLine(times), line(row.repo, "muted")] };
+      const { bar, ci, times } = ciView(detail, past, now);
+      const lines = [ci, ...timesLine(times), line(row.repo, "muted")];
+      return { kind: "checks", bar, lines };
     }
-    case "run": {
-      const { bar, ci, times } = ciView(detail, row, past, now);
-      const from = line(`${row.event.replaceAll("_", " ")} · ${row.repo}`, "muted");
-      return { bar, lines: [ci, ...timesLine(times), from] };
+    case "ci": {
+      const all = row.workflows;
+      const shown = all.slice(0, all.length > GROWN_WORKFLOWS ? GROWN_WORKFLOWS - 1 : all.length);
+      const others = all.slice(shown.length);
+      const names = someNames(others.map((workflow) => workflow.name));
+      return {
+        kind: "workflows",
+        workflows: shown.map((one) => ({ ...one, failed: failedIn(one, detail) })),
+        others: others.length === 0 ? null : `${countsText(others)}: ${names}`,
+        merge: pr === null ? null : mergeLine(pr, detail, null, past, now)
+      };
     }
     case "inbox":
       return {
+        kind: "checks",
         bar: [],
         lines: [line(row.reason.replaceAll("_", " ")), line(row.repo, "muted")]
       };
@@ -7806,7 +7825,7 @@ function targetOf(accounts, row) {
         break;
       case "pr":
       case "branch":
-      case "run": {
+      case "ci": {
         const pr = listing.prs.find((candidate) => candidate.key === row.key);
         if (pr !== undefined) {
           const unread = listing.inbox.filter((item) => item.subject.kind === "pr" && item.subject.key === row.key).map((item) => item.id);
@@ -7851,6 +7870,7 @@ function detailSource({ account, subject }) {
       throw new Error("unknown subject");
   }
 }
+var runGroupId = (run) => `run:${run}`;
 var OTHER = "Other";
 var jobView = (job) => ({
   id: job.id,
@@ -7860,29 +7880,40 @@ var jobView = (job) => ({
   log: job.control.kind !== "external",
   time: job.time
 });
-function jobGroup(name, members) {
+function jobGroup(name, members, run) {
   return {
+    id: run === null ? `group:${name}` : runGroupId(run.id),
     name,
+    run,
+    members,
     state: rollupCi(members.map((job) => job.state)) ?? "neutral",
     jobs: sorted(members.map(jobView), (a, b) => byCiRank(a.state, b.state) || a.name.localeCompare(b.name))
   };
 }
 var grouped = new WeakMap;
-function jobGroups(jobs) {
+function jobGroups({ jobs, runs }) {
   const known = grouped.get(jobs);
   if (known !== undefined)
     return known;
+  const origins = new Map(runs.map((run) => [run.id, run]));
   const byGroup = new Map;
   const statuses = [];
   for (const job of jobs) {
-    const group = job.group === null ? statuses : byGroup.get(job.group);
-    if (group !== undefined)
-      group.push(job);
-    else if (job.group !== null)
-      byGroup.set(job.group, [job]);
+    if (job.group === null) {
+      statuses.push(job);
+      continue;
+    }
+    const run = job.control.kind === "run" ? origins.get(job.control.runId) ?? null : null;
+    const key = `${job.group}\x00${run?.id ?? ""}`;
+    const group = byGroup.get(key);
+    if (group === undefined)
+      byGroup.set(key, { name: job.group, run, members: [job] });
+    else
+      group.members.push(job);
   }
-  const groups = sorted([...byGroup].map(([name, members]) => jobGroup(name, members)), (a, b) => byCiRank(a.state, b.state) || a.name.localeCompare(b.name));
-  const made = statuses.length === 0 ? groups : [...groups, jobGroup(OTHER, statuses)];
+  const names = [...byGroup.values()].map((group) => group.name);
+  const groups = sorted([...byGroup.values()].map(({ name, run, members }) => jobGroup(run === null ? name : workflowLabel(name, run.event, names), members, run)), (a, b) => byCiRank(a.state, b.state) || a.name.localeCompare(b.name));
+  const made = statuses.length === 0 ? groups : [...groups, jobGroup(OTHER, statuses, null)];
   grouped.set(jobs, made);
   return made;
 }
@@ -7929,40 +7960,47 @@ function discussionViews(discussions, expanded, now) {
     }
   });
 }
-var CHECKS_ID = "checks";
 var PASSED = new Set(["success", "skipped", "neutral"]);
-var checks3 = (count) => count === 1 ? "1 check" : `${count} checks`;
-function passedChecks(jobs) {
-  if (jobs.length === 0 || !jobs.every((job) => PASSED.has(job.state)))
-    return null;
-  const passed = jobs.filter((job) => job.state === "success").length;
-  if (passed === jobs.length)
-    return passed === 1 ? "1 check passed" : `All ${passed} checks passed`;
-  return `${checks3(passed)} passed, ${jobs.length - passed} skipped`;
+var openId = (group) => `open:${group}`;
+var shutId = (group) => `shut:${group}`;
+function groupView(group, detail, expanded, past, now) {
+  const { id, run, state, members } = group;
+  const passed = PASSED.has(state);
+  const toggle = passed ? openId(id) : shutId(id);
+  const times = run === null ? null : ciText(detail, run.id, past, now);
+  return {
+    ...group,
+    folded: passed !== expanded.has(toggle),
+    toggle,
+    counts: countsText(members),
+    facts: run === null ? null : [run.event.replaceAll("_", " "), ...times === null ? [] : [times]].join(" · ")
+  };
 }
-var shown2 = (detail, jobs, expanded, now, stale) => ({
+var shown2 = (detail, expanded, past, now, stale) => ({
   kind: "ok",
   body: detail.body,
   discussions: discussionViews(detail.discussions, expanded, now),
-  groups: jobGroups(jobs),
-  checks: expanded.has(CHECKS_ID) ? null : passedChecks(jobs),
+  groups: jobGroups(detail).map((group) => groupView(group, detail, expanded, past, now)),
   stale: stale === null ? null : describeError(stale)
 });
-function extraView(state, expanded, now, run = null) {
+function extraView(state, expanded, past, now) {
   if (state === null)
     return { kind: "none" };
   switch (state.status) {
     case "loading":
       return { kind: "loading" };
     case "ok":
-      return shown2(state.value, runJobs(state.value.jobs, run), expanded, now, null);
+      return shown2(state.value, expanded, past, now, null);
     case "error":
-      return state.last === null ? { kind: "error", message: describeError(state.error) } : shown2(state.last, runJobs(state.last.jobs, run), expanded, now, state.error);
+      return state.last === null ? { kind: "error", message: describeError(state.error) } : shown2(state.last, expanded, past, now, state.error);
     default:
       throw new Error("unknown detail state");
   }
 }
-var jobOrder = (view) => view.kind === "ok" && view.checks === null ? view.groups.flatMap((group) => group.jobs) : [];
+var stopsOf = (view) => view.kind === "ok" ? view.groups.flatMap((group) => [
+  { kind: "group", id: group.id, group },
+  ...(group.folded ? [] : group.jobs).map((job) => ({ kind: "job", id: job.id, job }))
+]) : [];
 
 // src/core/prefetch.ts
 var PREFETCH_PER_ACCOUNT = 15;
@@ -8010,8 +8048,7 @@ var SECTIONS = [
   ["running", "Running"],
   ["waiting", "Waiting"],
   ["canceled", "Canceled"],
-  ["passed", "Passed"],
-  ["skipped", "Skipped"]
+  ["passed", "Passed"]
 ];
 var SECTION_OF = {
   failure: "failed",
@@ -8020,9 +8057,10 @@ var SECTION_OF = {
   manual: "waiting",
   canceled: "canceled",
   success: "passed",
-  neutral: "skipped",
-  skipped: "skipped"
+  neutral: "passed",
+  skipped: "passed"
 };
+var sectionRank = ({ state }) => SECTIONS.findIndex(([id]) => id === SECTION_OF[state]);
 var UNFINISHED = new Set(["running", "waiting"]);
 var movedAt = (run) => UNFINISHED.has(SECTION_OF[run.state]) ? run.createdAt : run.updatedAt;
 function latestRuns(runs) {
@@ -8040,11 +8078,12 @@ function latestRuns(runs) {
   return [...once.values()];
 }
 var headsOf = (listing) => new Map([
-  ...listing.branches.map(({ ref }) => [
+  ...listing.branches.map(({ ref, url }) => [
     branchKey(ref),
     {
       repo: ref.repo.path,
       subject: ref.branch,
+      url,
       filtered: [],
       on: (repos) => spaceTracks(repos, ref)
     }
@@ -8054,6 +8093,7 @@ var headsOf = (listing) => new Map([
     {
       repo: pr.repo.path,
       subject: `${numberLabel(pr)} ${pr.title}`,
+      url: pr.url,
       filtered: [pr.author, pr.head.branch],
       on: (repos) => onSpaceBranch(pr, repos)
     }
@@ -8071,7 +8111,19 @@ function note(account, state) {
       throw new Error("unknown runs state");
   }
 }
-function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf) {
+function byHead(runs) {
+  const heads = new Map;
+  const worstFirst = sorted(latestRuns(runs), (a, b) => sectionRank(a) - sectionRank(b) || byCiRank(a.state, b.state) || a.workflow.localeCompare(b.workflow));
+  for (const run of worstFirst) {
+    const members = heads.get(run.head);
+    if (members === undefined)
+      heads.set(run.head, [run]);
+    else
+      members.push(run);
+  }
+  return heads;
+}
+function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf, unfolded) {
   const known = knownSpaces(spaces);
   const wanted = filter.trim().toLowerCase();
   const notes = [];
@@ -8092,29 +8144,39 @@ function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf) {
     if (said !== null)
       notes.push(said);
     const heads = listing === null ? new Map : headsOf(listing);
-    for (const run of latestRuns(shownValue(runs) ?? [])) {
-      const head = heads.get(run.head);
+    const past = pastOf(account);
+    for (const [key, members] of byHead(shownValue(runs) ?? [])) {
+      const head = heads.get(key);
       if (head === undefined)
         continue;
-      const { repo, subject, filtered, on } = head;
-      if (!matches(wanted, repo, subject, run.workflow, ...filtered))
+      const { repo, subject, url, filtered, on } = head;
+      const names = members.map((run) => run.workflow);
+      if (!matches(wanted, repo, subject, ...names, ...filtered))
         continue;
+      const [worst] = members;
+      const section = SECTION_OF[worst.state];
+      const time = runsTime(members, past, now);
+      const moved = members.filter((run) => SECTION_OF[run.state] === section).map(movedAt).reduce((a, b) => byTime(a, b) < 0 ? b : a);
       found.push({
-        run,
+        section,
+        moved,
         row: {
-          kind: "run",
-          id: `run:${account.id}:${run.id}`,
-          key: run.head,
-          run: run.id,
+          kind: "ci",
+          id: `ci:${account.id}:${key}`,
+          key,
           repo,
-          workflow: run.workflow,
           subject,
-          event: run.event,
-          ci: run.state,
-          url: run.url,
-          age: age(movedAt(run), now),
-          time: runTime(run, pastOf(account), now),
-          progress: runProgress(run, pastOf(account), now),
+          ci: worst.state,
+          url,
+          age: age(moved, now),
+          summary: [countsText(members), ...time === null ? [] : [time]].join(" · "),
+          workflows: members.map((run) => ({
+            run: run.id,
+            name: workflowLabel(run.workflow, run.event, names),
+            state: run.state,
+            time: runsTime([run], past, now),
+            progress: runProgress(run, past, now)
+          })),
           spaces: chipsOf(known, on)
         }
       });
@@ -8122,10 +8184,15 @@ function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf) {
   }
   if (unsupported.length > 0)
     notes.push(`${unsupported.join(", ")}: GitHub only for now.`);
-  const newest = sorted(found, (a, b) => byTime(movedAt(b.run), movedAt(a.run)));
+  const newest = sorted(found, (a, b) => byTime(b.moved, a.moved));
   const sections = SECTIONS.flatMap(([id, title]) => {
-    const rows = newest.filter(({ run }) => SECTION_OF[run.state] === id).map(({ row }) => row);
-    return rows.length === 0 ? [] : [{ id, title, rows, note: null }];
+    const rows = newest.filter(({ section }) => section === id).map(({ row }) => row);
+    if (rows.length === 0)
+      return [];
+    if (id !== "passed" || wanted !== "")
+      return [{ id, title, rows, note: null, fold: null }];
+    const fold = { folded: !unfolded, count: rows.length };
+    return [{ id, title, rows: unfolded ? rows : [], note: null, fold }];
   });
   return {
     accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
@@ -8415,11 +8482,11 @@ var moveBy = (key, state) => {
 };
 var digit = (key) => key.length === 1 ? Number(key) - 1 : -1;
 var clamp = (index, delta, size) => Math.min(Math.max(index + delta, 0), size - 1);
-var jobKey = (key, job, state) => {
+var jobKey = (key, actions, state) => {
   const kind = JOB_ORDER.find((command) => is(state, command, key));
   if (state.target === null || kind === undefined)
     return null;
-  const action = jobActions(job)[kind];
+  const action = actions[kind];
   return action === null ? "used" : { kind: "press", action };
 };
 var menuKey = (key, at, state) => {
@@ -8444,21 +8511,33 @@ var logKey = (key, log, state) => {
     return { kind: "reload_log" };
   if (is(state, "left", key))
     return { kind: "back", step: "close_log" };
-  return jobKey(key, log.job, state);
+  return jobKey(key, jobActions(log.job), state);
 };
 var detailKey = (key, selected, state) => {
-  const { jobs } = state;
-  const at = jobs.findIndex((job) => job.id === state.cursor);
-  const cursor = jobs[at] ?? null;
+  const { stops } = state;
+  const at = stops.findIndex((stop) => stop.id === state.cursor);
+  const cursor = stops[at];
   const delta = moveBy(key, state);
   if (delta !== null)
-    return { kind: "cursor", id: jobs[clamp(at, delta, jobs.length)]?.id ?? null };
-  if (is(state, "open", key) && cursor !== null)
-    return { kind: "pick_job", job: cursor };
-  if (is(state, "browser", key))
-    return { kind: "open", url: cursor?.url ?? selected.url };
-  const job = state.fetched.find((fetched) => fetched.id === cursor?.id);
-  return job === undefined ? null : jobKey(key, job, state);
+    return { kind: "cursor", id: stops[clamp(at, delta, stops.length)]?.id ?? null };
+  const opens = is(state, "open", key);
+  const browses = is(state, "browser", key);
+  if (cursor === undefined)
+    return browses ? { kind: "open", url: selected.url } : null;
+  if (cursor.kind === "group") {
+    const { group } = cursor;
+    if (opens)
+      return { kind: "toggle", id: group.toggle };
+    if (browses)
+      return { kind: "open", url: group.run?.url ?? selected.url };
+    return jobKey(key, runActions(group), state);
+  }
+  if (opens)
+    return { kind: "pick_job", job: cursor.job };
+  if (browses)
+    return { kind: "open", url: cursor.job.url };
+  const job = state.fetched.find((fetched) => fetched.id === cursor.id);
+  return job === undefined ? null : jobKey(key, jobActions(job), state);
 };
 var actionKey = (key, state) => {
   const { target, offered, actions } = state;
@@ -8522,6 +8601,8 @@ var listKey = (key, state) => {
   const stack = selected?.kind === "pr" ? selected.stack : null;
   if (is(state, "fold", key) && stack !== null && stack.rootRow !== null)
     return { kind: "fold", root: stack.root, row: stack.rootRow };
+  if (is(state, "fold", key) && state.folds)
+    return { kind: "fold_section" };
   if (is(state, "filter", key))
     return { kind: "filter" };
   if (is(state, "view", key))
@@ -9233,7 +9314,7 @@ var CHECK_FIELDS = `checkSuites(first: 50) {
   nodes {
     app { name }
     repository { nameWithOwner }
-    workflowRun { databaseId event runAttempt createdAt workflow { id name } }
+    workflowRun { databaseId event runAttempt url createdAt workflow { id name } }
     checkRuns(first: 100) {
       nodes { databaseId name status conclusion startedAt completedAt detailsUrl url }
     }
@@ -9360,6 +9441,7 @@ var RunOriginSchema = object({
   databaseId: number2().int(),
   event: string2(),
   runAttempt: number2().int(),
+  url: string2(),
   createdAt: string2(),
   workflow: object({ id: string2(), name: string2() })
 });
@@ -9380,7 +9462,7 @@ var RunSuitesSchema = object({
   nodes: array(object({
     status: string2(),
     conclusion: string2().nullable(),
-    workflowRun: RunOriginSchema.extend({ url: string2(), updatedAt: string2() }).nullable()
+    workflowRun: RunOriginSchema.extend({ updatedAt: string2() }).nullable()
   }))
 });
 var PastRunsSchema = object({
@@ -9724,7 +9806,8 @@ var toOrigin = (run) => ({
   workflowId: run.workflow.id,
   event: run.event,
   createdAt: run.createdAt,
-  firstAttempt: run.runAttempt === 1
+  firstAttempt: run.runAttempt === 1,
+  url: run.url
 });
 var originsOf = (checks) => checks.checkSuites.nodes.flatMap(({ workflowRun }) => workflowRun === null ? [] : [toOrigin(workflowRun)]);
 var toRuns = (head, suites) => suites.nodes.flatMap(({ workflowRun: run, ...suite }) => run === null ? [] : [
@@ -9733,7 +9816,6 @@ var toRuns = (head, suites) => suites.nodes.flatMap(({ workflowRun: run, ...suit
     head,
     workflow: run.workflow.name,
     state: runState(suite),
-    url: run.url,
     updatedAt: run.updatedAt
   }
 ]);
@@ -11929,7 +12011,8 @@ var DetailSchema3 = object({
     workflowId: string2(),
     event: string2(),
     createdAt: string2(),
-    firstAttempt: boolean2()
+    firstAttempt: boolean2(),
+    url: string2()
   })),
   rules: object({ checks: union([literal("all"), array(string2())]), threads: boolean2() }).nullable(),
   changes: array(_enum(CHANGE_KINDS))
@@ -12188,7 +12271,8 @@ function actionBar(target, offers, { deleteBranch, armed, menu, keys }, handlers
 function jobButtons(actions, armed, handlers, keys, t) {
   const shown = JOB_ORDER.flatMap((kind) => {
     const action = actions[kind];
-    return action === null ? [] : [actionButton(action, keyHint(keys, kind), armed, handlers, t)];
+    const hint = keys === null ? null : keyHint(keys, kind);
+    return action === null ? [] : [actionButton(action, hint, armed, handlers, t)];
   });
   return shown.length === 0 ? null : h_flex().gap(6).children(shown);
 }
@@ -12213,9 +12297,16 @@ function jobRow(job, handlers, t) {
     div3().flex_none().text_size(11).text_color(t.muted_foreground).child(span(jobMs(job.time, handlers.now)))
   ]).child(div3().flex_none().text_size(11).text_color(t.muted_foreground).child(job.log ? "log" : "↗"));
 }
-function jobGroup2(group, handlers, t) {
+function jobGroup2(group, handlers, slots, t) {
+  const { id, name, run, folded, facts } = group;
   const mark = ciMark(group.state, t);
-  return v_flex2().gap(1).child(h_flex2().gap(8).px(6).text_size(12).font_semibold().child(div3().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div3().flex_1().min_w(0).truncate().text_color(t.foreground).child(group.name))).children(group.jobs.map((job) => jobRow(job, handlers, t)));
+  const block = v_flex2().id(`group:${id}`).gap(1).child(h_flex2().id("name").gap(8).px(6).h(24).rounded(5).text_size(12).cursor_pointer().when(id === handlers.cursor, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => handlers.toggle(group.toggle, cx)).child(div3().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div3().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(name)).child(div3().flex_none().text_size(11).text_color(t.muted_foreground).child(group.counts)).child(div3().flex_none().text_color(t.muted_foreground).child(folded ? "▸" : "▾")));
+  if (folded)
+    return block;
+  const writes = slots.run(group);
+  return block.children(facts === null ? [] : [div3().pl(26).pr(6).text_size(11).text_color(t.muted_foreground).child(facts)]).children(run === null ? [] : [
+    h_flex2().pl(26).py(4).gap(6).children(writes === null ? [] : [writes]).child(button("open", "Open run", (cx) => cx.open_url(run.url), t))
+  ]).child(v_flex2().pl(20).children(group.jobs.map((job) => jobRow(job, handlers, t))));
 }
 function comment(id, item, action, t) {
   return v_flex2().gap(4).child(h_flex2().gap(6).text_size(11.5).child(div3().font_semibold().text_color(t.foreground).child(item.author)).child(div3().text_color(t.muted_foreground).child(`${action} · ${item.age}`))).child(markdown(id, item.body));
@@ -12225,47 +12316,50 @@ function discussion(item, handlers, t) {
   if (item.kind === "comment")
     return card.child(comment(`c:${item.id}`, item.comment, item.action, t));
   const count = item.comments.length === 1 ? "1 comment" : `${item.comments.length} comments`;
-  const header = h_flex2().id(`thread:${item.id}`).gap(6).text_size(11.5).text_color(t.muted_foreground).when(item.resolved, (el) => el.cursor_pointer().on_click((_event, cx) => handlers.toggleThread(item.id, cx))).child(item.resolved ? item.folded ? "▸" : "▾" : "•").child(div3().flex_1().min_w(0).truncate().font_family(t.typography.mono).child(item.where)).child(item.resolved ? `resolved · ${count}` : count);
+  const header = h_flex2().id(`thread:${item.id}`).gap(6).text_size(11.5).text_color(t.muted_foreground).when(item.resolved, (el) => el.cursor_pointer().on_click((_event, cx) => handlers.toggle(item.id, cx))).child(item.resolved ? item.folded ? "▸" : "▾" : "•").child(div3().flex_1().min_w(0).truncate().font_family(t.typography.mono).child(item.where)).child(item.resolved ? `resolved · ${count}` : count);
   if (item.folded)
     return card.child(header);
   return card.child(header).children(item.comments.map((reply, i) => comment(`t:${item.id}:${i}`, reply, i === 0 ? "commented" : "replied", t)));
 }
-function extra(view, handlers, slots, t) {
-  const note = (text) => div3().text_size(12).text_color(t.muted_foreground).child(text);
+var note2 = (text, t) => div3().text_size(12).text_color(t.muted_foreground).child(text);
+function checks3(view, handlers, slots, t) {
   switch (view.kind) {
     case "none":
       return [];
     case "loading":
-      return [note("Loading…")];
+      return [note2("Loading…", t)];
     case "error":
       return [div3().text_size(12).text_color(t.destructive).child(view.message)];
-    case "ok": {
-      const parts = [];
-      if (view.stale !== null)
-        parts.push(div3().text_size(12).text_color(t.destructive).child(`Not refreshed: ${view.stale}`));
-      parts.push(heading("Checks", t));
-      parts.push(view.groups.length === 0 ? note("No checks on the head commit.") : view.checks === null ? v_flex2().gap(8).children(view.groups.map((group) => jobGroup2(group, handlers, t))) : h_flex2().id("forge-checks").gap(8).px(6).h(24).rounded(5).text_size(12).cursor_pointer().hover((style) => style.bg(t.secondary)).on_click((_event, cx) => handlers.toggleThread(CHECKS_ID, cx)).child(div3().w(12).flex_none().text_color(GREEN).child("✓")).child(div3().flex_1().text_color(t.foreground).child(view.checks)).child(div3().text_color(t.muted_foreground).child("show")));
-      if (slots.jobs !== null)
-        parts.push(slots.jobs);
-      if (view.body !== null) {
-        parts.push(heading("Description", t));
-        parts.push(view.body.trim() === "" ? note("No description.") : markdown("forge-body", view.body));
-        parts.push(heading("Conversation", t));
-        parts.push(view.discussions.length === 0 ? note("No comments.") : v_flex2().gap(8).children(view.discussions.map((item) => discussion(item, handlers, t))));
-        if (slots.composer !== null)
-          parts.push(slots.composer);
-      }
-      return parts;
-    }
+    case "ok":
+      return [
+        ...view.stale === null ? [] : [div3().text_size(12).text_color(t.destructive).child(`Not refreshed: ${view.stale}`)],
+        heading("Checks", t),
+        view.groups.length === 0 ? note2("No checks on the head commit.", t) : v_flex2().gap(4).children(view.groups.map((group) => jobGroup2(group, handlers, slots, t))),
+        ...slots.jobs === null ? [] : [slots.jobs]
+      ];
     default:
       throw new Error("unknown detail view");
   }
 }
-function detail3(shown, fetched, handlers, slots, t) {
+function conversation(view, handlers, slots, t) {
+  if (view.kind !== "ok" || view.body === null)
+    return [];
+  return [
+    heading("Description", t),
+    view.body.trim() === "" ? note2("No description.", t) : markdown("forge-body", view.body),
+    heading("Conversation", t),
+    view.discussions.length === 0 ? note2("No comments.", t) : v_flex2().gap(8).children(view.discussions.map((item) => discussion(item, handlers, t))),
+    ...slots.composer === null ? [] : [slots.composer]
+  ];
+}
+var facts = (shown, t) => v_flex2().gap(4).text_size(12).children(shown.facts.map((fact) => h_flex2().items_start().gap(8).child(div3().w(72).flex_none().text_color(t.muted_foreground).child(fact.label)).child(div3().flex_1().min_w(0).text_color(t.foreground).child(fact.value))));
+function detail3(shown, fetched, checksFirst, handlers, slots, t) {
   if (shown === null) {
     return v_flex2().p(16).text_color(t.muted_foreground).child("Select a pull request.");
   }
-  return v_flex2().id(`forge-detail:${shown.url}`).size_full().overflow_y_scroll().p(16).gap(10).min_w(0).child(div3().text_size(12).text_color(t.muted_foreground).child(shown.ref)).child(div3().text_size(15).font_semibold().text_color(t.foreground).child(shown.title)).child(v_flex2().gap(4).text_size(12).children(shown.facts.map((fact) => h_flex2().items_start().gap(8).child(div3().w(72).flex_none().text_color(t.muted_foreground).child(fact.label)).child(div3().flex_1().min_w(0).text_color(t.foreground).child(fact.value))))).child(slots.actions).children(slots.status === null ? [] : [slots.status]).children(extra(fetched, handlers, slots, t));
+  const writes = [slots.actions, ...slots.status === null ? [] : [slots.status]];
+  const checked = checks3(fetched, handlers, slots, t);
+  return v_flex2().id(`forge-detail:${shown.url}`).size_full().overflow_y_scroll().p(16).gap(10).min_w(0).child(div3().text_size(12).text_color(t.muted_foreground).child(shown.ref)).child(div3().text_size(15).font_semibold().text_color(t.foreground).child(shown.title)).children(checksFirst ? [...writes, ...checked, heading("About", t), facts(shown, t)] : [facts(shown, t), ...writes, ...checked]).children(conversation(fetched, handlers, slots, t));
 }
 
 // src/ui/help.ts
@@ -12278,14 +12372,14 @@ var HELP = [
   [["left", "right"], "Go to the list, to the detail; in a log, close it"],
   [["top", "bottom"], "Go to the first, the last row"],
   [["half_up", "half_down"], "Move half a page"],
-  [["open"], "Open the detail; on a check, its log"],
+  [["open"], "Open the detail; on a check, its log; on a workflow, fold or unfold it"],
   [["switch"], "Switch between the list and the detail"],
   [["filter"], "Filter by repo, title, author, #N or !N"],
-  [["view"], "Switch between the PRs and the Actions runs"],
+  [["view"], "Switch between the PRs and the Actions"],
   [["browser"], "Open in the browser"],
   [["space"], "Go to the space on this PR's branch"],
   [["refresh"], "Refresh now (in a log: read it again)"],
-  [["fold"], "Fold or unfold a stack"],
+  [["fold"], "Fold or unfold a stack; in the Actions, what passed"],
   [["merge", "approve"], "Merge, approve: press twice within 4 s"],
   [
     ["auto_merge", "update_branch", "draft"],
@@ -12297,7 +12391,10 @@ var HELP = [
   [["read"], "Mark read"],
   [["checkout"], "Check out into a worktree and open its space"],
   [["agent"], "Hand to your agent: review, fix CI, address comments, resolve conflicts, restack"],
-  [["retry", "cancel", "play"], "On a check: re-run, cancel, start a manual job (press twice)"],
+  [
+    ["retry", "cancel", "play"],
+    "On a check or a workflow: re-run, cancel, start a manual job (press twice)"
+  ],
   [["back"], "Step back; on the list, close the window"],
   [["help"], "Show or hide these keys"]
 ];
@@ -12332,7 +12429,10 @@ import { h_flex as h_flex4, v_flex as v_flex4 } from "gpui-base";
 var BAR_HEIGHT = 4;
 var LINE_HEIGHT = 17;
 var GAP = 4;
-var GROWN_PART = BAR_HEIGHT + GAP + GROWN_LINES * LINE_HEIGHT;
+var GROWN_PART = {
+  checks: BAR_HEIGHT + GAP + GROWN_LINES * LINE_HEIGHT,
+  workflows: (GROWN_WORKFLOWS + 1) * LINE_HEIGHT
+};
 function toneColor(tone, t) {
   switch (tone) {
     case "plain":
@@ -12350,15 +12450,30 @@ function toneColor(tone, t) {
   }
 }
 var track = (t) => div5().h_full().bg(t.muted_foreground).opacity(0.25);
-var jobsBar = (bar, t) => h_flex4().flex_none().w_full().h(BAR_HEIGHT).gap(1).rounded_full().overflow_hidden().when(bar.length === 0, (el) => el.child(track(t).w_full())).children(bar.map(({ state, count }) => div5().h_full().flex_basis(0).flex_grow(count).min_w(3).bg(ciMark(state, t).color)));
-var grownPart = (view, t) => v_flex4().w_full().min_w(0).child(jobsBar(view.bar, t)).child(div5().flex_none().h(GAP)).children(view.lines.map((line) => div5().flex_none().h(LINE_HEIGHT).line_height(`${LINE_HEIGHT}px`).text_size(11.5).truncate().text_color(toneColor(line.tone, t)).child(line.text)));
+var stateBar = (bar, t) => h_flex4().flex_none().w_full().h(BAR_HEIGHT).gap(1).rounded_full().overflow_hidden().when(bar.length === 0, (el) => el.child(track(t).w_full())).children(bar.map(({ state, count }) => div5().h_full().flex_basis(0).flex_grow(count).min_w(3).bg(ciMark(state, t).color)));
+var textLine = (line, t) => div5().flex_none().h(LINE_HEIGHT).line_height(`${LINE_HEIGHT}px`).text_size(11.5).truncate().text_color(toneColor(line.tone, t)).child(line.text);
+function workflowLine(workflow, open, t) {
+  const { run, name, state, failed, progress, time } = workflow;
+  const mark = ciMark(state, t);
+  return h_flex4().id(`workflow:${run}`).flex_none().h(LINE_HEIGHT).line_height(`${LINE_HEIGHT}px`).gap(6).items_center().rounded(4).text_size(11.5).cursor_pointer().hover((style) => style.bg(t.selection)).on_click((_event, cx) => {
+    cx.stop_propagation();
+    open(run, cx);
+  }).child(div5().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div5().min_w(0).truncate().text_color(t.foreground).child(name)).child(div5().flex_1().min_w(0).truncate().text_color(t.destructive).child(failed ?? "")).children(progress === null ? [] : [div5().w(48).flex_none().child(progressBar(progress, t))]).children(time === null ? [] : [div5().flex_none().text_color(t.muted_foreground).child(time)]);
+}
+function grownPart(view, open, t) {
+  const part = v_flex4().w_full().min_w(0);
+  if (view.kind === "checks")
+    return part.child(stateBar(view.bar, t)).child(div5().flex_none().h(GAP)).children(view.lines.map((line) => textLine(line, t)));
+  const { workflows, others, merge } = view;
+  return part.children(workflows.map((workflow) => workflowLine(workflow, open, t))).children(others === null ? [] : [textLine({ text: others, tone: "muted" }, t)]).children(merge === null ? [] : [textLine(merge, t)]);
+}
 var progressBar = (share, t) => h_flex4().w_full().h(3).rounded_full().overflow_hidden().child(div5().flex_none().h_full().w(`${Math.round(share * 100)}%`).bg(AMBER)).child(track(t).flex_1());
 
 // src/ui/list.ts
 var STACK_INDENT = 14;
 var FOLD_WIDTH = 12;
 var ROW_HEIGHT = 30;
-var RUN_HEIGHT = 46;
+var CI_HEIGHT = 46;
 var LINE = 18;
 var GROW_MS = 110;
 var GAP2 = 8;
@@ -12430,7 +12545,7 @@ function badge(state, t) {
   const { glyph, color } = ciMark(state, t);
   return div6().flex_none().w(BADGE).h(BADGE).mt(1).flex().items_center().justify_center().rounded_full().bg(color).text_size(10).font_semibold().text_color(t.background).child(glyph);
 }
-var runRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(badge(row.ci, t)).child(v_flex5().flex_1().min_w(0).child(h_flex5().gap(GAP2).child(title(row.workflow, t.foreground, false).font_semibold()).children(spaceChips(row.spaces, handlers.space, t)).children(row.time === null ? [] : [tag(row.time, t.muted_foreground)]).child(ageCell(row.age, t))).child(h_flex5().items_start().gap(6).child(repoCell(row.repo, handlers.narrow, t)).child(title(row.subject, t.muted_foreground, grown).min_w(140).text_size(12))).children(row.progress === null || grown ? [] : [progressBar(row.progress, t)]));
+var ciRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(badge(row.ci, t)).child(v_flex5().flex_1().min_w(0).child(h_flex5().items_start().gap(GAP2).child(repoCell(row.repo, handlers.narrow, t)).child(title(row.subject, t.foreground, grown).min_w(140)).children(spaceChips(row.spaces, handlers.space, t)).child(ageCell(row.age, t))).child(h_flex5().items_center().gap(GAP2).child(div6().flex_1().min_w(40).child(stateBar(barOf(row.workflows), t))).child(div6().min_w(0).truncate().text_size(11.5).text_color(t.muted_foreground).child(row.summary))));
 function content(item, grown, handlers, t) {
   switch (item.kind) {
     case "pr":
@@ -12439,19 +12554,19 @@ function content(item, grown, handlers, t) {
       return branchRow(item, grown, handlers, t);
     case "inbox":
       return inboxRow(item, grown, handlers, t);
-    case "run":
-      return runRow(item, grown, handlers, t);
+    case "ci":
+      return ciRow(item, grown, handlers, t);
     default:
       throw new Error("unknown row");
   }
 }
 function rowElement(item, handlers, t) {
-  const { selected, click, over } = handlers;
+  const { selected, click, over, workflow } = handlers;
   const view = handlers.grown?.row === item.id ? handlers.grown.view : null;
-  const rest = item.kind === "run" ? RUN_HEIGHT : ROW_HEIGHT;
-  const top = item.kind === "run" ? 3 : (ROW_HEIGHT - LINE) / 2;
-  return v_flex5().id(item.id).flex_none().h(view === null ? rest : rest + LINE + GROWN_PART).transition("height", { duration: GROW_MS, easing: "ease-out" }).overflow_hidden().pt(top).px(10).mx(4).rounded(6).text_size(13).line_height(`${LINE}px`).cursor_pointer().when(view !== null, (el) => el.bg(t.secondary)).when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_hover((hovered, cx) => over(item, hovered, cx)).on_click((_event, cx) => click(item, cx)).child(content(item, view !== null, handlers, t).w_full().flex_none()).children(view === null ? [] : [
-    div6().w_full().pt(4).pl(item.kind === "run" ? BADGE + GAP2 : 0).child(grownPart(view, t))
+  const rest = item.kind === "ci" ? CI_HEIGHT : ROW_HEIGHT;
+  const top = item.kind === "ci" ? 4 : (ROW_HEIGHT - LINE) / 2;
+  return v_flex5().id(item.id).flex_none().h(view === null ? rest : rest + LINE + GROWN_PART[view.kind]).transition("height", { duration: GROW_MS, easing: "ease-out" }).overflow_hidden().pt(top).px(10).mx(4).rounded(6).text_size(13).line_height(`${LINE}px`).cursor_pointer().when(view !== null, (el) => el.bg(t.secondary)).when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_hover((hovered, cx) => over(item, hovered, cx)).on_click((_event, cx) => click(item, cx)).child(content(item, view !== null, handlers, t).w_full().flex_none()).children(view === null ? [] : [
+    div6().w_full().pt(4).pl(item.kind === "ci" ? BADGE + GAP2 : 0).child(grownPart(view, (run, cx) => workflow(item, run, cx), t))
   ]);
 }
 var sectionColor = (id, t) => {
@@ -12461,11 +12576,17 @@ var sectionColor = (id, t) => {
     return AMBER;
   return id === "passed" ? GREEN : t.muted_foreground;
 };
+function sectionHeader(section, fold, t) {
+  const header = h_flex5().id(`section:${section.id}`).px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(sectionColor(section.id, t)).child(section.title);
+  if (section.fold === null)
+    return header.child(String(section.rows.length));
+  return header.cursor_pointer().on_click((_event, cx) => fold(cx)).child(String(section.fold.count)).child(section.fold.folded ? "▸" : "▾");
+}
 function sections(view, handlers, t) {
   const children = view.notes.map((note) => div6().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(note));
   let selectedChild = -1;
   for (const section of view.sections) {
-    children.push(h_flex5().px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(sectionColor(section.id, t)).child(section.title).child(String(section.rows.length)));
+    children.push(sectionHeader(section, handlers.foldSection, t));
     if (section.rows.length === 0 && section.note !== null) {
       children.push(div6().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(section.note));
     }
@@ -12475,7 +12596,8 @@ function sections(view, handlers, t) {
       children.push(rowElement(item, handlers, t));
     }
   }
-  if (view.rows.length === 0 && view.notes.length === 0) {
+  const folded = view.sections.some((section) => section.fold !== null);
+  if (view.rows.length === 0 && view.notes.length === 0 && !folded) {
     children.push(v_flex5().p(14).text_color(t.muted_foreground).child("Nothing here."));
   }
   return { children, selectedChild };
@@ -12615,8 +12737,8 @@ class Writes {
     const { target } = this;
     return target === null ? null : statusLine(actionStatus(this.actions, target.key, Date.now()), t);
   }
-  jobButtons(job, t) {
-    return jobButtons(jobActions(job), this.armed(), this.handlers(null, null, () => null), this.keys, t);
+  jobButtons(actions, keyed, t) {
+    return jobButtons(actions, this.armed(), this.handlers(null, null, () => null), keyed ? this.keys : null, t);
   }
   redrawWhenAskingEnds(cx) {
     if (this.actions.kind === "armed")
@@ -12658,7 +12780,6 @@ var REDRAW_MS = 30000;
 var DETAIL_DELAY = 200;
 var REST_MS = 80;
 var REPEATS = new Set(["move", "cursor", "menu"]);
-var findJob = (view, id) => jobOrder(view).find((job) => job.id === id) ?? null;
 var zoom = () => {
   const value = settings()["zoom"];
   return typeof value === "number" && value > 0 ? value : 1;
@@ -12686,6 +12807,8 @@ class Forge extends View {
   keyFocus = "list";
   cursor = null;
   expanded = new Set;
+  opening = null;
+  passedShown = false;
   openLog = null;
   source = null;
   sourceAt = 0;
@@ -12893,7 +13016,7 @@ class Forge extends View {
       this.selection = select(view.rows, { id: row });
     cx.notify();
   }
-  toggleThread(id, cx) {
+  toggle(id, cx) {
     if (!this.expanded.delete(id))
       this.expanded.add(id);
     cx.notify();
@@ -12905,13 +13028,14 @@ class Forge extends View {
       sharedHistory().version(),
       spacesSignature(),
       this.filter,
+      this.passedShown,
       [...this.hidden].join(" "),
       readState().folds.join(" "),
       Math.floor(now / REDRAW_MS)
     ].join("\x00");
     if (this.listed?.from !== from) {
       const input = this.listInput(config);
-      const view = this.tab === "prs" ? listView(input) : runsView(input, (account) => sharedForge().runs(account), (account) => sharedHistory().of(account));
+      const view = this.tab === "prs" ? listView(input) : runsView(input, (account) => sharedForge().runs(account), (account) => sharedHistory().of(account), this.passedShown);
       this.listed = { from, input, view };
     }
     return this.listed;
@@ -13019,7 +13143,8 @@ class Forge extends View {
       deleteBranch: writes.deleteBranch,
       menu: writes.menu,
       selected,
-      jobs: jobOrder(fetched),
+      folds: this.listed?.view.sections.some((section) => section.fold !== null) ?? false,
+      stops: stopsOf(fetched),
       cursor: this.cursor,
       fetched: this.fetchedDetail()?.jobs ?? [],
       log: logKeys,
@@ -13027,7 +13152,7 @@ class Forge extends View {
       accounts: this.listed?.view.accounts.length ?? 0,
       closes: this.overlay !== null && this.screen.kind === "list",
       keys: this.keys,
-      halfPage: Math.max(1, Math.floor(this.height / (this.tab === "runs" ? RUN_HEIGHT : ROW_HEIGHT) / 2))
+      halfPage: Math.max(1, Math.floor(this.height / (this.tab === "runs" ? CI_HEIGHT : ROW_HEIGHT) / 2))
     };
   }
   pickAccount(view, id, one) {
@@ -13085,6 +13210,9 @@ class Forge extends View {
       case "pick_job":
         this.pickJob(command.job, cx);
         return;
+      case "toggle":
+        this.toggle(command.id, cx);
+        return;
       case "copy":
         cx.write_to_clipboard(command.text);
         return;
@@ -13095,7 +13223,6 @@ class Forge extends View {
         return;
       case "enter_detail":
         this.keyFocus = "detail";
-        this.expanded.add(CHECKS_ID);
         this.cursor = null;
         if (this.narrow())
           this.screen = { kind: "detail" };
@@ -13111,6 +13238,9 @@ class Forge extends View {
         return;
       case "fold":
         this.fold(command.root, command.row, view, cx);
+        return;
+      case "fold_section":
+        this.passedShown = !this.passedShown;
         return;
       case "filter":
         handles.input.focus();
@@ -13180,9 +13310,18 @@ class Forge extends View {
       this.expanded.clear();
     }
     this.source = source;
-    const fetched = extraView(source === null ? null : this.loader.details.state(source.key), this.expanded, now, selected?.kind === "run" ? selected.run : null);
-    if (this.keyFocus === "detail" && findJob(fetched, this.cursor) === null)
-      this.cursor = jobOrder(fetched)[0]?.id ?? null;
+    if (this.opening !== null)
+      this.expanded.add(openId(runGroupId(this.opening)));
+    const fetched = extraView(source === null ? null : this.loader.details.state(source.key), this.expanded, this.pastOf(source), now);
+    if (this.opening !== null && fetched.kind === "ok") {
+      this.cursor = runGroupId(this.opening);
+      this.opening = null;
+    }
+    if (this.keyFocus === "detail") {
+      const stops = stopsOf(fetched);
+      if (!stops.some((stop) => stop.id === this.cursor))
+        this.cursor = stops[0]?.id ?? null;
+    }
     const { writes } = this;
     writes.show(target, {
       state: readState(),
@@ -13191,15 +13330,16 @@ class Forge extends View {
     });
     const shown = selected === null ? null : detailView(selected, prOf(target), this.fetchedDetail(), this.pastOf(source), now);
     const cursorJob = this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
-    const pane = () => detail3(shown, fetched, {
+    const pane = () => detail3(shown, fetched, this.tab === "runs", {
       now,
       pickJob: (job, clickCx) => this.pickJob(job, clickCx),
-      toggleThread: (id, clickCx) => this.toggleThread(id, clickCx),
+      toggle: (id, clickCx) => this.toggle(id, clickCx),
       cursor: this.keyFocus === "detail" ? this.cursor : null
     }, {
       actions: writes.bar(shown?.url ?? null, selected === null || selected.kind === "inbox" ? null : selected.spaces[0]?.id ?? null, () => this.fetchedDetail(), t),
       status: writes.status(t),
-      jobs: cursorJob === null ? null : writes.jobButtons(cursorJob, t),
+      jobs: cursorJob === null ? null : writes.jobButtons(jobActions(cursorJob), true, t),
+      run: (group) => writes.jobButtons(runActions(group), this.keyFocus === "detail" && this.cursor === group.id, t),
       composer: writes.offered.comment ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t) : null
     }, t);
     const layout = this.layout(input, view, selected, pane, handles, t);
@@ -13227,7 +13367,7 @@ class Forge extends View {
           clickCx.notify();
         },
         open: (url, clickCx) => clickCx.open_url(url)
-      }, this.writes.jobButtons(job, t), this.writes.status(t), this.keys, t);
+      }, this.writes.jobButtons(jobActions(job), true, t), this.writes.status(t), this.keys, t);
     }
     const body = this.narrow() && this.screen.kind === "detail" ? pane() : this.listPane(input, view, selected, handles, t);
     return this.narrow() ? body : besides(body, pane(), this.keyFocus === "detail", t);
@@ -13261,11 +13401,20 @@ class Forge extends View {
     const click = (row, cx) => {
       this.selection = select(view.rows, row);
       this.pending = null;
+      this.opening = null;
       this.openDetail(cx);
     };
     const { children, selectedChild } = sections(view, {
       selected,
       click,
+      workflow: (row, run, cx) => {
+        click(row, cx);
+        this.opening = run;
+      },
+      foldSection: (cx) => {
+        this.passedShown = !this.passedShown;
+        cx.notify();
+      },
       space: selectSpace,
       fold: (stack, cx) => this.fold(stack.root, stack.rootRow, view, cx),
       grown: this.grownRow(input, view),

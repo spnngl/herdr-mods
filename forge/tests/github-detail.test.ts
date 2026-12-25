@@ -93,6 +93,7 @@ const suite = ({ app = "GitHub Actions", workflow = null, runs, repo = "Org/Repo
           databaseId: workflow.id,
           event: workflow.event ?? "pull_request",
           runAttempt: workflow.attempt ?? 1,
+          url: `https://run/${workflow.id}`,
           createdAt: "2026-12-01T09:00:00Z",
           workflow: { id: `W${workflow.id}`, name: workflow.name },
         },
@@ -361,8 +362,22 @@ describe("detail", () => {
     const detail = await github.detail(gh, server(detailAnswer({ commit })).http, PR);
     const createdAt = "2026-12-01T09:00:00Z";
     expect(detail.ok && detail.value.runs).toEqual([
-      { id: 11, workflowId: "W11", event: "pull_request", createdAt, firstAttempt: true },
-      { id: 12, workflowId: "W12", event: "push", createdAt, firstAttempt: false },
+      {
+        id: 11,
+        workflowId: "W11",
+        event: "pull_request",
+        createdAt,
+        firstAttempt: true,
+        url: "https://run/11",
+      },
+      {
+        id: 12,
+        workflowId: "W12",
+        event: "push",
+        createdAt,
+        firstAttempt: false,
+        url: "https://run/12",
+      },
     ]);
   });
 

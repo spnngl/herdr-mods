@@ -183,17 +183,18 @@ export function actionBar(
     .child(agentMenu(handoff, menu, armed, handlers, t));
 }
 
-/** Start, re-run and cancel for the job under the cursor. */
+/** Start, re-run and cancel for a job or a run; `keys` is `null` where the keys act on another. */
 export function jobButtons(
   actions: JobActions,
   armed: string | null,
   handlers: ActionHandlers,
-  keys: Keys,
+  keys: Keys | null,
   t: Theme,
 ): Element | null {
   const shown = JOB_ORDER.flatMap((kind) => {
     const action = actions[kind];
-    return action === null ? [] : [actionButton(action, keyHint(keys, kind), armed, handlers, t)];
+    const hint = keys === null ? null : keyHint(keys, kind);
+    return action === null ? [] : [actionButton(action, hint, armed, handlers, t)];
   });
   return shown.length === 0 ? null : h_flex().gap(6).children(shown);
 }

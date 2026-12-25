@@ -117,7 +117,7 @@ const CHECK_FIELDS = `checkSuites(first: 50) {
   nodes {
     app { name }
     repository { nameWithOwner }
-    workflowRun { databaseId event runAttempt createdAt workflow { id name } }
+    workflowRun { databaseId event runAttempt url createdAt workflow { id name } }
     checkRuns(first: 100) {
       nodes { databaseId name status conclusion startedAt completedAt detailsUrl url }
     }
@@ -284,6 +284,7 @@ const RunOriginSchema = z.object({
   databaseId: z.number().int(),
   event: z.string(),
   runAttempt: z.number().int(),
+  url: z.string(),
   createdAt: z.string(),
   workflow: z.object({ id: z.string(), name: z.string() }),
 });
@@ -317,7 +318,7 @@ const RunSuitesSchema = z.object({
       status: z.string(),
       conclusion: z.string().nullable(),
       // Checks of another app than Actions.
-      workflowRun: RunOriginSchema.extend({ url: z.string(), updatedAt: z.string() }).nullable(),
+      workflowRun: RunOriginSchema.extend({ updatedAt: z.string() }).nullable(),
     }),
   ),
 });
@@ -836,6 +837,7 @@ const toOrigin = (run: z.infer<typeof RunOriginSchema>): RunOrigin => ({
   event: run.event,
   createdAt: run.createdAt,
   firstAttempt: run.runAttempt === 1,
+  url: run.url,
 });
 
 /** The runs behind the jobs of `toJobs`. */
@@ -854,7 +856,6 @@ const toRuns = (head: string, suites: z.infer<typeof RunSuitesSchema>): Run[] =>
             head,
             workflow: run.workflow.name,
             state: runState(suite),
-            url: run.url,
             updatedAt: run.updatedAt,
           },
         ],

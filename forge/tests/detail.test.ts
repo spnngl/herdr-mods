@@ -1,16 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import {
-  CHECKS_ID,
   detailSource,
   discussionViews,
   extraView,
   jobGroups,
-  jobOrder,
-  passedChecks,
+  openId,
+  runGroupId,
+  shutId,
+  stopsOf,
 } from "../src/core/detail";
-import type { CiState, Comment, Detail, Discussion, ForgeError, Job } from "../src/core/model";
+import type {
+  CiState,
+  Comment,
+  Detail,
+  Discussion,
+  ForgeError,
+  Job,
+  RunOrigin,
+} from "../src/core/model";
 import { sorted } from "../src/core/sorted";
+import { NO_HISTORY } from "../src/core/stats";
 import type { EntryState } from "../src/core/store";
 import { targetOf } from "../src/core/target";
 import type { AccountInput, Row } from "../src/core/view";
@@ -127,15 +137,27 @@ const job = (id: string, group: string | null, state: CiState, external = false)
     : { kind: "run", repo: REPO, runId: 1, jobId: 1, playable: false },
 });
 
+const origin = (id: number, event: string, firstAttempt = true): RunOrigin => ({
+  id,
+  workflowId: `W${id}`,
+  event,
+  createdAt: "2026-12-02T11:00:00Z",
+  firstAttempt,
+  url: `https://run/${id}`,
+});
+
+const grouped = (jobs: readonly Job[], runs: readonly RunOrigin[] = []) =>
+  jobGroups({ jobs, runs });
+
 describe("jobGroups", () => {
   test("groups the same jobs once", () => {
     const jobs = [job("lint", "CI", "success")];
-    expect(jobGroups(jobs)).toBe(jobGroups(jobs));
-    expect(jobGroups([...jobs])).not.toBe(jobGroups(jobs));
+    expect(grouped(jobs)).toBe(grouped(jobs));
+    expect(grouped([...jobs])).not.toBe(grouped(jobs));
   });
 
   test("groups by workflow, worst group and job first, commit statuses last as Other", () => {
-    const groups = jobGroups([
+    const groups = grouped([
       job("status", null, "failure", true),
       job("lint", "CI", "success"),
       job("e2e", "Nightly", "success"),
@@ -154,12 +176,31 @@ describe("jobGroups", () => {
   });
 
   test("orders groups of the same state by name", () => {
-    const groups = jobGroups([job("b", "Beta", "success"), job("a", "Alpha", "success")]);
+    const groups = grouped([job("b", "Beta", "success"), job("a", "Alpha", "success")]);
     expect(groups.map((group) => group.name)).toEqual(["Alpha", "Beta"]);
   });
 
+  test("keeps two runs of a workflow apart, and names their events", () => {
+    const jobs = [inRun("a", 1), inRun("b", 2), inRun("c", 1), inRun("d", 3, "Lint")];
+    const runs = [origin(1, "push"), origin(2, "pull_request"), origin(3, "push")];
+    expect(
+      grouped(jobs, runs).map(({ id, name, run, members }) => [
+        id,
+        name,
+        run?.id,
+        members.map((one) => one.id),
+      ]),
+    ).toEqual([
+      ["run:2", "CI (pull request)", 2, ["b"]],
+      ["run:1", "CI (push)", 1, ["a", "c"]],
+      ["run:3", "Lint", 3, ["d"]],
+    ]);
+    // Where forge reads no runs, the name alone groups: a GitLab stage.
+    expect(grouped([...jobs]).map(({ id }) => id)).toEqual(["group:CI", "group:Lint"]);
+  });
+
   test("marks the jobs it can read the log of", () => {
-    const [group] = jobGroups([job("mine", "CI", "success"), job("theirs", "CI", "success", true)]);
+    const [group] = grouped([job("mine", "CI", "success"), job("theirs", "CI", "success", true)]);
     expect(group?.jobs).toEqual([
       { id: "mine", name: "mine", state: "success", url: "https://ci/mine", log: true, time: null },
       {
@@ -181,7 +222,7 @@ describe("jobGroups", () => {
     );
     fc.assert(
       fc.property(jobs, (drawn) => {
-        const groups = jobGroups(drawn.map((one) => job(one.id, one.group, one.state)));
+        const groups = grouped(drawn.map((one) => job(one.id, one.group, one.state)));
         const listed = groups.flatMap((group) => group.jobs.map((one) => one.id));
         expect(sorted(listed, byText)).toEqual(
           sorted(
@@ -295,70 +336,124 @@ const failed = (last: Detail | null): EntryState<Detail, ForgeError> => ({
 
 describe("extraView", () => {
   test("has nothing for a row without detail, and says when it loads", () => {
-    expect(extraView(null, new Set(), NOW)).toEqual({ kind: "none" });
-    expect(extraView({ status: "loading" }, new Set(), NOW)).toEqual({ kind: "loading" });
+    expect(extraView(null, new Set(), NO_HISTORY, NOW)).toEqual({ kind: "none" });
+    expect(extraView({ status: "loading" }, new Set(), NO_HISTORY, NOW)).toEqual({
+      kind: "loading",
+    });
   });
 
   test("shows a fetched detail", () => {
-    const view = extraView({ status: "ok", value: DETAIL, at: NOW, signature: "" }, new Set(), NOW);
+    const view = extraView(
+      { status: "ok", value: DETAIL, at: NOW, signature: "" },
+      new Set(),
+      NO_HISTORY,
+      NOW,
+    );
     expect(view).toMatchObject({ kind: "ok", body: "Body", stale: null });
     expect(view.kind === "ok" && view.groups.map((group) => group.name)).toEqual(["CI", "Other"]);
     expect(view.kind === "ok" && view.discussions.map((one) => one.id)).toEqual(["c"]);
   });
 
   test("keeps the last detail under the error, else shows the error", () => {
-    expect(extraView(failed(DETAIL), new Set(), NOW)).toMatchObject({
+    expect(extraView(failed(DETAIL), new Set(), NO_HISTORY, NOW)).toMatchObject({
       kind: "ok",
       stale: "rate limited",
     });
-    expect(extraView(failed(null), new Set(), NOW)).toEqual({
+    expect(extraView(failed(null), new Set(), NO_HISTORY, NOW)).toEqual({
       kind: "error",
       message: "rate limited",
     });
   });
 });
 
-describe("jobOrder", () => {
-  test("lists the jobs as the pane does, and none before the detail is there", () => {
-    const view = extraView({ status: "ok", value: DETAIL, at: NOW, signature: "" }, new Set(), NOW);
-    expect(jobOrder(view).map((one) => one.id)).toEqual(["build", "lint", "ext"]);
-    expect(jobOrder({ kind: "loading" })).toEqual([]);
-  });
+const read = (value: Detail) => ({ status: "ok", value, at: NOW, signature: "" }) as const;
+const groupsOf = (value: Detail, expanded: readonly string[] = []) => {
+  const view = extraView(read(value), new Set(expanded), NO_HISTORY, NOW);
+  if (view.kind !== "ok") throw new Error("not read");
+  return view.groups;
+};
+const stops = (value: Detail, expanded: readonly string[] = []) =>
+  stopsOf(extraView(read(value), new Set(expanded), NO_HISTORY, NOW)).map(({ id }) => id);
 
-  test("lists none while the passed checks are folded, all once unfolded", () => {
-    const passed: Detail = { ...DETAIL, jobs: [job("lint", "CI", "success")] };
-    const state = { status: "ok", value: passed, at: NOW, signature: "" } as const;
-    const folded = extraView(state, new Set(), NOW);
-    expect(folded).toMatchObject({ kind: "ok", checks: "1 check passed" });
-    expect(jobOrder(folded)).toEqual([]);
-    const unfolded = extraView(state, new Set([CHECKS_ID]), NOW);
-    expect(unfolded).toMatchObject({ kind: "ok", checks: null });
-    expect(jobOrder(unfolded).map((one) => one.id)).toEqual(["lint"]);
-  });
+const folds = (value: Detail, id: string) => groupsOf(value, [id]).map((one) => one.folded);
+
+const inRun = (id: string, runId: number, group = "CI"): Job => ({
+  ...job(id, group, "success"),
+  control: { kind: "run", repo: REPO, runId, jobId: 1, playable: false },
 });
 
-describe("passedChecks", () => {
+const at = (state: CiState): Detail => ({ ...DETAIL, jobs: [job("a", "CI", state)] });
+
+describe("the groups of checks", () => {
   test.each([
-    [[], null],
-    [["success", "success"], "All 2 checks passed"],
-    [["success", "skipped", "neutral"], "1 check passed, 2 skipped"],
-    [["success", "success", "skipped"], "2 checks passed, 1 skipped"],
-    [["success", "failure"], null],
-    [["success", "running"], null],
-    [["queued"], null],
-    [["manual"], null],
-    [["canceled"], null],
-  ] as const)("%j", (states, text) => {
-    expect(passedChecks(states.map((state, i) => job(String(i), "CI", state)))).toBe(text);
+    ["success", true],
+    ["skipped", true],
+    ["neutral", true],
+    ["failure", false],
+    ["canceled", false],
+    ["running", false],
+    ["queued", false],
+    ["manual", false],
+  ] satisfies [CiState, boolean][])(
+    "one that is %s is folded: %p, until toggled",
+    (state, folded) => {
+      const value: Detail = { ...DETAIL, jobs: [job("a", "CI", state)] };
+      const [group] = groupsOf(value);
+      expect(group?.folded).toBe(folded);
+      expect(groupsOf(value, [group?.toggle ?? ""])[0]?.folded).toBe(!folded);
+    },
+  );
+
+  test("one folded by hand while it ran is folded once it passed, not opened", () => {
+    const toggled = [groupsOf(at("running"))[0]?.toggle ?? ""];
+    expect(groupsOf(at("running"), toggled)[0]?.folded).toBe(true);
+    expect(groupsOf(at("success"), toggled)[0]?.folded).toBe(true);
   });
 
-  test("folds exactly when no check failed, runs, or waits", () => {
-    fc.assert(
-      fc.property(fc.array(fc.constantFrom(...CI_STATES), { minLength: 1 }), (states) => {
-        const jobs = states.map((state, i) => job(String(i), "CI", state));
-        const quiet = states.every((state) => ["success", "skipped", "neutral"].includes(state));
-        expect(passedChecks(jobs) !== null).toBe(quiet);
-      }),
-    );
+  test("toggling one leaves the others", () => {
+    const passed: Detail = {
+      ...DETAIL,
+      jobs: [job("a", "CI", "success"), job("b", "Lint", "success")],
+    };
+    const running: Detail = {
+      ...DETAIL,
+      jobs: [job("a", "CI", "running"), job("b", "Lint", "running")],
+    };
+    expect(folds(passed, openId("group:CI"))).toEqual([false, true]);
+    expect(folds(running, shutId("group:CI"))).toEqual([true, false]);
+  });
+
+  test("a run says what started it and what it took; another check does not", () => {
+    const time = { startedAt: "2026-12-02T11:00:00Z", endedAt: "2026-12-02T11:20:00Z" };
+    const value: Detail = {
+      ...DETAIL,
+      runs: [origin(1, "pull_request")],
+      jobs: [{ ...job("a", "CI", "success"), time }, job("b", "Netlify", "success", true)],
+    };
+    const [ci, netlify] = groupsOf(value);
+    expect(ci).toMatchObject({
+      id: runGroupId(1),
+      toggle: openId(runGroupId(1)),
+      counts: "1 passed",
+      facts: "pull request · took 20m · 20m of runner time",
+    });
+    expect(netlify).toMatchObject({ id: "group:Netlify", run: null, facts: null });
+    const queued: Detail = { ...value, jobs: [job("a", "CI", "queued")] };
+    expect(groupsOf({ ...queued, runs: [origin(1, "push", false)] })[0]?.facts).toBe("push");
+  });
+
+  test("the keyboard stops on each group, and on the jobs of the open ones", () => {
+    expect(stops(DETAIL)).toEqual(["group:CI", "build", "lint", "group:Other"]);
+    expect(stops(DETAIL, [openId("group:Other")])).toEqual([
+      "group:CI",
+      "build",
+      "lint",
+      "group:Other",
+      "ext",
+    ]);
+    expect(stops(DETAIL, [shutId("group:CI")])).toEqual(["group:CI", "group:Other"]);
+    const view = extraView(read(DETAIL), new Set(), NO_HISTORY, NOW);
+    expect(stopsOf(view).map(({ kind }) => kind)).toEqual(["group", "job", "job", "group"]);
+    expect(stopsOf({ kind: "loading" })).toEqual([]);
   });
 });

@@ -254,6 +254,7 @@ export interface RunOrigin {
   /** ISO 8601. A re-run keeps the date of the first attempt. */
   readonly createdAt: string;
   readonly firstAttempt: boolean;
+  readonly url: string;
 }
 
 /** A successful run of a workflow, on any commit. */
@@ -269,10 +270,15 @@ export interface Run extends RunOrigin {
   readonly head: string;
   readonly workflow: string;
   readonly state: CiState;
-  readonly url: string;
   /** ISO 8601: when it ended, once it has. */
   readonly updatedAt: string;
 }
+
+/** A workflow's name, with its event when `names`, its head's, has that name twice. */
+export const workflowLabel = (name: string, event: string, names: readonly string[]): string =>
+  names.filter((other) => other === name).length > 1
+    ? `${name} (${event.replaceAll("_", " ")})`
+    : name;
 
 /** Re-run a run's failed jobs, or one job. */
 export type RetryScope = "failed" | "job";

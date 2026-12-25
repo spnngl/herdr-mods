@@ -2,11 +2,10 @@ import { div } from "gpui-kit";
 import type { Context, Element } from "gpui-kit";
 import { TextView, h_flex, v_flex } from "gpui-base";
 import type { Theme } from "gpui-base";
-import type { CommentView, DiscussionView, ExtraView, JobGroup, JobView } from "../core/detail";
+import type { CommentView, DiscussionView, ExtraView, GroupView, JobView } from "../core/detail";
 import type { DetailView } from "../core/view";
-import { CHECKS_ID } from "../core/detail";
 import { jobMs, span } from "../core/stats";
-import { GREEN, ciMark } from "./style";
+import { button, ciMark } from "./style";
 
 /** Parts the copy builds: they need its retained state. */
 export interface DetailSlots {
@@ -16,6 +15,8 @@ export interface DetailSlots {
   readonly status: Element | null;
   /** Re-run and cancel for the job under the cursor. */
   readonly jobs: Element | null;
+  /** Re-run and cancel for a workflow run. */
+  readonly run: (group: GroupView) => Element | null;
   /** The comment box, on a PR. */
   readonly composer: Element | null;
 }
@@ -25,9 +26,9 @@ export interface DetailHandlers {
   readonly now: number;
   /** Shows a job's log, or opens a job the forge serves no log for. */
   readonly pickJob: (job: JobView, cx: Context) => void;
-  /** Folds or unfolds a resolved thread, or the checks (`CHECKS_ID`). */
-  readonly toggleThread: (id: string, cx: Context) => void;
-  /** The job up and down move to while the pane has focus; `null` without focus. */
+  /** Folds or unfolds a resolved thread, or a group of checks by its `toggle`. */
+  readonly toggle: (id: string, cx: Context) => void;
+  /** The `Stop.id` up and down move to while the pane has focus; `null` without focus. */
   readonly cursor: string | null;
 }
 
@@ -72,20 +73,67 @@ function jobRow(job: JobView, handlers: DetailHandlers, t: Theme): Element {
     );
 }
 
-function jobGroup(group: JobGroup, handlers: DetailHandlers, t: Theme): Element {
+/** A workflow run: its state, what started it, its times, its writes, and its jobs. A click on its name folds it. */
+function jobGroup(
+  group: GroupView,
+  handlers: DetailHandlers,
+  slots: DetailSlots,
+  t: Theme,
+): Element {
+  const { id, name, run, folded, facts } = group;
   const mark = ciMark(group.state, t);
-  return v_flex()
+  const block = v_flex()
+    .id(`group:${id}`)
     .gap(1)
     .child(
       h_flex()
+        .id("name")
         .gap(8)
         .px(6)
+        .h(24)
+        .rounded(5)
         .text_size(12)
-        .font_semibold()
+        .cursor_pointer()
+        .when(id === handlers.cursor, (el) => el.bg(t.selection))
+        .hover((style) => style.bg(t.secondary))
+        .on_click((_event, cx) => handlers.toggle(group.toggle, cx))
         .child(div().w(12).flex_none().text_color(mark.color).child(mark.glyph))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(group.name)),
+        .child(
+          div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(name),
+        )
+        .child(div().flex_none().text_size(11).text_color(t.muted_foreground).child(group.counts))
+        .child(
+          div()
+            .flex_none()
+            .text_color(t.muted_foreground)
+            .child(folded ? "▸" : "▾"),
+        ),
+    );
+  if (folded) return block;
+  const writes = slots.run(group);
+  return block
+    .children(
+      facts === null
+        ? []
+        : [div().pl(26).pr(6).text_size(11).text_color(t.muted_foreground).child(facts)],
     )
-    .children(group.jobs.map((job) => jobRow(job, handlers, t)));
+    .children(
+      run === null
+        ? []
+        : [
+            h_flex()
+              .pl(26)
+              .py(4)
+              .gap(6)
+              .children(writes === null ? [] : [writes])
+              .child(button("open", "Open run", (cx) => cx.open_url(run.url), t)),
+          ],
+    )
+    .child(
+      v_flex()
+        .pl(20)
+        .children(group.jobs.map((job) => jobRow(job, handlers, t))),
+    );
 }
 
 function comment(id: string, item: CommentView, action: string, t: Theme): Element {
@@ -112,7 +160,7 @@ function discussion(item: DiscussionView, handlers: DetailHandlers, t: Theme): E
     .text_size(11.5)
     .text_color(t.muted_foreground)
     .when(item.resolved, (el) =>
-      el.cursor_pointer().on_click((_event, cx) => handlers.toggleThread(item.id, cx)),
+      el.cursor_pointer().on_click((_event, cx) => handlers.toggle(item.id, cx)),
     )
     .child(item.resolved ? (item.folded ? "▸" : "▾") : "•")
     .child(div().flex_1().min_w(0).truncate().font_family(t.typography.mono).child(item.where))
@@ -127,70 +175,82 @@ function discussion(item: DiscussionView, handlers: DetailHandlers, t: Theme): E
     );
 }
 
-function extra(view: ExtraView, handlers: DetailHandlers, slots: DetailSlots, t: Theme): Element[] {
-  const note = (text: string) => div().text_size(12).text_color(t.muted_foreground).child(text);
+const note = (text: string, t: Theme): Element =>
+  div().text_size(12).text_color(t.muted_foreground).child(text);
+
+/** The checks, or why nothing is fetched yet. */
+function checks(
+  view: ExtraView,
+  handlers: DetailHandlers,
+  slots: DetailSlots,
+  t: Theme,
+): Element[] {
   switch (view.kind) {
     case "none":
       return [];
     case "loading":
-      return [note("Loading…")];
+      return [note("Loading…", t)];
     case "error":
       return [div().text_size(12).text_color(t.destructive).child(view.message)];
-    case "ok": {
-      const parts: Element[] = [];
-      if (view.stale !== null)
-        parts.push(
-          div().text_size(12).text_color(t.destructive).child(`Not refreshed: ${view.stale}`),
-        );
-      parts.push(heading("Checks", t));
-      parts.push(
+    case "ok":
+      return [
+        ...(view.stale === null
+          ? []
+          : [div().text_size(12).text_color(t.destructive).child(`Not refreshed: ${view.stale}`)]),
+        heading("Checks", t),
         view.groups.length === 0
-          ? note("No checks on the head commit.")
-          : view.checks === null
-            ? v_flex()
-                .gap(8)
-                .children(view.groups.map((group) => jobGroup(group, handlers, t)))
-            : h_flex()
-                .id("forge-checks")
-                .gap(8)
-                .px(6)
-                .h(24)
-                .rounded(5)
-                .text_size(12)
-                .cursor_pointer()
-                .hover((style) => style.bg(t.secondary))
-                .on_click((_event, cx) => handlers.toggleThread(CHECKS_ID, cx))
-                .child(div().w(12).flex_none().text_color(GREEN).child("✓"))
-                .child(div().flex_1().text_color(t.foreground).child(view.checks))
-                .child(div().text_color(t.muted_foreground).child("show")),
-      );
-      if (slots.jobs !== null) parts.push(slots.jobs);
-      if (view.body !== null) {
-        parts.push(heading("Description", t));
-        parts.push(
-          view.body.trim() === "" ? note("No description.") : markdown("forge-body", view.body),
-        );
-        parts.push(heading("Conversation", t));
-        parts.push(
-          view.discussions.length === 0
-            ? note("No comments.")
-            : v_flex()
-                .gap(8)
-                .children(view.discussions.map((item) => discussion(item, handlers, t))),
-        );
-        if (slots.composer !== null) parts.push(slots.composer);
-      }
-      return parts;
-    }
+          ? note("No checks on the head commit.", t)
+          : v_flex()
+              .gap(4)
+              .children(view.groups.map((group) => jobGroup(group, handlers, slots, t))),
+        ...(slots.jobs === null ? [] : [slots.jobs]),
+      ];
     default:
       view satisfies never;
       throw new Error("unknown detail view");
   }
 }
 
+/** A PR's description and comments; nothing for a branch, or until they are fetched. */
+function conversation(
+  view: ExtraView,
+  handlers: DetailHandlers,
+  slots: DetailSlots,
+  t: Theme,
+): Element[] {
+  if (view.kind !== "ok" || view.body === null) return [];
+  return [
+    heading("Description", t),
+    view.body.trim() === "" ? note("No description.", t) : markdown("forge-body", view.body),
+    heading("Conversation", t),
+    view.discussions.length === 0
+      ? note("No comments.", t)
+      : v_flex()
+          .gap(8)
+          .children(view.discussions.map((item) => discussion(item, handlers, t))),
+    ...(slots.composer === null ? [] : [slots.composer]),
+  ];
+}
+
+const facts = (shown: DetailView, t: Theme): Element =>
+  v_flex()
+    .gap(4)
+    .text_size(12)
+    .children(
+      shown.facts.map((fact) =>
+        h_flex()
+          .items_start()
+          .gap(8)
+          .child(div().w(72).flex_none().text_color(t.muted_foreground).child(fact.label))
+          .child(div().flex_1().min_w(0).text_color(t.foreground).child(fact.value)),
+      ),
+    );
+
+/** The detail pane; `checksFirst` puts the facts under the checks, for a row of the Actions tab. */
 export function detail(
   shown: DetailView | null,
   fetched: ExtraView,
+  checksFirst: boolean,
   handlers: DetailHandlers,
   slots: DetailSlots,
   t: Theme,
@@ -198,6 +258,8 @@ export function detail(
   if (shown === null) {
     return v_flex().p(16).text_color(t.muted_foreground).child("Select a pull request.");
   }
+  const writes = [slots.actions, ...(slots.status === null ? [] : [slots.status])];
+  const checked = checks(fetched, handlers, slots, t);
   return (
     v_flex()
       // One id per row: each starts at its top, not where the last one was scrolled.
@@ -209,22 +271,11 @@ export function detail(
       .min_w(0)
       .child(div().text_size(12).text_color(t.muted_foreground).child(shown.ref))
       .child(div().text_size(15).font_semibold().text_color(t.foreground).child(shown.title))
-      .child(
-        v_flex()
-          .gap(4)
-          .text_size(12)
-          .children(
-            shown.facts.map((fact) =>
-              h_flex()
-                .items_start()
-                .gap(8)
-                .child(div().w(72).flex_none().text_color(t.muted_foreground).child(fact.label))
-                .child(div().flex_1().min_w(0).text_color(t.foreground).child(fact.value)),
-            ),
-          ),
+      .children(
+        checksFirst
+          ? [...writes, ...checked, heading("About", t), facts(shown, t)]
+          : [facts(shown, t), ...writes, ...checked],
       )
-      .child(slots.actions)
-      .children(slots.status === null ? [] : [slots.status])
-      .children(extra(fetched, handlers, slots, t))
+      .children(conversation(fetched, handlers, slots, t))
   );
 }
