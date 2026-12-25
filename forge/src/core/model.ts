@@ -213,6 +213,13 @@ export type JobControl =
   /** A status or check from another CI: the browser only. */
   | { readonly kind: "external" };
 
+/** When a job had a runner, in ISO 8601. */
+export interface JobTime {
+  readonly startedAt: string;
+  /** `null` while it runs. */
+  readonly endedAt: string | null;
+}
+
 /** One CI job of a head commit. */
 export interface Job {
   /** Unique among the commit's jobs. */
@@ -223,6 +230,8 @@ export interface Job {
   readonly state: CiState;
   readonly url: string;
   readonly control: JobControl;
+  /** `null` until it starts, when it never did, or where the forge does not say. */
+  readonly time: JobTime | null;
 }
 
 /** A job the forge lets the mod re-run and cancel. */
@@ -230,20 +239,34 @@ export type ControlledJob = Job & { readonly control: Exclude<JobControl, { kind
 
 export const controlled = (job: Job): job is ControlledJob => job.control.kind !== "external";
 
-/** A workflow run on a head commit: what the Actions tab lists. */
-export interface Run {
+/** Where a workflow run comes from: what its duration is judged by. */
+export interface RunOrigin {
   /** The forge's id, which its jobs name as `runId`. */
   readonly id: number;
+  /** The forge's id of its workflow, whose past runs it is compared with. */
+  readonly workflowId: string;
+  /** What started it: `pull_request`, `push`, `schedule`, ... */
+  readonly event: string;
+  /** ISO 8601. A re-run keeps the date of the first attempt. */
+  readonly createdAt: string;
+  readonly firstAttempt: boolean;
+}
+
+/** A successful run of a workflow, on any commit. */
+export interface PastRun {
+  readonly event: string;
+  /** From its creation to its end, the wait for a runner included. */
+  readonly ms: number;
+}
+
+/** A workflow run on a head commit: what the Actions tab lists. */
+export interface Run extends RunOrigin {
   /** The PR or branch whose head it ran on: a `PrKey`, or `host/path@branch`. */
   readonly head: string;
   readonly workflow: string;
-  /** What started it: `pull_request`, `push`, `schedule`, ... */
-  readonly event: string;
   readonly state: CiState;
   readonly url: string;
-  /** ISO 8601, as is `updatedAt`. */
-  readonly createdAt: string;
-  /** When it ended, once it has. */
+  /** ISO 8601: when it ended, once it has. */
   readonly updatedAt: string;
 }
 
@@ -307,6 +330,8 @@ export interface Detail {
   /** Oldest first. */
   readonly discussions: readonly Discussion[];
   readonly jobs: readonly Job[];
+  /** The runs the jobs belong to; empty where forge does not read them. */
+  readonly runs: readonly RunOrigin[];
   /** `null` for a branch, or a forge that does not say. */
   readonly size: DiffSize | null;
   /** `null` for a branch, or a forge that does not say. */

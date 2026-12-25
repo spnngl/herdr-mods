@@ -753,6 +753,7 @@ describe("gitlab.detail", () => {
         group: "test",
         state: "success",
         url: jobUrl(1),
+        time: null,
         control: control(1),
       },
       {
@@ -761,6 +762,7 @@ describe("gitlab.detail", () => {
         group: null,
         state: "neutral",
         url: jobUrl(2),
+        time: null,
         control: control(2),
       },
       {
@@ -769,6 +771,7 @@ describe("gitlab.detail", () => {
         group: "test",
         state: "failure",
         url: "https://gitlab.example.io/group/sub/repo/-/pipelines/42",
+        time: null,
         control: control(3),
       },
       {
@@ -777,6 +780,7 @@ describe("gitlab.detail", () => {
         group: "test",
         state: "manual",
         url: jobUrl(4),
+        time: null,
         control: { kind: "external" },
       },
       {
@@ -785,6 +789,7 @@ describe("gitlab.detail", () => {
         group: "test",
         state: "neutral",
         url: jobUrl(6),
+        time: null,
         control: control(6),
       },
       {
@@ -793,6 +798,7 @@ describe("gitlab.detail", () => {
         group: "test",
         state: "success",
         url: jobUrl(7),
+        time: null,
         control: control(7),
       },
     ]);
@@ -891,7 +897,7 @@ describe("gitlab.branchDetail", () => {
       }),
     );
     expect(await gitlab.branchDetail(gl, http, MAIN)).toEqual(
-      ok({ body: null, discussions: [], jobs: [], size: null, rules: null }),
+      ok({ body: null, discussions: [], jobs: [], runs: [], size: null, rules: null }),
     );
   });
 
@@ -909,6 +915,7 @@ const JOB: ControlledJob = {
   group: "test",
   state: "failure",
   url: "https://gitlab.example.io/group/sub/repo/-/jobs/9",
+  time: null,
   control: { kind: "run", repo: REPO, runId: 42, jobId: 9, playable: false },
 };
 

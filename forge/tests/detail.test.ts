@@ -121,6 +121,7 @@ const job = (id: string, group: string | null, state: CiState, external = false)
   group,
   state,
   url: `https://ci/${id}`,
+  time: null,
   control: external
     ? { kind: "external" }
     : { kind: "run", repo: REPO, runId: 1, jobId: 1, playable: false },
@@ -160,8 +161,15 @@ describe("jobGroups", () => {
   test("marks the jobs it can read the log of", () => {
     const [group] = jobGroups([job("mine", "CI", "success"), job("theirs", "CI", "success", true)]);
     expect(group?.jobs).toEqual([
-      { id: "mine", name: "mine", state: "success", url: "https://ci/mine", log: true },
-      { id: "theirs", name: "theirs", state: "success", url: "https://ci/theirs", log: false },
+      { id: "mine", name: "mine", state: "success", url: "https://ci/mine", log: true, time: null },
+      {
+        id: "theirs",
+        name: "theirs",
+        state: "success",
+        url: "https://ci/theirs",
+        log: false,
+        time: null,
+      },
     ]);
   });
 
@@ -266,6 +274,7 @@ describe("discussionViews", () => {
 const DETAIL: Detail = {
   body: "Body",
   size: null,
+  runs: [],
   rules: null,
   discussions: [{ kind: "comment", id: "c", comment: said("hi") }],
   jobs: [

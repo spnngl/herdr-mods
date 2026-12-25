@@ -123,12 +123,14 @@ const job = (id: string, state: CiState, control: JobControl = run): Job => ({
   state,
   url: "",
   control,
+  time: null,
 });
 const detailWith = (jobs: readonly Job[]): Detail => ({
   body: null,
   discussions: [],
   jobs,
   size: null,
+  runs: [],
   rules: null,
 });
 const logIds = (one: PullRequest, jobs: readonly Job[]): string[] =>

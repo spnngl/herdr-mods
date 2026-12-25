@@ -40,13 +40,19 @@ secondary text 11–12 px in the muted foreground.
   newest first. A row: CI glyph, repo, workflow, `#12 title` or the branch,
   age. Only the latest run of each workflow and event on the head of a listed
   PR or of a Pipelines branch. Its detail is its PR's, with that run's checks
-  only. Lines over the sections say which accounts have no runs, and why.
+  only. Lines over the sections say which accounts have no runs, and why. A
+  row also says `took 51m`, or `done in 12m–29m` while it is pending.
 - **A card** opens right of a row, over the detail, once the pointer rests
   300 ms on it: ref, whole title, `head → base`, `Merge:` what blocks it
   (green ready, amber waiting, red for you to fix), review, `+51 −11, 4
   files`, comments, checks by state, the failing ones by name. `Loading…`
   until the detail is there. A pipeline shows its checks, an inbox row its
   whole title and reason, a run its workflow, event and own checks.
+- **CI times**, GitHub only for now, in the card and the detail: `6 runners ·
+  waited 11m · 48m of runner time · done in 12m–29m`, and `took 51m` once all
+  ended. `Merge:` adds `ready in 12m–29m` when only required checks keep it.
+  An estimate is always a range, from half to nine in ten of the workflow's
+  past runs; `later than usual` past that, nothing under five past runs.
 - **Detail** (right, 380 px, bordered left; its own screen when narrow): the
   ref and title, facts (Author, Branch `head → base`, Review, Merge, CI, You
   are, Spaces, Stack, Restack, Updated, Unread), a row of bordered buttons

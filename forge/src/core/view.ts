@@ -1,4 +1,3 @@
-import { mergeText } from "./blockers";
 import type { Section } from "./config";
 import type { SpaceRepos } from "./git";
 import { onSpaceBranch, spaceTracks } from "./links";
@@ -24,6 +23,8 @@ import type { Result } from "./result";
 import { byTime, sorted } from "./sorted";
 import { stackPlaces } from "./stacks";
 import type { Place } from "./stacks";
+import { ciText, mergeStatus } from "./stats";
+import type { HistoryOf } from "./stats";
 import { shownValue } from "./store";
 import type { EntryState } from "./store";
 
@@ -118,6 +119,8 @@ export interface RunRow {
   readonly url: string;
   /** Since it ended, or since it was created while it has not. */
   readonly age: string;
+  /** How long it took, or when it should be done; `null` when that cannot be told. */
+  readonly time: string | null;
   /** The spaces on the PR's branch, or that track the branch. */
   readonly spaces: readonly SpaceChip[];
 }
@@ -473,12 +476,17 @@ export function listView(input: ListInput): ListView {
 }
 
 /** The detail pane, from the listing alone. */
+interface Fact {
+  readonly label: string;
+  readonly value: string;
+}
+
 export interface DetailView {
   readonly title: string;
   /** `owner/repo#N`, the repo of a branch, or the repo for an inbox item. */
   readonly ref: string;
   readonly url: string;
-  readonly facts: readonly { readonly label: string; readonly value: string }[];
+  readonly facts: readonly Fact[];
 }
 
 export const REVIEW_TEXT: Readonly<Record<Review, string>> = {
@@ -491,7 +499,19 @@ export const REVIEW_TEXT: Readonly<Record<Review, string>> = {
 const spaceNames = (spaces: readonly SpaceChip[]): string =>
   spaces.length === 0 ? "none" : spaces.map((space) => space.name).join(", ");
 
-function prDetail(pr: PullRequest, row: PrRow, detail: Detail | null, now: number): DetailView {
+/** A CI state, and what its runs took. */
+const ciFact = (state: CiState | null, stats: string | null): Fact => ({
+  label: "CI",
+  value: [state ?? "none", ...(stats === null ? [] : [stats])].join(" · "),
+});
+
+function prDetail(
+  pr: PullRequest,
+  row: PrRow,
+  detail: Detail | null,
+  past: HistoryOf,
+  now: number,
+): DetailView {
   const head = pr.head.repo;
   const fork = head === null ? "deleted fork:" : sameRepoHead(pr) ? "" : `${head.path}:`;
   return {
@@ -502,8 +522,8 @@ function prDetail(pr: PullRequest, row: PrRow, detail: Detail | null, now: numbe
       { label: "Author", value: pr.author },
       { label: "Branch", value: `${fork}${pr.head.branch} → ${pr.base}` },
       { label: "Review", value: REVIEW_TEXT[pr.review] },
-      { label: "Merge", value: mergeText(pr, detail) },
-      { label: "CI", value: ciState(pr.ci) ?? "none" },
+      { label: "Merge", value: mergeStatus(pr, detail, past, now) },
+      ciFact(ciState(pr.ci), ciText(detail, null, past, now)),
       {
         label: "You are",
         value: pr.roles.length === 0 ? "not involved; a space has its branch" : pr.roles.join(", "),
@@ -527,6 +547,7 @@ export function detailView(
   row: Row,
   pr: PullRequest | null,
   detail: Detail | null,
+  past: HistoryOf,
   now: number,
 ): DetailView | null {
   switch (row.kind) {
@@ -546,7 +567,7 @@ export function detailView(
         ref: row.repo,
         url: row.url,
         facts: [
-          { label: "CI", value: row.ci ?? "none" },
+          ciFact(row.ci, ciText(detail, null, past, now)),
           { label: "Spaces", value: spaceNames(row.spaces) },
         ],
       };
@@ -558,13 +579,13 @@ export function detailView(
         facts: [
           { label: "For", value: row.subject },
           { label: "Event", value: row.event.replaceAll("_", " ") },
-          { label: "CI", value: row.ci },
+          ciFact(row.ci, ciText(detail, row.run, past, now)),
           { label: "Spaces", value: spaceNames(row.spaces) },
           { label: "Updated", value: row.age },
         ],
       };
     case "pr":
-      return pr === null ? null : prDetail(pr, row, detail, now);
+      return pr === null ? null : prDetail(pr, row, detail, past, now);
     default:
       row satisfies never;
       throw new Error("unknown row");

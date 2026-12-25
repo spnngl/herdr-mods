@@ -649,6 +649,7 @@ function toJobs(account: Account, repo: RepoRef, pipeline: DetailPipeline | null
                 jobId: idOf(job.id),
                 playable: job.playable,
               },
+        time: null,
       },
     ];
   });
@@ -709,6 +710,7 @@ async function detail(
     body: mr.description ?? "",
     discussions: toDiscussions(mr.discussions.nodes, pr.url),
     jobs: toJobs(account, pr.repo, mr.headPipeline),
+    runs: [],
     size:
       diff === null
         ? null
@@ -739,6 +741,7 @@ async function branchDetail(
     body: null,
     discussions: [],
     jobs: toJobs(account, ref.repo, commit.latestPipeline),
+    runs: [],
     size: null,
     rules: null,
   });
@@ -793,6 +796,7 @@ export const gitlab: Adapter = {
   detail,
   branchDetail,
   runs: null,
+  pastRuns: null,
   log,
   async merge(account, http, pr, method, deleteBranch) {
     if (pr.head.sha === "") return NO_HEAD;

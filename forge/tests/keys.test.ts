@@ -20,6 +20,7 @@ const run = (id: number, state: Job["state"]): ControlledJob => ({
   group: "CI",
   state,
   url: `https://ci/${id}`,
+  time: null,
   control: { kind: "run", repo: REPO, runId: 2, jobId: id, playable: false },
 });
 const FAILED = run(1, "failure");
@@ -32,6 +33,7 @@ const shown = (job: Job): JobView => ({
   state: job.state,
   url: job.url,
   log: true,
+  time: job.time,
 });
 const JOBS = [FAILED, PASSED, EXTERNAL].map(shown);
 

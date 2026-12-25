@@ -11,6 +11,7 @@ const job = (name: string, state: CiState): Job => ({
   group: null,
   state,
   url: "u",
+  time: null,
   control: { kind: "external" },
 });
 
@@ -28,6 +29,7 @@ const detail = (fields: Partial<Detail> = {}): Detail => ({
   discussions: [],
   jobs: [],
   size: null,
+  runs: [],
   rules: { checks: [], threads: false },
   ...fields,
 });

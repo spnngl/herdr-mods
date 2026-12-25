@@ -14,17 +14,20 @@ import type {
   ForgeError,
   InboxItem,
   Job,
+  JobTime,
   LogResult,
   Mergeable,
   MergeMethod,
   MergeRules,
   PrKey,
   PrState,
+  PastRun,
   PullRequest,
   RepoRef,
   Review,
   Role,
   Run,
+  RunOrigin,
   Subject,
   Verdict,
   WriteError,
@@ -111,8 +114,10 @@ const CHECK_FIELDS = `checkSuites(first: 50) {
   nodes {
     app { name }
     repository { nameWithOwner }
-    workflowRun { databaseId event workflow { name } }
-    checkRuns(first: 100) { nodes { databaseId name status conclusion detailsUrl url } }
+    workflowRun { databaseId event runAttempt createdAt workflow { id name } }
+    checkRuns(first: 100) {
+      nodes { databaseId name status conclusion startedAt completedAt detailsUrl url }
+    }
   }
 }
 status { contexts { context state targetUrl } }`;
@@ -121,13 +126,26 @@ status { contexts { context state targetUrl } }`;
 const RUN_FIELDS = `checkSuites(first: 50) {
   nodes {
     status conclusion
-    workflowRun { databaseId event url createdAt updatedAt workflow { name } }
+    workflowRun { databaseId event runAttempt url createdAt updatedAt workflow { id name } }
   }
 }`;
 
 const RUNS_QUERY = `query($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on PullRequest { id commits(last: 1) { nodes { commit { ${RUN_FIELDS} } } } }
+  }
+}`;
+
+/** Past runs read per workflow: many are skipped, canceled or failed, and tell nothing. */
+const PAST_RUNS = 50;
+
+const PAST_RUNS_QUERY = `query($id: ID!) {
+  node(id: $id) {
+    ... on Workflow {
+      runs(first: ${PAST_RUNS}) {
+        nodes { event runAttempt createdAt updatedAt checkSuite { conclusion } }
+      }
+    }
   }
 }`;
 
@@ -247,8 +265,19 @@ const CheckRunSchema = z.object({
   name: z.string(),
   status: z.string(),
   conclusion: z.string().nullable(),
+  // Both filled before the job has a runner: read them with its state.
+  startedAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
   detailsUrl: z.string().nullable(),
   url: z.string(),
+});
+
+const RunOriginSchema = z.object({
+  databaseId: z.number().int(),
+  event: z.string(),
+  runAttempt: z.number().int(),
+  createdAt: z.string(),
+  workflow: z.object({ id: z.string(), name: z.string() }),
 });
 
 const ChecksSchema = z.object({
@@ -258,13 +287,7 @@ const ChecksSchema = z.object({
         // An app since uninstalled.
         app: z.object({ name: z.string() }).nullable(),
         repository: z.object({ nameWithOwner: z.string() }),
-        workflowRun: z
-          .object({
-            databaseId: z.number().int(),
-            event: z.string(),
-            workflow: z.object({ name: z.string() }),
-          })
-          .nullable(),
+        workflowRun: RunOriginSchema.nullable(),
         checkRuns: z.object({ nodes: z.array(CheckRunSchema) }),
       }),
     ),
@@ -286,18 +309,28 @@ const RunSuitesSchema = z.object({
       status: z.string(),
       conclusion: z.string().nullable(),
       // Checks of another app than Actions.
-      workflowRun: z
-        .object({
-          databaseId: z.number().int(),
-          event: z.string(),
-          url: z.string(),
-          createdAt: z.string(),
-          updatedAt: z.string(),
-          workflow: z.object({ name: z.string() }),
-        })
-        .nullable(),
+      workflowRun: RunOriginSchema.extend({ url: z.string(), updatedAt: z.string() }).nullable(),
     }),
   ),
+});
+
+const PastRunsSchema = z.object({
+  // A workflow deleted since is `null`.
+  node: z
+    .object({
+      runs: z.object({
+        nodes: z.array(
+          z.object({
+            event: z.string(),
+            runAttempt: z.number().int(),
+            createdAt: z.iso.datetime(),
+            updatedAt: z.iso.datetime(),
+            checkSuite: z.object({ conclusion: z.string().nullable() }),
+          }),
+        ),
+      }),
+    })
+    .nullable(),
 });
 
 // A PR deleted since the listing is `null`.
@@ -785,19 +818,31 @@ const branchRunsQuery = (count: number): string =>
     }`,
   );
 
+const toOrigin = (run: z.infer<typeof RunOriginSchema>): RunOrigin => ({
+  id: run.databaseId,
+  workflowId: run.workflow.id,
+  event: run.event,
+  createdAt: run.createdAt,
+  firstAttempt: run.runAttempt === 1,
+});
+
+/** The runs behind the jobs of `toJobs`. */
+const originsOf = (checks: Checks): RunOrigin[] =>
+  checks.checkSuites.nodes.flatMap(({ workflowRun }) =>
+    workflowRun === null ? [] : [toOrigin(workflowRun)],
+  );
+
 const toRuns = (head: string, suites: z.infer<typeof RunSuitesSchema>): Run[] =>
   suites.nodes.flatMap(({ workflowRun: run, ...suite }) =>
     run === null
       ? []
       : [
           {
-            id: run.databaseId,
+            ...toOrigin(run),
             head,
             workflow: run.workflow.name,
-            event: run.event,
             state: runState(suite),
             url: run.url,
-            createdAt: run.createdAt,
             updatedAt: run.updatedAt,
           },
         ],
@@ -841,6 +886,43 @@ async function runs(
   ]);
 }
 
+/**
+ * How long the latest runs of a workflow took. Successful first attempts
+ * only: a failure ends early, and a re-run keeps its first creation time.
+ */
+async function pastRuns(
+  account: Account,
+  http: Http,
+  workflowId: string,
+): Promise<Result<PastRun[], ForgeError>> {
+  const answer = await graphql(account, http, PAST_RUNS_QUERY, { id: workflowId }, PastRunsSchema);
+  if (!answer.ok) return answer;
+  return ok(
+    (answer.value.node?.runs.nodes ?? []).flatMap((run) =>
+      run.runAttempt === 1 && run.checkSuite.conclusion === "SUCCESS"
+        ? [{ event: run.event, ms: Date.parse(run.updatedAt) - Date.parse(run.createdAt) }]
+        : [],
+    ),
+  );
+}
+
+const RAN: ReadonlySet<CiState> = new Set(["success", "failure", "neutral"]);
+
+/**
+ * When a job had a runner. GitHub dates a queued job too, and one canceled
+ * or skipped before it had a runner: neither says anything.
+ */
+function toTime({
+  startedAt,
+  completedAt,
+  ...run
+}: z.infer<typeof CheckRunSchema>): JobTime | null {
+  const state = runState(run);
+  if (startedAt === null) return null;
+  if (state === "running") return { startedAt, endedAt: null };
+  return RAN.has(state) && completedAt !== null ? { startedAt, endedAt: completedAt } : null;
+}
+
 function runState(run: Pick<z.infer<typeof CheckRunSchema>, "status" | "conclusion">): CiState {
   if (run.status !== "COMPLETED") return RUN_STATUS[run.status] ?? "queued";
   return CONCLUSION[run.conclusion ?? ""] ?? "neutral";
@@ -882,6 +964,7 @@ function toJobs(account: Account, checks: Checks, statusUrl: string): Job[] {
                   jobId: run.databaseId,
                   playable: false,
                 },
+          time: toTime(run),
         },
       });
     }
@@ -893,6 +976,7 @@ function toJobs(account: Account, checks: Checks, statusUrl: string): Job[] {
     state: ROLLUP[context.state] ?? "neutral",
     url: context.targetUrl ?? statusUrl,
     control: { kind: "external" },
+    time: null,
   }));
   return [...[...latest.values()].map(({ job }) => job), ...statuses];
 }
@@ -968,6 +1052,7 @@ async function detail(
     body: node.body,
     discussions: toDiscussions(node),
     jobs: commit === undefined ? [] : toJobs(account, commit, `${pr.url}/checks`),
+    runs: commit === undefined ? [] : originsOf(commit),
     size: { additions: node.additions, deletions: node.deletions, files: node.changedFiles },
     rules: toRules(node.baseRef),
   });
@@ -993,6 +1078,7 @@ async function branchDetail(
     body: null,
     discussions: [],
     jobs: toJobs(account, target, target.url),
+    runs: originsOf(target),
     size: null,
     rules: null,
   });
@@ -1132,6 +1218,7 @@ export function createGithub(now: () => number): Adapter {
     detail,
     branchDetail,
     runs,
+    pastRuns,
     log,
     merge,
     async approve(account, http, pr) {

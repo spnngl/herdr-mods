@@ -802,6 +802,7 @@ describe("branches", () => {
       ok({
         body: null,
         size: null,
+        runs: [],
         rules: null,
         discussions: [],
         jobs: [
@@ -811,6 +812,7 @@ describe("branches", () => {
             group: null,
             state: "success",
             url: `${WEB}/org/repo/commit/cafe`,
+            time: null,
             control: { kind: "external" },
           },
         ],
@@ -823,7 +825,7 @@ describe("branches", () => {
     forge.status["org/repo@main"] = combined("", null, "cafe");
     const { adapter, http } = fake(forge);
     expect(await adapter.branchDetail(fj, http, { repo: REPO, branch: "main" })).toEqual(
-      ok({ body: null, discussions: [], jobs: [], size: null, rules: null }),
+      ok({ body: null, discussions: [], jobs: [], runs: [], size: null, rules: null }),
     );
   });
 
@@ -913,6 +915,7 @@ describe("detail", () => {
       ok({
         body: "Body 1",
         size: null,
+        runs: [],
         rules: null,
         discussions: [
           {
@@ -992,6 +995,7 @@ describe("detail", () => {
             group: "ci",
             state: "failure",
             url: "https://ci.example/2",
+            time: null,
             control: external,
           },
           {
@@ -1000,6 +1004,7 @@ describe("detail", () => {
             group: null,
             state: "running",
             url: PR.url,
+            time: null,
             control: external,
           },
           {
@@ -1008,6 +1013,7 @@ describe("detail", () => {
             group: null,
             state: "neutral",
             url: PR.url,
+            time: null,
             control: external,
           },
           {
@@ -1016,6 +1022,7 @@ describe("detail", () => {
             group: "x",
             state: "neutral",
             url: "https://ci.example/3",
+            time: null,
             control: external,
           },
         ],
@@ -1060,11 +1067,13 @@ const STATUS_JOB: Job = {
   group: "ci",
   state: "failure",
   url: "https://ci.example/2",
+  time: null,
   control: { kind: "external" },
 };
 
 const RUN_JOB: ControlledJob = {
   ...STATUS_JOB,
+  time: null,
   control: { kind: "run", repo: REPO, runId: 1, jobId: 2, playable: true },
 };
 

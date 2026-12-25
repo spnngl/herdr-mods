@@ -3,6 +3,8 @@ import type { Account, CiState, ForgeError, Listing, Run } from "./model";
 import { onSpaceBranch, spaceTracks } from "./links";
 import type { SpaceRepos } from "./git";
 import { byTime, sorted } from "./sorted";
+import { runTime } from "./stats";
+import type { HistoryOf } from "./stats";
 import { shownValue } from "./store";
 import type { EntryState } from "./store";
 import { age, chip, chipsOf, describeError, knownSpaces, matches } from "./view";
@@ -101,10 +103,14 @@ function note(account: Account, state: RunsState): string | null {
   }
 }
 
-/** What the Actions tab shows. `runsOf` is `null` for an account whose forge lists no runs yet. */
+/**
+ * What the Actions tab shows. `runsOf` is `null` for an account whose forge
+ * lists no runs yet; `pastOf` has the past runs that say when one will be done.
+ */
 export function runsView(
   { accounts, hidden, spaces, filter, now }: ListInput,
   runsOf: (account: Account) => RunsState | null,
+  pastOf: (account: Account) => HistoryOf,
 ): ListView {
   const known = knownSpaces(spaces);
   const wanted = filter.trim().toLowerCase();
@@ -144,6 +150,7 @@ export function runsView(
           ci: run.state,
           url: run.url,
           age: age(movedAt(run), now),
+          time: runTime(run, pastOf(account), now),
           spaces: chipsOf(known, on),
         },
       });

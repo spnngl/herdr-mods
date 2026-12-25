@@ -2,6 +2,7 @@ import { prKey } from "../src/core/model";
 import type { BranchCi, ForgeError, Listing, PullRequest } from "../src/core/model";
 import type { EntryState } from "../src/core/store";
 import { prOf, targetOf } from "../src/core/target";
+import { NO_HISTORY } from "../src/core/stats";
 import { detailView } from "../src/core/view";
 import type { AccountInput, BranchRow, DetailView, InboxRow, PrRow, Row } from "../src/core/view";
 import { account } from "./accounts";
@@ -116,4 +117,4 @@ export const detailIn = (
   accounts: readonly AccountInput[],
   row: Row,
   now: number,
-): DetailView | null => detailView(row, prOf(targetOf(accounts, row)), null, now);
+): DetailView | null => detailView(row, prOf(targetOf(accounts, row)), null, NO_HISTORY, now);

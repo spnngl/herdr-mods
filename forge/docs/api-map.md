@@ -63,7 +63,14 @@ Measured on github.com, 2026-12-02, with about 30 open PRs.
   head, without `checkRuns`: 27 PRs take 1.8 s and cost 1 point, where 20 PRs
   with one check run each took 4.7 s and cost 10.
 - A run can fail with no job at all: GitHub fails one that nothing started
-  30 days after it was created (seen on spnngl/images#356).
+  30 days after it was created (seen on spnngl/images#356). Counting the jobs
+  to tell takes the query from 1.7 s to 5.4 s, so forge gives no time for a
+  run that took a day or more.
+- Past runs of a workflow: `node(id:) { ... on Workflow { runs(first: 50) } }`.
+  Only successful first attempts are used: a failure ends early, and a re-run
+  keeps the `createdAt` of its first attempt.
+- `startedAt` is set on a job still queued, and on one canceled or skipped
+  before it had a runner: read it with `status` and `conclusion`.
 - What a merge needs is in two places, and forge adds them up:
   `baseRef.refUpdateRule` (classic protection) and `baseRef.rules`
   (rulesets). GitHub cuts a long check name there and ends it with `...`.

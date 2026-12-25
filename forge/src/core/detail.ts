@@ -9,10 +9,12 @@ import type {
   Discussion,
   ForgeError,
   Job,
+  JobTime,
   PullRequest,
   Verdict,
 } from "./model";
 import { sorted } from "./sorted";
+import { runJobs } from "./stats";
 import type { EntryState } from "./store";
 import type { Target } from "./target";
 import { age, describeError } from "./view";
@@ -67,6 +69,7 @@ export interface JobView {
   readonly url: string;
   /** The forge serves its log; else it opens in the browser. */
   readonly log: boolean;
+  readonly time: JobTime | null;
 }
 
 export interface JobGroup {
@@ -84,6 +87,7 @@ const jobView = (job: Job): JobView => ({
   state: job.state,
   url: job.url,
   log: job.control.kind !== "external",
+  time: job.time,
 });
 
 /** `members` is never empty: a group exists for its jobs. */
@@ -97,12 +101,6 @@ function jobGroup(name: string, members: readonly Job[]): JobGroup {
     ),
   };
 }
-
-/** The jobs of `run` alone, or all of them without one. */
-export const runJobs = (jobs: readonly Job[], run: number | null): readonly Job[] =>
-  run === null
-    ? jobs
-    : jobs.filter((job) => job.control.kind === "run" && job.control.runId === run);
 
 /** Groups already made, by the jobs they show: a render must not sort them again. */
 const grouped = new WeakMap<readonly Job[], JobGroup[]>();
