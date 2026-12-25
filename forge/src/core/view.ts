@@ -19,6 +19,7 @@ import type {
   Review,
   Role,
 } from "./model";
+import type { Result } from "./result";
 import { byTime, sorted } from "./sorted";
 import { stackPlaces } from "./stacks";
 import type { Place } from "./stacks";
@@ -123,12 +124,16 @@ export interface ListView {
   readonly rows: readonly Row[];
 }
 
-/** A Herdr space and what its git says; `repos` is `null` until it is read. */
+/** A Herdr space and what its git says, or why git did not run; `null` until it is read. */
 export interface SpaceInput {
   readonly id: string;
   readonly name: string;
-  readonly repos: SpaceRepos | null;
+  readonly repos: Result<SpaceRepos, string> | null;
 }
+
+/** The repos of the spaces whose git is read. */
+export const readRepos = (spaces: readonly SpaceInput[]): SpaceRepos[] =>
+  spaces.flatMap(({ repos }) => (repos?.ok === true ? [repos.value] : []));
 
 export interface AccountInput {
   readonly account: Account;
@@ -214,7 +219,7 @@ const byPriority = (a: PullRequest, b: PullRequest): number =>
 
 /** What lists rows: the input's spaces with known repos, stacks, folds, and the time. */
 interface Context {
-  readonly spaces: readonly (SpaceInput & { readonly repos: SpaceRepos })[];
+  readonly spaces: readonly (SpaceChip & { readonly repos: SpaceRepos })[];
   readonly filter: string;
   readonly places: ReadonlyMap<PrKey, Place>;
   readonly restacks: ReadonlyMap<PrKey, Restack>;
@@ -369,8 +374,9 @@ function thisSpace(
   cx: Context,
 ): Pick<SectionView, "rows" | "note"> {
   if (focused === undefined) return { rows: [], note: "No space is focused." };
-  const { repos } = focused;
-  if (repos === null) return { rows: [], note: "Reading git…" };
+  if (focused.repos === null) return { rows: [], note: "Reading git…" };
+  if (!focused.repos.ok) return { rows: [], note: `Cannot read git: ${focused.repos.error}` };
+  const repos = focused.repos.value;
   if (repos.remotes.length === 0) return { rows: [], note: "No forge remote here." };
   const { branch } = repos;
   if (branch === null) return { rows: [], note: "No branch checked out." };
@@ -390,7 +396,7 @@ export function listView(input: ListInput): ListView {
   const prs = listed.flatMap((l) => l.prs);
   const cx: Context = {
     spaces: input.spaces.flatMap((space) =>
-      space.repos === null ? [] : [{ ...space, repos: space.repos }],
+      space.repos?.ok === true ? [{ ...space, repos: space.repos.value }] : [],
     ),
     filter: input.filter.trim().toLowerCase(),
     places: stackPlaces(prs),

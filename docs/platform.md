@@ -45,6 +45,23 @@ Sources, as of herdr-app 0.1.18:
   (`herdr.d.ts`). Assign the result to `unknown` and parse it with Zod on the
   same line.
 
+## Where a space is
+
+- `spaces()[].folder` is the folder the space was made in. It never follows a
+  `cd` (herdr-app `src/model.rs:697`), so a space can sit in another repo for
+  weeks. `name` (when nobody named it) and `branch` do follow its terminals.
+- The live folder is a pane's `cwd` (`panes()`). Herdr starts a space's new
+  terminals in its shown tab's focused pane (`folder_for`,
+  `src/window.rs:2817`), and `spaces()[].branch` is that same pane's.
+- `panes()[].focused` is true in the shown space only. For another space, the
+  pane of its active tab whose `branch` is the space's is the best guess
+  (`forge/src/core/places.ts`).
+- A mod's pane has no `cwd` and no `branch`.
+- A pane's `cwd` can be a subfolder of its checkout. Compare checkouts by
+  `git rev-parse --show-toplevel`, not by `cwd`.
+- During a rebase HEAD is detached, and git keeps the branch's ref in
+  `rebase-merge/head-name` or `rebase-apply/head-name` of its git folder.
+
 ## Commands and overlays
 
 - A mod's own command (`<mod>.<command>`) carries no arguments.
@@ -279,8 +296,8 @@ herdr-app 0.1.18, macOS, 2026-12-02.
   seen by the overlay and every tab.
 - `watchFolder(appHome())` reports `forge.json` written, rewritten and
   removed.
-- `spaces()` gives each space's `folder` and `machine`; `exec("git", ["-C",
-  folder, ...])` reads it, and `focused().space` follows `space.new`.
+- `exec("git", ["-C", folder, ...])` reads a space's folder on its `machine`,
+  and `focused().space` follows `space.new`.
 - A GitHub job log read through the refused redirect (about 1.5 s for
   800 KB), cut to its last lines when it arrives, renders in the log pane;
   parsed in `render`, the same log was interrupted.

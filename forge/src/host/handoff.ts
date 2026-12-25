@@ -1,4 +1,4 @@
-import { home, notify, openOverlay, run, spaces } from "herdr";
+import { home, notify, openOverlay, run } from "herdr";
 import type { Action } from "../core/actions";
 import { checkout, checkoutPlan, cloneDir } from "../core/checkout";
 import type { CheckoutError, Landing } from "../core/checkout";
@@ -19,9 +19,6 @@ type Handoff = Extract<Action, { kind: "handoff" }>;
 
 /** The tab the agent starts in. */
 const AGENT_TAB = "agent";
-
-const sameFolder = (a: string, b: string): boolean =>
-  a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 
 /**
  * Logs of the failing jobs by job id: those read ahead, the others read at
@@ -69,15 +66,13 @@ function land(landing: Landing, argv: readonly string[] | null): void {
     return;
   }
   const { folder, machine } = landing;
-  const space = spaces().find(
-    (candidate) => sameFolder(candidate.folder, folder) && candidate.machine === machine,
-  );
-  if (space === undefined) {
+  const space = sharedForge().spaceAt(landing);
+  if (space === null) {
     run("space.new", { folder, machine: machine ?? "", ...agent });
     return;
   }
-  run("space.select", { id: space.id });
-  if (argv !== null) run("tab.new", { space: space.id, folder, name: AGENT_TAB, argv });
+  run("space.select", { id: space });
+  if (argv !== null) run("tab.new", { space, folder, name: AGENT_TAB, argv });
 }
 
 /** Checks the subject out, then starts the agent on the prompt, if any. */

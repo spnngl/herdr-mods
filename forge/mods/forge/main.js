@@ -7,7 +7,7 @@ import {
   appHome as appHome2,
   checking,
   closeOverlay,
-  focused,
+  focused as focused2,
   nextCommand,
   props,
   settings,
@@ -6593,6 +6593,7 @@ function createStore(now) {
 }
 
 // src/core/view.ts
+var readRepos = (spaces) => spaces.flatMap(({ repos }) => repos?.ok === true ? [repos.value] : []);
 var TITLES = {
   this_space: "This space",
   review_requested: "Review requested",
@@ -6747,9 +6748,11 @@ var listings = (accounts) => accounts.flatMap(({ state }) => shownValue(state) ?
 function thisSpace(focused, listed, cx) {
   if (focused === undefined)
     return { rows: [], note: "No space is focused." };
-  const { repos } = focused;
-  if (repos === null)
+  if (focused.repos === null)
     return { rows: [], note: "Reading git…" };
+  if (!focused.repos.ok)
+    return { rows: [], note: `Cannot read git: ${focused.repos.error}` };
+  const repos = focused.repos.value;
   if (repos.remotes.length === 0)
     return { rows: [], note: "No forge remote here." };
   const { branch } = repos;
@@ -6769,7 +6772,7 @@ function listView(input) {
   const listed = listings(accounts.filter(({ account }) => !hidden.has(account.id)));
   const prs = listed.flatMap((l) => l.prs);
   const cx = {
-    spaces: input.spaces.flatMap((space) => space.repos === null ? [] : [{ ...space, repos: space.repos }]),
+    spaces: input.spaces.flatMap((space) => space.repos?.ok === true ? [{ ...space, repos: space.repos.value }] : []),
     filter: input.filter.trim().toLowerCase(),
     places: stackPlaces(prs),
     restacks: new Map(listed.flatMap((l) => l.restacks).map((r) => [r.child, r])),
@@ -9787,7 +9790,7 @@ function toggleFold(state, root) {
 }
 
 // src/host/forge.ts
-import { appHome, readTextFile, spaces as herdrSpaces } from "herdr";
+import { appHome, readTextFile } from "herdr";
 
 // src/core/auth.ts
 var TIMEOUT_MS = 1e4;
@@ -10005,7 +10008,14 @@ function hostAndPath(url) {
 }
 
 // src/core/git.ts
-var NO_GIT = { remotes: [], head: null, defaults: [], sshHosts: {} };
+var NO_GIT = {
+  top: null,
+  remotes: [],
+  head: null,
+  defaults: [],
+  sshHosts: {}
+};
+var DIRS_ARGS = ["rev-parse", "--absolute-git-dir", "--show-toplevel"];
 var REFS_ARGS = [
   "for-each-ref",
   "--format=%(HEAD)%09%(refname)%09%(upstream)%09%(symref)",
@@ -10016,7 +10026,7 @@ function parseRemotes(text) {
   const remotes = new Map;
   for (const line of text.split(`
 `)) {
-    const match = /^(\S+)\t(\S+) \(fetch\)$/.exec(line.trim());
+    const match = /^(\S+)\t(\S+) \(fetch\)(?: \[.*\])?$/.exec(line.trim());
     if (match === null)
       continue;
     const [, name = "", url = ""] = match;
@@ -10040,13 +10050,13 @@ function remoteBranch(ref, remotes) {
   }
   return best;
 }
-function parseRefs(text, remotes) {
+function parseRefs(text, remotes, rebasing = null) {
   let head = null;
   const defaults = [];
   for (const line of text.split(`
 `)) {
     const [current = "", ref = "", upstream = "", symref = ""] = line.split("\t");
-    if (current === "*" && ref.startsWith("refs/heads/")) {
+    if ((current === "*" || ref === rebasing) && ref.startsWith("refs/heads/")) {
       head = {
         branch: ref.slice("refs/heads/".length),
         upstream: remoteBranch(upstream, remotes)
@@ -10106,26 +10116,43 @@ function createGitReader(exec) {
     }
     return found;
   };
+  const rebasedRef = async (on, gitDir) => {
+    const files = ["rebase-merge", "rebase-apply"].map((dir) => `${gitDir}/${dir}/head-name`);
+    const run = await exec("cat", files, { on, timeout: RUN_TIMEOUT });
+    return run.ok ? run.value.stdout.trim() : null;
+  };
   return async ({ folder, machine: on }, accounts) => {
     const git = (args) => exec("git", ["-C", folder, ...args], { on, timeout: RUN_TIMEOUT });
-    const [remotesRun, refsRun] = await Promise.all([git(["remote", "-v"]), git(REFS_ARGS)]);
+    const [remotesRun, refsRun, dirsRun] = await Promise.all([
+      git(["remote", "-v"]),
+      git(REFS_ARGS),
+      git(DIRS_ARGS)
+    ]);
     if (!remotesRun.ok)
       return remotesRun;
     if (!refsRun.ok)
       return refsRun;
+    if (!dirsRun.ok)
+      return dirsRun;
     if (remotesRun.value.code !== 0)
       return ok(NO_GIT);
     const remotes = parseRemotes(remotesRun.value.stdout);
-    const refs = refsRun.value.code === 0 ? parseRefs(refsRun.value.stdout, remotes.map((remote) => remote.name)) : { head: null, defaults: [] };
+    const names = remotes.map((remote) => remote.name);
+    const refsText = refsRun.value.code === 0 ? refsRun.value.stdout : "";
+    const [gitDir = "", top = ""] = dirsRun.value.stdout.split(`
+`);
+    let refs = parseRefs(refsText, names);
+    if (refs.head === null && gitDir !== "")
+      refs = parseRefs(refsText, names, await rebasedRef(on, gitDir));
     const hosts = unknownSshHosts(remotes, accounts);
-    const names = await Promise.all(hosts.map((host) => resolve(on, host)));
+    const resolved = await Promise.all(hosts.map((host) => resolve(on, host)));
     const sshHosts = {};
     for (const [i, host] of hosts.entries()) {
-      const name = names[i];
+      const name = resolved[i];
       if (name !== null && name !== undefined && name !== host)
         sshHosts[host] = name;
     }
-    return ok({ remotes, ...refs, sshHosts });
+    return ok({ top: top === "" ? null : top, remotes, ...refs, sshHosts });
   };
 }
 
@@ -10317,6 +10344,35 @@ function showBadge(text) {
   setBadge(text);
 }
 
+// src/host/spaces.ts
+import { focused, panes, spaces } from "herdr";
+
+// src/core/places.ts
+function livePlace(space, panes) {
+  const active = new Map(space.tabs.map((tab) => [tab.id, tab.active]));
+  const placed = panes.flatMap(({ tab, cwd, branch, focused }) => {
+    const shown = active.get(tab);
+    if (shown === undefined || cwd === undefined || cwd === null || cwd === "")
+      return [];
+    return [{ folder: cwd, branch: branch ?? null, focused, shown }];
+  });
+  const shown = placed.filter((pane) => pane.shown);
+  const pane = shown.find((candidate) => candidate.focused) ?? shown.find((candidate) => candidate.branch === space.branch) ?? shown[0] ?? placed[0] ?? space;
+  return { folder: pane.folder, branch: pane.branch };
+}
+
+// src/host/spaces.ts
+function liveSpaces() {
+  const all = panes();
+  return spaces().map((space) => ({
+    id: space.id,
+    name: space.name,
+    machine: space.machine,
+    ...livePlace(space, all)
+  }));
+}
+var spacesSignature = () => JSON.stringify([focused()?.space ?? null, liveSpaces()]);
+
 // src/host/forge.ts
 var SPACE_MAX_AGE = 5 * 60000;
 var spaceKey = (folder, machine) => `${machine ?? ""}\x00${folder}`;
@@ -10333,12 +10389,20 @@ function createForge() {
   const accounts = createStore(Date.now);
   const gits = createStore(Date.now);
   const accountsOf = () => config.kind === "ok" ? config.config.accounts : [];
-  const spaces = () => herdrSpaces().map(({ id, name, folder, machine }) => {
+  const spaces = () => liveSpaces().map(({ id, name, folder, machine }) => {
     if (folder === "")
-      return { id, name, repos: spaceRepos(NO_GIT, accountsOf()) };
+      return { id, name, repos: ok(spaceRepos(NO_GIT, accountsOf())) };
     const state = gits.state(spaceKey(folder, machine));
-    const git = state.status === "ok" ? state.value : state.status === "error" ? NO_GIT : null;
-    return { id, name, repos: git === null ? null : spaceRepos(git, accountsOf()) };
+    switch (state.status) {
+      case "loading":
+        return { id, name, repos: null };
+      case "error":
+        return { id, name, repos: err(state.error) };
+      case "ok":
+        return { id, name, repos: ok(spaceRepos(state.value, accountsOf())) };
+      default:
+        throw new Error("unknown entry state");
+    }
   });
   return {
     configPath,
@@ -10370,7 +10434,7 @@ function createForge() {
     spaces,
     clonesOf(repo) {
       const want = repoKey(repo);
-      return herdrSpaces().flatMap(({ folder, machine }) => {
+      return liveSpaces().flatMap(({ folder, machine }) => {
         const state = gits.state(spaceKey(folder, machine));
         if (folder === "" || state.status !== "ok")
           return [];
@@ -10378,13 +10442,21 @@ function createForge() {
         return remotes.some((remote) => repoKey(remote) === want) ? [{ folder, machine }] : [];
       });
     },
+    spaceAt(checkout) {
+      const found = liveSpaces().find(({ folder, machine }) => {
+        const state = gits.state(spaceKey(folder, machine));
+        const top = state.status === "ok" ? state.value.top : null;
+        return machine === checkout.machine && (top ?? folder) === checkout.folder;
+      });
+      return found?.id ?? null;
+    },
     http: (account) => authedHttp(herdrFetch, tokens, account),
     refresh(account) {
       refreshes.set(account, (refreshes.get(account) ?? 0) + 1);
     },
     poll(copy, current, { now, visible, force }) {
       showBadge(badgeText(current.badge, current.accounts.flatMap((account) => shownValue(accounts.state(account.id)) ?? [])));
-      const folders = new Map(herdrSpaces().filter(({ folder }) => folder !== "").map(({ folder, machine, branch }) => [
+      const folders = new Map(liveSpaces().filter(({ folder }) => folder !== "").map(({ folder, machine, branch }) => [
         spaceKey(folder, machine),
         { folder, machine, branch }
       ]));
@@ -10395,8 +10467,7 @@ function createForge() {
       })), { now, maxAgeMs: SPACE_MAX_AGE, force });
       if ([...folders.keys()].some((key) => gits.state(key).status === "loading"))
         return;
-      const repos = spaces().flatMap((space) => space.repos === null ? [] : [space.repos]);
-      const queries = accountQueries(current, repos);
+      const queries = accountQueries(current, readRepos(spaces()));
       const seconds = visible ? current.pollSeconds : current.pollHiddenSeconds;
       accounts.poll(copy, current.accounts.flatMap((account) => {
         const query = queries.get(account.id);
@@ -10421,7 +10492,7 @@ function sharedForge() {
 }
 
 // src/host/handoff.ts
-import { home, notify as notify2, openOverlay, run, spaces } from "herdr";
+import { home, notify as notify2, openOverlay, run } from "herdr";
 
 // src/core/checkout.ts
 function checkoutPlan(subject, pullRef) {
@@ -10674,7 +10745,6 @@ function sharedDetails() {
 
 // src/host/handoff.ts
 var AGENT_TAB = "agent";
-var sameFolder = (a, b) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 async function failingLogs(account, handoff) {
   if (handoff.prompt !== "fix_ci")
     return new Map;
@@ -10713,14 +10783,14 @@ function land(landing, argv) {
     return;
   }
   const { folder, machine } = landing;
-  const space = spaces().find((candidate) => sameFolder(candidate.folder, folder) && candidate.machine === machine);
-  if (space === undefined) {
+  const space = sharedForge().spaceAt(landing);
+  if (space === null) {
     run("space.new", { folder, machine: machine ?? "", ...agent });
     return;
   }
-  run("space.select", { id: space.id });
+  run("space.select", { id: space });
   if (argv !== null)
-    run("tab.new", { space: space.id, folder, name: AGENT_TAB, argv });
+    run("tab.new", { space, folder, name: AGENT_TAB, argv });
 }
 async function runHandoff(account, handoff) {
   const forge = sharedForge();
@@ -11676,7 +11746,7 @@ class Forge extends View {
   }
   drawnFrom() {
     const { details, logs } = this.loader;
-    return [sharedForge().version(), details.version, logs.version, focused()?.space].join("\x00");
+    return [sharedForge().version(), details.version, logs.version, spacesSignature()].join("\x00");
   }
   pollDetail(now, maxAgeMs, visible, force) {
     const { loader, source, openLog } = this;
@@ -11713,7 +11783,7 @@ class Forge extends View {
   list(config, now) {
     const from = [
       sharedForge().version(),
-      focused()?.space,
+      spacesSignature(),
       this.filter,
       [...this.hidden].join(" "),
       readState().folds.join(" "),
@@ -11728,7 +11798,6 @@ class Forge extends View {
   listInput(config) {
     const forge = sharedForge();
     const spaces = forge.spaces();
-    const repos = spaces.flatMap((space) => space.repos === null ? [] : [space.repos]);
     return {
       accounts: config.accounts.map((account) => ({
         account,
@@ -11738,8 +11807,8 @@ class Forge extends View {
       sections: config.sections,
       hidden: this.hidden,
       spaces,
-      focusedSpace: focused()?.space ?? null,
-      pipelines: pipelineRefs(config, repos),
+      focusedSpace: focused2()?.space ?? null,
+      pipelines: pipelineRefs(config, readRepos(spaces)),
       filter: this.filter,
       folds: readState().folds,
       now: Date.now()

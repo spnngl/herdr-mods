@@ -64,6 +64,7 @@ describe("cloneDir and cloneUrl", () => {
 });
 
 const git = (remotes: Record<string, string>, sshHosts: Record<string, string> = {}): SpaceGit => ({
+  top: null,
   remotes: Object.entries(remotes).map(([name, url]) => ({ name, url })),
   head: null,
   defaults: [],
