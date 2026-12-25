@@ -107,9 +107,10 @@ export const header = (
         : [div().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)],
     );
 
-/** The filter field over the scrolling rows; `leave` runs when the pointer leaves those. */
+/** The filter field, with what is wrong in it, over the scrolling rows; `leave` runs when the pointer leaves those. */
 export const listColumn = (
   filter: InputState,
+  error: string | null,
   typing: boolean,
   scroll: ScrollHandle,
   rows: Element[],
@@ -130,7 +131,12 @@ export const listColumn = (
         .rounded(6)
         .border_1()
         .border_color(typing ? t.ring : t.border)
-        .child(Input.new(filter).flex_1().h_full().text_size(12.5)),
+        .child(Input.new(filter).flex_1().h_full().text_size(12.5))
+        .children(
+          error === null
+            ? []
+            : [div().flex_none().text_size(11).text_color(t.destructive).child(error)],
+        ),
     )
     .child(
       v_flex()

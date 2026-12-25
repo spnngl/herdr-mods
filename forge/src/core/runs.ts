@@ -1,5 +1,7 @@
 import { branchKey, byCiRank, numberLabel, workflowLabel } from "./model";
 import type { Account, CiState, ForgeError, Listing, Run } from "./model";
+import { matches } from "./filter";
+import type { Searched } from "./filter";
 import { countsText } from "./grown";
 import { onSpaceBranch, spaceTracks } from "./links";
 import type { SpaceRepos } from "./git";
@@ -8,7 +10,7 @@ import { runProgress, runsTime } from "./stats";
 import type { HistoryOf } from "./stats";
 import { shownValue } from "./store";
 import type { EntryState } from "./store";
-import { age, chip, chipsOf, describeError, knownSpaces, matches } from "./view";
+import { age, chip, chipsOf, describeError, knownSpaces, searchedPr } from "./view";
 import type { CiRow, CiSection, ListInput, ListView, SectionView } from "./view";
 
 /** An account's runs, as its store has them. */
@@ -65,7 +67,7 @@ interface Head {
   readonly repo: string;
   readonly subject: string;
   readonly url: string;
-  readonly filtered: readonly string[];
+  readonly searched: Searched;
   readonly on: (repos: SpaceRepos) => boolean;
 }
 
@@ -78,7 +80,7 @@ const headsOf = (listing: Listing): Map<string, Head> =>
         repo: ref.repo.path,
         subject: ref.branch,
         url,
-        filtered: [],
+        searched: { repo: [ref.repo.path], branch: [ref.branch] },
         on: (repos) => spaceTracks(repos, ref),
       },
     ]),
@@ -88,7 +90,7 @@ const headsOf = (listing: Listing): Map<string, Head> =>
         repo: pr.repo.path,
         subject: `${numberLabel(pr)} ${pr.title}`,
         url: pr.url,
-        filtered: [pr.author, pr.head.branch],
+        searched: searchedPr(pr),
         on: (repos) => onSpaceBranch(pr, repos),
       },
     ]),
@@ -147,7 +149,6 @@ export function runsView(
   unfolded: boolean,
 ): ListView {
   const known = knownSpaces(spaces);
-  const wanted = filter.trim().toLowerCase();
   const notes: string[] = [];
   const unsupported: string[] = [];
   const found: Placed[] = [];
@@ -169,9 +170,9 @@ export function runsView(
       const head = heads.get(key);
       // The PR or branch left the listing since.
       if (head === undefined) continue;
-      const { repo, subject, url, filtered, on } = head;
+      const { repo, subject, url, searched, on } = head;
       const names = members.map((run) => run.workflow);
-      if (!matches(wanted, repo, subject, ...names, ...filtered)) continue;
+      if (!matches(filter, { ...searched, workflow: names })) continue;
       const [worst] = members;
       const section = SECTION_OF[worst.state];
       const time = runsTime(members, past, now);
@@ -210,7 +211,8 @@ export function runsView(
   const sections = SECTIONS.flatMap(([id, title]): SectionView[] => {
     const rows = newest.filter(({ section }) => section === id).map(({ row }) => row);
     if (rows.length === 0) return [];
-    if (id !== "passed" || wanted !== "") return [{ id, title, rows, note: null, fold: null }];
+    if (id !== "passed" || filter.kind !== "all")
+      return [{ id, title, rows, note: null, fold: null }];
     const fold = { folded: !unfolded, count: rows.length };
     return [{ id, title, rows: unfolded ? rows : [], note: null, fold }];
   });

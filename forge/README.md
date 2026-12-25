@@ -145,6 +145,24 @@ The panel stays open across space switches, and can show beside Files or
 Changes. `layout.switch` (`cmd-shift-l`, `ctrl-shift-l`) goes back to the main
 layout.
 
+## Filter
+
+`repo:!(images || charts) and author:spnngl` keeps your PRs outside two repos.
+
+| Write                                                | To keep what has                                      |
+| ---------------------------------------------------- | ----------------------------------------------------- |
+| `haproxy`, `"two words"`                             | That text anywhere, in any case                       |
+| `#12`, `!12`                                         | That number                                           |
+| `/^feat\(.+\)/`                                      | A match of that regex, in any case; write `/` as `\/` |
+| `repo:`, `title:`, `author:`, `branch:`, `workflow:` | What follows at once, a group too, in that field      |
+| `a b`, `a and b`, `a && b`                           | Both                                                  |
+| `a or b`, <code>a \|\| b</code>                      | Either; `and` binds first, `( )` groups               |
+| `!a`                                                 | Not that                                              |
+
+A pipeline has a repo and a branch; an inbox row, a repo and a title; only the
+Actions have workflows. While a filter is half typed, the field says what is
+missing and the rows stay.
+
 ## Keys
 
 Click an account chip to show only that account, again to show them all;
@@ -159,7 +177,7 @@ refresh, toast and count in the badge.
 | `ctrl-u` / `ctrl-d` | `half_up`, `half_down`                 | Move half a page                                                                 |
 | `enter`             | `open`                                 | Open the detail; on a check, its log; on a workflow, fold or unfold it           |
 | `tab`               | `switch`                               | Switch between the list and the detail                                           |
-| `/`                 | `filter`                               | Filter by repo, title, author, #N or !N                                          |
+| `/`                 | `filter`                               | Filter by words, /regex/ or field: see the README                                |
 | `p`                 | `view`                                 | Switch between the PRs and the Actions                                           |
 | `o`                 | `browser`                              | Open in the browser                                                              |
 | `s`                 | `space`                                | Go to the space on this PR's branch                                              |

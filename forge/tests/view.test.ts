@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { SECTIONS } from "../src/core/config";
+import { ALL } from "../src/core/filter";
 import { NO_GIT, spaceRepos } from "../src/core/git";
 import type { SpaceGit } from "../src/core/git";
 import { prKey } from "../src/core/model";
@@ -10,7 +11,7 @@ import type { EntryState } from "../src/core/store";
 import { actionable, age, describeError, listView, readRepos } from "../src/core/view";
 import type { ListInput, SpaceInput } from "../src/core/view";
 import { account } from "./accounts";
-import { detailIn } from "./rows";
+import { detailIn, filterOf } from "./rows";
 
 type AccountState = EntryState<Listing, ForgeError>;
 
@@ -75,7 +76,7 @@ const INPUT = {
   spaces: [],
   focusedSpace: null,
   pipelines: [],
-  filter: "",
+  filter: ALL,
   folds: [],
   hidden: new Set(),
   now: NOW,
@@ -311,6 +312,8 @@ describe("listView", () => {
     ["other/", [2]],
     ["bob", [3]],
     ["#3", [3]],
+    ["repo:!(other || images) and author:me", [1]],
+    ["branch:feature !author:bob", [1, 2]],
     ["nothing", []],
   ])("filters PRs on repo, title, author and #number: %j", (filter, numbers) => {
     const result = view(
@@ -322,7 +325,7 @@ describe("listView", () => {
         }),
         pr(3, { author: "Bob", updatedAt: "2026-12-01T01:00:00Z" }),
       ]),
-      { sections: ["mine"], filter },
+      { sections: ["mine"], filter: filterOf(filter) },
     );
     expect(result.rows.map((row) => row.kind === "pr" && row.numberLabel)).toEqual(
       numbers.map((number) => `#${number}`),
@@ -332,7 +335,7 @@ describe("listView", () => {
   test.each(["!7", "#7"])("finds a GitLab MR by %s", (filter) => {
     const result = view(listed([pr(7, { forge: "gitlab" }), pr(8)]), {
       sections: ["mine"],
-      filter,
+      filter: filterOf(filter),
     });
     expect(result.rows.map((row) => row.kind === "pr" && row.numberLabel)).toEqual(["!7"]);
   });
@@ -349,7 +352,7 @@ describe("listView", () => {
       ),
       {
         sections: ["inbox"],
-        filter: "deploy",
+        filter: filterOf("deploy"),
       },
     );
     expect(ids(result.rows)).toEqual(["inbox:gh:1", "inbox:gh:2"]);
@@ -631,7 +634,7 @@ describe("Pipelines", () => {
           { repo: REPO, branch: "main" },
           { repo: { host: "github.com", path: "org/b" }, branch: "release" },
         ],
-        filter: "REL",
+        filter: filterOf("REL"),
       },
     );
     expect(ids(result.rows)).toEqual(["pipelines:github.com/org/b@release"]);

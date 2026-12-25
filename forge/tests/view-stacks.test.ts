@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { SECTIONS } from "../src/core/config";
+import { ALL } from "../src/core/filter";
 import type { PrKey, PullRequest, Restack } from "../src/core/model";
 import { listView } from "../src/core/view";
 import type { ListInput, PrRow } from "../src/core/view";
-import { NOW, detailIn, fetched, gh, listing, stackPr } from "./rows";
+import { NOW, detailIn, fetched, filterOf, gh, listing, stackPr } from "./rows";
 
 const key = (number: number): PrKey => stackPr(number).key;
 const RED = { kind: "known", state: "failure", url: "u" } as const;
@@ -20,7 +21,7 @@ function view(
     spaces: [],
     focusedSpace: null,
     pipelines: [],
-    filter: "",
+    filter: ALL,
     folds: [],
     hidden: new Set(),
     now: NOW,
@@ -69,7 +70,7 @@ describe("stacks in the list", () => {
   });
 
   test("a filter that hides the bottom PR shows the rest of a folded stack", () => {
-    const { rows } = view(STACK, { folds: [key(1)], filter: "title 3" });
+    const { rows } = view(STACK, { folds: [key(1)], filter: filterOf("title:3") });
     expect(numbers(rows)).toEqual(["#3"]);
   });
 

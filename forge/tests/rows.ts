@@ -3,6 +3,8 @@ import type { BranchCi, ForgeError, Listing, PullRequest } from "../src/core/mod
 import type { EntryState } from "../src/core/store";
 import { prOf, targetOf } from "../src/core/target";
 import { NO_HISTORY } from "../src/core/stats";
+import { parseFilter } from "../src/core/filter";
+import type { Filter } from "../src/core/filter";
 import { detailView } from "../src/core/view";
 import type { AccountInput, BranchRow, DetailView, InboxRow, PrRow, Row } from "../src/core/view";
 import { account } from "./accounts";
@@ -122,3 +124,10 @@ export const detailIn = (
   row: Row,
   now: number,
 ): DetailView | null => detailView(row, prOf(targetOf(accounts, row)), null, NO_HISTORY, now);
+
+/** The filter `text` reads as; it must be a whole one. */
+export function filterOf(text: string): Filter {
+  const filter = parseFilter(text);
+  if (!filter.ok) throw new Error(filter.error);
+  return filter.value;
+}

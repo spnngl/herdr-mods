@@ -6275,6 +6275,192 @@ function rollupCi(states) {
   return worst;
 }
 
+// src/core/result.ts
+var ok = (value) => ({ ok: true, value });
+var err = (error) => ({ ok: false, error });
+function all(results) {
+  const values = [];
+  for (const result of results) {
+    if (!result.ok)
+      return result;
+    values.push(result.value);
+  }
+  return ok(values);
+}
+
+// src/core/filter.ts
+var FILTER_FIELDS = ["repo", "title", "author", "branch", "workflow"];
+var ALL = { kind: "all" };
+var SPACE = /\s+/y;
+var SYMBOL = /\|\||&&|[()]/y;
+var MR_NUMBER = /!\d+(?![^\s()|&])/y;
+var QUOTED = /"([^"]*)"/y;
+var REGEX = /\/((?:\\.|[^\\/])+)\//y;
+var FIELD = new RegExp(`(${FILTER_FIELDS.join("|")}):(?!\\s)`, "iy");
+var WORD = /(?:[^\s()|&]|\|(?!\|)|&(?!&))+/y;
+var SYMBOLS = {
+  "(": { kind: "(" },
+  ")": { kind: ")" },
+  "&&": { kind: "and" },
+  "||": { kind: "or" }
+};
+var WORDS = new Map([
+  ["and", { kind: "and" }],
+  ["or", { kind: "or" }]
+]);
+function regexToken(source) {
+  try {
+    return ok({ kind: "regex", regex: new RegExp(source, "i") });
+  } catch {
+    return err("bad regex");
+  }
+}
+function tokens(input) {
+  const found = [];
+  let at = 0;
+  const take = (pattern) => {
+    pattern.lastIndex = at;
+    const match = pattern.exec(input);
+    if (match !== null)
+      at = pattern.lastIndex;
+    return match;
+  };
+  while (at < input.length) {
+    if (take(SPACE) !== null)
+      continue;
+    const symbol = SYMBOLS[take(SYMBOL)?.[0] ?? ""];
+    if (symbol !== undefined) {
+      found.push(symbol);
+      continue;
+    }
+    const number = take(MR_NUMBER);
+    if (number !== null) {
+      found.push({ kind: "text", text: number[0] });
+      continue;
+    }
+    const first = input[at];
+    if (first === "!") {
+      at += 1;
+      found.push({ kind: "!" });
+      continue;
+    }
+    if (first === '"') {
+      const text = take(QUOTED)?.[1];
+      if (text === undefined)
+        return err('missing "');
+      found.push({ kind: "text", text: text.toLowerCase() });
+      continue;
+    }
+    if (first === "/") {
+      const source = take(REGEX)?.[1];
+      if (source === undefined)
+        return err("missing /");
+      const regex = regexToken(source);
+      if (!regex.ok)
+        return regex;
+      found.push(regex.value);
+      continue;
+    }
+    const name = take(FIELD)?.[1]?.toLowerCase();
+    const field = FILTER_FIELDS.find((one) => one === name);
+    if (field !== undefined) {
+      found.push({ kind: "field", field });
+      continue;
+    }
+    const text = (take(WORD)?.[0] ?? "").toLowerCase();
+    found.push(WORDS.get(text) ?? { kind: "text", text });
+  }
+  return ok(found);
+}
+function parseFilter(input) {
+  const read = tokens(input);
+  if (!read.ok)
+    return read;
+  const list = read.value;
+  if (list.length === 0)
+    return ok(ALL);
+  let at = 0;
+  const term = (field) => {
+    const token = list[at];
+    at += 1;
+    if (token === undefined)
+      return err("unfinished");
+    switch (token.kind) {
+      case "text":
+        return ok({ kind: "text", field, text: token.text });
+      case "regex":
+        return ok({ kind: "regex", field, regex: token.regex });
+      case "field":
+        return term(token.field);
+      case "!": {
+        const of = term(field);
+        return of.ok ? ok({ kind: "not", of: of.value }) : of;
+      }
+      case "(": {
+        const group = either(field);
+        if (!group.ok)
+          return group;
+        if (list[at]?.kind !== ")")
+          return err("missing )");
+        at += 1;
+        return group;
+      }
+      case ")":
+      case "and":
+      case "or":
+        return err(`unexpected ${token.kind}`);
+      default:
+        throw new Error("unknown token");
+    }
+  };
+  const both = (field) => {
+    let left = term(field);
+    for (;; ) {
+      const next = list[at]?.kind;
+      if (!left.ok || next === undefined || next === "or" || next === ")")
+        return left;
+      if (next === "and")
+        at += 1;
+      const right = term(field);
+      if (!right.ok)
+        return right;
+      left = ok({ kind: "and", of: [left.value, right.value] });
+    }
+  };
+  function either(field) {
+    let left = both(field);
+    while (left.ok && list[at]?.kind === "or") {
+      at += 1;
+      const right = both(field);
+      if (!right.ok)
+        return right;
+      left = ok({ kind: "or", of: [left.value, right.value] });
+    }
+    return left;
+  }
+  const filter = either(null);
+  return filter.ok && at < list.length ? err("unexpected )") : filter;
+}
+var valuesOf = (row, field) => field === null ? Object.values(row).flat() : row[field] ?? [];
+function matches(filter, row) {
+  switch (filter.kind) {
+    case "all":
+      return true;
+    case "text":
+      return valuesOf(row, filter.field).some((value) => value.toLowerCase().includes(filter.text));
+    case "regex":
+      return valuesOf(row, filter.field).some((value) => filter.regex.test(value));
+    case "not":
+      return !matches(filter.of, row);
+    case "and":
+      return filter.of.every((one) => matches(one, row));
+    case "or":
+      return filter.of.some((one) => matches(one, row));
+    default:
+      throw new Error("unknown filter");
+  }
+}
+
 // src/core/links.ts
 function globToRegExp(glob) {
   const source = glob.toLowerCase().split("**").map((part) => part.split("*").map((literal) => literal.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*");
@@ -6419,19 +6605,6 @@ function stackFacts(listing, pr) {
     restack: listing.restacks.find((restack) => restack.child === pr.key) ?? null,
     above
   };
-}
-
-// src/core/result.ts
-var ok = (value) => ({ ok: true, value });
-var err = (error) => ({ ok: false, error });
-function all(results) {
-  const values = [];
-  for (const result of results) {
-    if (!result.ok)
-      return result;
-    values.push(result.value);
-  }
-  return ok(values);
 }
 
 // src/core/listing.ts
@@ -6938,7 +7111,13 @@ function age(iso, now) {
   return "now";
 }
 var actionable = (pr) => pr.roles.includes("reviewer") || pr.roles.includes("author") && (pr.ci.kind === "known" && pr.ci.state === "failure" || pr.review === "changes_requested") || pr.unread > 0;
-var matches = (filter, ...fields) => filter === "" || fields.some((field) => field.toLowerCase().includes(filter));
+var searchedPr = (pr) => ({
+  repo: [pr.repo.path],
+  title: [pr.title],
+  author: [pr.author],
+  branch: [pr.head.branch],
+  number: [numberLabel(pr), `#${pr.number}`]
+});
 var byPriority = (a, b) => Number(actionable(b)) - Number(actionable(a)) || byTime(b.updatedAt, a.updatedAt);
 var knownSpaces = (spaces) => spaces.flatMap((space) => space.repos?.ok === true ? [{ ...space, repos: space.repos.value }] : []);
 var chipsOf = (spaces, has) => spaces.filter((space) => has(space.repos)).map(({ id, name }) => ({ id, name }));
@@ -6978,7 +7157,7 @@ function stacked(section, prs, cx) {
   });
 }
 function prRows(section, prs, cx) {
-  const shown = prs.filter((pr) => matches(cx.filter, pr.repo.path, pr.title, pr.author, numberLabel(pr), `#${pr.number}`));
+  const shown = prs.filter((pr) => matches(cx.filter, searchedPr(pr)));
   return stacked(section, shown, cx).map(({ pr, stack }) => ({
     kind: "pr",
     id: `${section}:${pr.key}`,
@@ -7003,7 +7182,7 @@ function prRows(section, prs, cx) {
   }));
 }
 function branchRows(section, branches, cx) {
-  return branches.filter(({ ref }) => matches(cx.filter, ref.repo.path, ref.branch)).map(({ ref, url, ci }) => ({
+  return branches.filter(({ ref }) => matches(cx.filter, { repo: [ref.repo.path], branch: [ref.branch] })).map(({ ref, url, ci }) => ({
     kind: "branch",
     id: `${section}:${branchKey(ref)}`,
     key: branchKey(ref),
@@ -7015,7 +7194,7 @@ function branchRows(section, branches, cx) {
   }));
 }
 function inboxRows(items, cx) {
-  const shown = items.filter((item) => matches(cx.filter, item.repo.path, item.title));
+  const shown = items.filter((item) => matches(cx.filter, { repo: [item.repo.path], title: [item.title] }));
   return sorted(shown, (a, b) => byTime(b.updatedAt, a.updatedAt)).map((item) => ({
     kind: "inbox",
     id: `inbox:${item.account}:${item.id}`,
@@ -7077,7 +7256,7 @@ function listView(input) {
   const prs = listed.flatMap((l) => l.prs);
   const cx = {
     spaces: knownSpaces(input.spaces),
-    filter: input.filter.trim().toLowerCase(),
+    filter: input.filter,
     places: stackPlaces(prs),
     restacks: new Map(listed.flatMap((l) => l.restacks).map((r) => [r.child, r])),
     folds: new Set(input.folds),
@@ -8084,7 +8263,7 @@ var headsOf = (listing) => new Map([
       repo: ref.repo.path,
       subject: ref.branch,
       url,
-      filtered: [],
+      searched: { repo: [ref.repo.path], branch: [ref.branch] },
       on: (repos) => spaceTracks(repos, ref)
     }
   ]),
@@ -8094,7 +8273,7 @@ var headsOf = (listing) => new Map([
       repo: pr.repo.path,
       subject: `${numberLabel(pr)} ${pr.title}`,
       url: pr.url,
-      filtered: [pr.author, pr.head.branch],
+      searched: searchedPr(pr),
       on: (repos) => onSpaceBranch(pr, repos)
     }
   ])
@@ -8125,7 +8304,6 @@ function byHead(runs) {
 }
 function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf, unfolded) {
   const known = knownSpaces(spaces);
-  const wanted = filter.trim().toLowerCase();
   const notes = [];
   const unsupported = [];
   const found = [];
@@ -8149,9 +8327,9 @@ function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf, unf
       const head = heads.get(key);
       if (head === undefined)
         continue;
-      const { repo, subject, url, filtered, on } = head;
+      const { repo, subject, url, searched, on } = head;
       const names = members.map((run) => run.workflow);
-      if (!matches(wanted, repo, subject, ...names, ...filtered))
+      if (!matches(filter, { ...searched, workflow: names }))
         continue;
       const [worst] = members;
       const section = SECTION_OF[worst.state];
@@ -8189,7 +8367,7 @@ function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf, unf
     const rows = newest.filter(({ section }) => section === id).map(({ row }) => row);
     if (rows.length === 0)
       return [];
-    if (id !== "passed" || wanted !== "")
+    if (id !== "passed" || filter.kind !== "all")
       return [{ id, title, rows, note: null, fold: null }];
     const fold = { folded: !unfolded, count: rows.length };
     return [{ id, title, rows: unfolded ? rows : [], note: null, fold }];
@@ -12374,7 +12552,7 @@ var HELP = [
   [["half_up", "half_down"], "Move half a page"],
   [["open"], "Open the detail; on a check, its log; on a workflow, fold or unfold it"],
   [["switch"], "Switch between the list and the detail"],
-  [["filter"], "Filter by repo, title, author, #N or !N"],
+  [["filter"], "Filter by words, /regex/ or field: see the README"],
   [["view"], "Switch between the PRs and the Actions"],
   [["browser"], "Open in the browser"],
   [["space"], "Go to the space on this PR's branch"],
@@ -12470,11 +12648,13 @@ function grownPart(view, open, t) {
 var progressBar = (share, t) => h_flex4().w_full().h(3).rounded_full().overflow_hidden().child(div5().flex_none().h_full().w(`${Math.round(share * 100)}%`).bg(AMBER)).child(track(t).flex_1());
 
 // src/ui/list.ts
-var STACK_INDENT = 14;
+var STACK_INDENT = { wide: 14, narrow: 8 };
+var TITLE_WIDTH = { wide: 140, narrow: 80 };
 var FOLD_WIDTH = 12;
 var ROW_HEIGHT = 30;
 var CI_HEIGHT = 46;
 var LINE = 18;
+var TEXT = { rest: 12, grown: 13 };
 var GROW_MS = 110;
 var GAP2 = 8;
 var BADGE = 16;
@@ -12505,12 +12685,12 @@ var spaceChips = (spaces, show, t) => spaces.map((space) => div6().id(`space:${s
   cx.stop_propagation();
   show(space.id);
 }).child(space.name));
-function stackCell(stack, fold, t) {
+function stackCell(stack, { fold, narrow }, t) {
   if (stack === null)
     return [];
   if (stack.fold === null)
     return [
-      div6().flex_none().w(FOLD_WIDTH + stack.depth * STACK_INDENT).text_right().text_color(t.muted_foreground).child("└")
+      div6().flex_none().w(FOLD_WIDTH + stack.depth * STACK_INDENT[narrow ? "narrow" : "wide"]).text_right().text_color(t.muted_foreground).child("└")
     ];
   return [
     div6().id(`fold:${stack.root}`).flex_none().w(FOLD_WIDTH).text_color(t.muted_foreground).cursor_pointer().on_click((_event, cx) => {
@@ -12533,11 +12713,12 @@ var prTags = (row, t) => [
   ...row.autoMerge ? [tag("auto-merge", GREEN)] : []
 ];
 function prRow(row, grown, handlers, t) {
-  const { space: show, fold, narrow } = handlers;
+  const { space: show, narrow } = handlers;
   const { stack } = row;
   const hidden = stack?.fold?.hidden ?? 0;
+  const under = narrow && stack !== null && stack.fold === null && stack.rootRow !== null;
   const tags = prTags(row, t).slice(0, narrow ? grown ? 0 : 1 : undefined);
-  return h_flex5().items_start().gap(GAP2).child(ciCell(row.ci, t)).children(stackCell(stack, fold, t)).child(h_flex5().min_w(0).child(repoCell(row.repo, narrow, t)).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.numberLabel))).children(stack === null ? [] : [tag(stack.position, t.muted_foreground)]).child(title(row.draft ? `[draft] ${row.title}` : row.title, row.draft ? t.muted_foreground : t.foreground, grown).min_w(140).when(row.actionable, (el) => el.font_semibold())).children(tags).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).children(row.lines === null || narrow ? [] : [tag(row.lines, t.muted_foreground)]).children(narrow ? [] : [tag(row.author, t.muted_foreground)]).child(ageCell(row.age, t));
+  return h_flex5().items_start().gap(GAP2).child(ciCell(row.ci, t)).children(stackCell(stack, handlers, t)).child(h_flex5().min_w(0).children(under ? [] : [repoCell(row.repo, narrow, t)]).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.numberLabel))).children(stack === null || under ? [] : [tag(stack.position, t.muted_foreground)]).child(title(row.draft ? `[draft] ${row.title}` : row.title, row.draft ? t.muted_foreground : t.foreground, grown).min_w(TITLE_WIDTH[narrow ? "narrow" : "wide"]).when(row.actionable, (el) => el.font_semibold())).children(tags).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).children(row.lines === null || narrow ? [] : [tag(row.lines, t.muted_foreground)]).children(narrow ? [] : [tag(row.author, t.muted_foreground)]).child(ageCell(row.age, t));
 }
 var branchRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(ciCell(row.ci, t)).child(repoCell(row.repo, handlers.narrow, t)).child(title(row.branch, t.foreground, grown)).children(spaceChips(row.spaces, handlers.space, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
 var inboxRow = (row, grown, { narrow }, t) => h_flex5().items_start().gap(GAP2).child(repoCell(row.repo, narrow, t)).child(title(row.title, t.foreground, grown).min_w(140)).children(narrow ? [] : [tag(row.reason.replaceAll("_", " "), t.muted_foreground)]).child(ageCell(row.age, t));
@@ -12545,7 +12726,7 @@ function badge(state, t) {
   const { glyph, color } = ciMark(state, t);
   return div6().flex_none().w(BADGE).h(BADGE).mt(1).flex().items_center().justify_center().rounded_full().bg(color).text_size(10).font_semibold().text_color(t.background).child(glyph);
 }
-var ciRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(badge(row.ci, t)).child(v_flex5().flex_1().min_w(0).child(h_flex5().items_start().gap(GAP2).child(repoCell(row.repo, handlers.narrow, t)).child(title(row.subject, t.foreground, grown).min_w(140)).children(spaceChips(row.spaces, handlers.space, t)).child(ageCell(row.age, t))).child(h_flex5().items_center().gap(GAP2).child(div6().flex_1().min_w(40).child(stateBar(barOf(row.workflows), t))).child(div6().min_w(0).truncate().text_size(11.5).text_color(t.muted_foreground).child(row.summary))));
+var ciRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(badge(row.ci, t)).child(v_flex5().flex_1().min_w(0).child(h_flex5().items_start().gap(GAP2).child(repoCell(row.repo, handlers.narrow, t)).child(title(row.subject, t.foreground, grown).min_w(140)).children(spaceChips(row.spaces, handlers.space, t)).child(ageCell(row.age, t))).child(h_flex5().items_center().gap(GAP2).child(div6().flex_1().min_w(40).child(stateBar(barOf(row.workflows), t))).child(div6().min_w(0).truncate().text_size(11).text_color(t.muted_foreground).child(row.summary))));
 function content(item, grown, handlers, t) {
   switch (item.kind) {
     case "pr":
@@ -12565,7 +12746,7 @@ function rowElement(item, handlers, t) {
   const view = handlers.grown?.row === item.id ? handlers.grown.view : null;
   const rest = item.kind === "ci" ? CI_HEIGHT : ROW_HEIGHT;
   const top = item.kind === "ci" ? 4 : (ROW_HEIGHT - LINE) / 2;
-  return v_flex5().id(item.id).flex_none().h(view === null ? rest : rest + LINE + GROWN_PART[view.kind]).transition("height", { duration: GROW_MS, easing: "ease-out" }).overflow_hidden().pt(top).px(10).mx(4).rounded(6).text_size(13).line_height(`${LINE}px`).cursor_pointer().when(view !== null, (el) => el.bg(t.secondary)).when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_hover((hovered, cx) => over(item, hovered, cx)).on_click((_event, cx) => click(item, cx)).child(content(item, view !== null, handlers, t).w_full().flex_none()).children(view === null ? [] : [
+  return v_flex5().id(item.id).flex_none().h(view === null ? rest : rest + LINE + GROWN_PART[view.kind]).transition("height", { duration: GROW_MS, easing: "ease-out" }).overflow_hidden().pt(top).px(10).mx(4).rounded(6).text_size(view === null ? TEXT.rest : TEXT.grown).line_height(`${LINE}px`).cursor_pointer().when(view !== null, (el) => el.bg(t.secondary)).when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_hover((hovered, cx) => over(item, hovered, cx)).on_click((_event, cx) => click(item, cx)).child(content(item, view !== null, handlers, t).w_full().flex_none()).children(view === null ? [] : [
     div6().w_full().pt(4).pl(item.kind === "ci" ? BADGE + GAP2 : 0).child(grownPart(view, (run, cx) => workflow(item, run, cx), t))
   ]);
 }
@@ -12667,7 +12848,7 @@ var TABS = [
 ];
 var tabs = (shown, pick, t) => h_flex7().flex_none().gap(2).children(TABS.map(([tab, label]) => div8().id(`tab:${tab}`).px(8).h(20).flex().items_center().rounded(5).text_size(12).cursor_pointer().text_color(tab === shown ? t.foreground : t.muted_foreground).when(tab === shown, (el) => el.bg(t.secondary).font_semibold()).on_click((_event, cx) => pick(tab, cx)).child(label)));
 var header = (tab, pickTab, accounts, pick, fetches, t) => h_flex7().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(tabs(tab, pickTab, t)).child(chips(accounts, pick, t).flex_1().min_w(0)).children(fetches === null ? [] : [div8().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)]);
-var listColumn = (filter, typing, scroll, rows, leave, t) => v_flex7().flex_1().min_w(0).h_full().child(h_flex7().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(typing ? t.ring : t.border).child(Input.new(filter).flex_1().h_full().text_size(12.5))).child(v_flex7().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(scroll).on_hover((hovered, cx) => {
+var listColumn = (filter, error, typing, scroll, rows, leave, t) => v_flex7().flex_1().min_w(0).h_full().child(h_flex7().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(typing ? t.ring : t.border).child(Input.new(filter).flex_1().h_full().text_size(12.5)).children(error === null ? [] : [div8().flex_none().text_size(11).text_color(t.destructive).child(error)])).child(v_flex7().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(scroll).on_hover((hovered, cx) => {
   if (!hovered)
     leave(cx);
 }).pb(8).children(rows));
@@ -12793,7 +12974,9 @@ class Forge extends View {
   parked = NO_SELECTION;
   pending = null;
   overlay = null;
-  filter = "";
+  filterText = "";
+  filter = ALL;
+  filterError = null;
   hidden = new Set;
   typing = false;
   width = Number.POSITIVE_INFINITY;
@@ -12872,10 +13055,19 @@ class Forge extends View {
       if (await nextCommand() === "refresh")
         this.tick(task, true);
   }
+  setFilter(text) {
+    this.filterText = text;
+    const filter = parseFilter(text);
+    this.filterError = filter.ok ? null : filter.error;
+    if (filter.ok)
+      this.filter = filter.value;
+  }
   filterInput() {
-    const input = InputState.new({ placeholder: "Filter: repo, title, author, #N or !N" });
+    const input = InputState.new({
+      placeholder: "Filter: words, /regex/, repo:!(a || b) and author:me"
+    });
     input.on("change", (_event, cx) => {
-      this.filter = input.value();
+      this.setFilter(input.value());
       cx.notify();
     });
     input.on("focus", (_event, cx) => {
@@ -13027,7 +13219,7 @@ class Forge extends View {
       sharedForge().version(),
       sharedHistory().version(),
       spacesSignature(),
-      this.filter,
+      this.filterText,
       this.passedShown,
       [...this.hidden].join(" "),
       readState().folds.join(" "),
@@ -13119,7 +13311,7 @@ class Forge extends View {
   }
   clearFilter(handles) {
     handles.input.set_value("");
-    this.filter = "";
+    this.setFilter("");
     handles.focus.focus();
   }
   keyState(selected, fetched) {
@@ -13135,7 +13327,7 @@ class Forge extends View {
     return {
       typing: this.typing,
       composing: this.composing,
-      filtered: this.filter !== "",
+      filtered: this.filterText !== "",
       focus: this.keyFocus,
       actions: unexpired(writes.actions, Date.now()),
       target: writes.target,
@@ -13430,7 +13622,8 @@ class Forge extends View {
       this.grown = null;
       cx.notify();
     };
-    return listColumn(handles.input, this.typing, handles.scroll, children, leave, t);
+    const { input: field, scroll } = handles;
+    return listColumn(field, this.filterError, this.typing, scroll, children, leave, t);
   }
 }
 export {
