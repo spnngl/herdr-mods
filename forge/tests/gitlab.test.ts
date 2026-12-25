@@ -607,15 +607,41 @@ const job = (id: number, fields: Record<string, unknown> = {}) => ({
   allowFailure: false,
   playable: false,
   webPath: `/group/sub/repo/-/jobs/${id}`,
+  startedAt: null,
+  finishedAt: null,
   stage: { name: "test" },
   ...fields,
 });
 
-const pipeline = (jobs: unknown[]) => ({
-  id: "gid://gitlab/Ci::Pipeline/42",
+/** A pipeline as listed: no jobs. */
+const ran = (id: number, fields: Record<string, unknown> = {}) => ({
+  id: `gid://gitlab/Ci::Pipeline/${id}`,
   status: "SUCCESS",
-  path: "/group/sub/repo/-/pipelines/42",
-  jobs: { nodes: jobs },
+  source: "push",
+  name: null,
+  createdAt: "2026-12-01T10:00:00Z",
+  updatedAt: "2026-12-01T10:09:00Z",
+  finishedAt: "2026-12-01T10:05:00Z",
+  path: `/group/sub/repo/-/pipelines/${id}`,
+  project: { fullPath: "Group/Sub/Repo" },
+  pipelineSchedule: null,
+  sourceJob: null,
+  retried: { nodes: [] },
+  started: { nodes: [] },
+  downstream: null,
+  ...fields,
+});
+
+const pipeline = (jobs: unknown[], fields: Record<string, unknown> = {}) =>
+  ran(42, { jobs: { nodes: jobs }, ...fields });
+
+/** What GitLab says of a pipeline another one's job started. */
+const child = (id: number, fields: Record<string, unknown> = {}) =>
+  ran(id, { source: "parent_pipeline", sourceJob: { name: "deploy" }, ...fields });
+
+const schedule = (id: number, description: string | null) => ({
+  source: "schedule",
+  pipelineSchedule: { id: `gid://gitlab/Ci::PipelineSchedule/${id}`, description },
 });
 
 async function detailOf(
@@ -673,7 +699,7 @@ describe("gitlab.detail", () => {
 
   test.each([
     [null, null, { checks: [], threads: false }],
-    [true, false, { checks: "all", threads: false }],
+    [true, false, { checks: 42, threads: false }],
     [false, true, { checks: [], threads: true }],
   ] satisfies [boolean | null, boolean | null, MergeRules][])(
     "a project with pipeline %p and threads %p asks for %j",
@@ -682,9 +708,48 @@ describe("gitlab.detail", () => {
         onlyAllowMergeIfPipelineSucceeds: passes,
         onlyAllowMergeIfAllDiscussionsAreResolved: resolved,
       };
-      expect((await detailOf({}, gl, project)).rules).toEqual(rules);
+      const headPipeline = pipeline([]);
+      expect((await detailOf({ headPipeline }, gl, project)).rules).toEqual(rules);
     },
   );
+
+  test("names no pipeline to wait for before there is one", async () => {
+    const project = { onlyAllowMergeIfPipelineSucceeds: true };
+    expect((await detailOf({}, gl, project)).rules).toEqual({ checks: [], threads: false });
+  });
+
+  test("reads the pipelines the head one started, each with its jobs", async () => {
+    const trigger = job(1, { kind: "BRIDGE", name: "deploy" });
+    const downstream = {
+      nodes: [
+        child(43, { jobs: { nodes: [job(2)] } }),
+        child(44, { project: { fullPath: "Other/Repo" }, jobs: { nodes: [job(3)] } }),
+      ],
+    };
+    const { jobs, runs } = await detailOf({ headPipeline: pipeline([trigger], { downstream }) });
+    expect(jobs.map(({ group, control: driven }) => [group, driven])).toEqual([
+      ["Pipeline", { kind: "trigger", runId: 42 }],
+      ["deploy", { ...control(2), runId: 43 }],
+      ["deploy", { ...control(3), runId: 44, repo: { ...REPO, path: "other/repo" } }],
+    ]);
+    expect(runs.map(({ id, event, workflowId }) => [id, event, workflowId])).toEqual([
+      [42, "push", "group/sub/repo\0push\0"],
+      [43, "parent_pipeline", "group/sub/repo\0parent_pipeline\0deploy"],
+      [44, "parent_pipeline", "other/repo\0parent_pipeline\0deploy"],
+    ]);
+  });
+
+  test.each([
+    ["never started", "PENDING", null, null, null],
+    ["was canceled before it started", "CANCELED", null, "10:05", null],
+    ["runs", "RUNNING", "10:00", null, { startedAt: "10:00", endedAt: null }],
+    ["ended", "FAILED", "10:00", "10:05", { startedAt: "10:00", endedAt: "10:05" }],
+    // Else it would seem to run for ever.
+    ["ended without an end", "CANCELED", "10:00", null, null],
+  ])("a job that %s", async (_, status, startedAt, finishedAt, time) => {
+    const headPipeline = pipeline([job(1, { status, startedAt, finishedAt })]);
+    expect((await detailOf({ headPipeline })).jobs[0]?.time).toEqual(time);
+  });
 
   test("reads an empty description as empty", async () => {
     expect((await detailOf({ description: null })).body).toBe("");
@@ -754,7 +819,8 @@ describe("gitlab.detail", () => {
       {
         id: "job:1",
         name: "job 1",
-        group: "test",
+        group: "Pipeline",
+        stage: "test",
         state: "success",
         url: jobUrl(1),
         time: null,
@@ -763,7 +829,8 @@ describe("gitlab.detail", () => {
       {
         id: "job:2",
         name: "job",
-        group: null,
+        group: "Pipeline",
+        stage: null,
         state: "neutral",
         url: jobUrl(2),
         time: null,
@@ -772,7 +839,8 @@ describe("gitlab.detail", () => {
       {
         id: "job:3",
         name: "job 3",
-        group: "test",
+        group: "Pipeline",
+        stage: "test",
         state: "failure",
         url: "https://gitlab.example.io/group/sub/repo/-/pipelines/42",
         time: null,
@@ -781,16 +849,18 @@ describe("gitlab.detail", () => {
       {
         id: "job:4",
         name: "job 4",
-        group: "test",
+        group: "Pipeline",
+        stage: "test",
         state: "manual",
         url: jobUrl(4),
         time: null,
-        control: { kind: "external" },
+        control: { kind: "trigger", runId: 42 },
       },
       {
         id: "job:6",
         name: "job 6",
-        group: "test",
+        group: "Pipeline",
+        stage: "test",
         state: "neutral",
         url: jobUrl(6),
         time: null,
@@ -799,7 +869,8 @@ describe("gitlab.detail", () => {
       {
         id: "job:7",
         name: "job 7",
-        group: "test",
+        group: "Pipeline",
+        stage: "test",
         state: "success",
         url: jobUrl(7),
         time: null,
@@ -861,23 +932,31 @@ describe("gitlab.detail", () => {
   });
 });
 
+const servingCommit = (pipelines: unknown) =>
+  server(() => json({ data: { project: { repository: { commit: { pipelines } } } } }));
+
 describe("gitlab.branchDetail", () => {
   const MAIN = { repo: REPO, branch: "main" };
 
-  test("reads the jobs of the branch's latest pipeline", async () => {
-    const { http, seen } = server(() =>
-      json({
-        data: {
-          project: {
-            repository: { commit: { webUrl: "https://x", latestPipeline: pipeline([job(1)]) } },
-          },
-        },
-      }),
-    );
+  test("reads the jobs of the latest pipeline of each kind on the head", async () => {
+    const { http, seen } = servingCommit({
+      nodes: [
+        pipeline([job(1)], { id: "gid://gitlab/Ci::Pipeline/9", ...schedule(3, "Nightly") }),
+        pipeline([job(2)], { id: "gid://gitlab/Ci::Pipeline/8" }),
+        pipeline([job(3)], { id: "gid://gitlab/Ci::Pipeline/7", ...schedule(3, "Nightly") }),
+        pipeline([job(4)], { id: "gid://gitlab/Ci::Pipeline/6", ...schedule(4, null) }),
+      ],
+    });
     const result = await gitlab.branchDetail(gl, http, MAIN);
-    expect(
-      result.ok && [result.value.body, result.value.discussions, result.value.jobs.length],
-    ).toEqual([null, [], 1]);
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    const { body, discussions, jobs, runs } = result.value;
+    expect([body, discussions]).toEqual([null, []]);
+    expect(jobs.map(({ id, group }) => [id, group])).toEqual([
+      ["job:1", "Nightly"],
+      ["job:2", "Pipeline"],
+      ["job:4", "Pipeline"],
+    ]);
+    expect(runs.map(({ id }) => id)).toEqual([9, 8, 6]);
     expect(seen[0]?.variables).toEqual({ p: "group/sub/repo", b: "main" });
   });
 
@@ -892,14 +971,8 @@ describe("gitlab.branchDetail", () => {
     );
   });
 
-  test("has no jobs without a pipeline", async () => {
-    const { http } = server(() =>
-      json({
-        data: {
-          project: { repository: { commit: { webUrl: "https://x", latestPipeline: null } } },
-        },
-      }),
-    );
+  test.each([[null], [{ nodes: [] }]])("has no jobs with the pipelines %j", async (pipelines) => {
+    const { http } = servingCommit(pipelines);
     expect(await gitlab.branchDetail(gl, http, MAIN)).toEqual(
       ok({ body: null, discussions: [], jobs: [], runs: [], rules: null, changes: [] }),
     );
@@ -913,10 +986,197 @@ describe("gitlab.branchDetail", () => {
   });
 });
 
+const onMr = (headPipeline: unknown) => ({ mergeRequest: { headPipeline } });
+const onBranch = (...nodes: unknown[]) => ({ repository: { commit: { pipelines: { nodes } } } });
+/** A GitLab that answers each alias of a query with `mr` or `branch`. */
+const servingHeads = (mrAnswer: unknown, branchAnswer: unknown) =>
+  server(({ query, variables }) => {
+    const answered = query.includes("mergeRequest(") ? mrAnswer : branchAnswer;
+    const asked = Object.keys(variables).filter((name) => name.startsWith("p"));
+    return json({
+      data: Object.fromEntries(asked.map((name) => [`r${name.slice(1)}`, answered])),
+    });
+  });
+const starting = (id: number) => ({ downstream: { nodes: [child(id)] } });
+
+describe("gitlab.runs", () => {
+  const { runs } = gitlab;
+  if (runs === null) throw new Error("GitLab lists runs");
+  const MAIN = { repo: REPO, branch: "main" };
+  const read = async (mrAnswer: unknown, branchAnswer: unknown) => {
+    const result = await runs(gl, servingHeads(mrAnswer, branchAnswer).http, [PR], [MAIN]);
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    return result.value;
+  };
+
+  test("lists the head pipeline of an MR and those of a branch", async () => {
+    const nightly = ran(2, { ...schedule(3, "Nightly"), status: "RUNNING", finishedAt: null });
+    expect(await read(onMr(ran(1)), onBranch(nightly))).toEqual([
+      {
+        id: 1,
+        workflowId: "group/sub/repo\0push\0",
+        event: "push",
+        createdAt: "2026-12-01T10:00:00Z",
+        firstAttempt: true,
+        url: "https://gitlab.example.io/group/sub/repo/-/pipelines/1",
+        head: PR.key,
+        workflow: "Pipeline",
+        state: "success",
+        updatedAt: "2026-12-01T10:05:00Z",
+      },
+      {
+        id: 2,
+        workflowId: "group/sub/repo\0schedule\0gid://gitlab/Ci::PipelineSchedule/3",
+        event: "schedule",
+        createdAt: "2026-12-01T10:00:00Z",
+        firstAttempt: true,
+        url: "https://gitlab.example.io/group/sub/repo/-/pipelines/2",
+        head: "gitlab.example.io/group/sub/repo@main",
+        workflow: "Nightly",
+        state: "running",
+        updatedAt: "2026-12-01T10:09:00Z",
+      },
+    ]);
+  });
+
+  test("keeps the latest pipeline of each kind, and only what it started", async () => {
+    const pipelines = [ran(5, starting(50)), ran(4, starting(40)), ran(3, schedule(1, "Nightly"))];
+    expect((await read(onMr(null), onBranch(...pipelines))).map(({ id }) => id)).toEqual([
+      5, 50, 3,
+    ]);
+  });
+
+  test.each([
+    ["a name", { name: "Release" }, "Release"],
+    ["no name", {}, "Pipeline"],
+    ["a schedule", { name: "Release", ...schedule(1, "Nightly") }, "Nightly"],
+    ["a job that started it", { name: "Release", sourceJob: { name: "deploy" } }, "deploy"],
+  ])("names a pipeline with %s", async (_, fields, workflow) => {
+    expect((await read(onMr(ran(1, fields)), onBranch())).map((run) => run.workflow)).toEqual([
+      workflow,
+    ]);
+  });
+
+  test.each([
+    ["a retried job", { retried: { nodes: [{ id: "x" }] } }, false],
+    ["a manual job started", { started: { nodes: [{ id: "x" }] } }, false],
+    ["neither", { retried: null, started: null }, true],
+  ])("with %s, its dates are its run time: %p", async (_, fields, firstAttempt) => {
+    expect((await read(onMr(ran(1, fields)), onBranch())).map((run) => run.firstAttempt)).toEqual([
+      firstAttempt,
+    ]);
+  });
+
+  test("makes do with what GitLab leaves out", async () => {
+    const bare = ran(1, { project: null, path: null, source: null, status: "NEW" });
+    expect(await read(onMr(bare), onBranch())).toMatchObject([
+      {
+        workflowId: "group/sub/repo\0\0",
+        event: "unknown",
+        state: "neutral",
+        url: "https://gitlab.example.io",
+      },
+    ]);
+  });
+
+  test.each([
+    ["project", null, null],
+    ["MR nor repository", { mergeRequest: null }, { repository: null }],
+    ["pipeline nor commit", onMr(null), { repository: { commit: null } }],
+    ["pipelines", onMr(null), { repository: { commit: { pipelines: null } } }],
+  ])("has none without a %s", async (_, mrAnswer, branchAnswer) => {
+    expect(await read(mrAnswer, branchAnswer)).toEqual([]);
+  });
+
+  test("asks for four heads a query, under GitLab's complexity limit", async () => {
+    const { http, seen } = servingHeads(onMr(null), onBranch());
+    await runs(
+      gl,
+      http,
+      Array.from({ length: 5 }, () => PR),
+      [MAIN],
+    );
+    expect(seen.map(({ variables }) => variables)).toEqual([
+      Object.fromEntries(
+        [0, 1, 2, 3].flatMap((i) => [
+          [`p${i}`, REPO.path],
+          [`i${i}`, "7"],
+        ]),
+      ),
+      { p0: REPO.path, i0: "7" },
+      { p0: REPO.path, b0: "main" },
+    ]);
+    expect(seen.at(1)?.query).toContain("query($p0: ID!, $i0: String!)");
+    expect(seen.at(2)?.query).toContain("query($p0: ID!, $b0: String!)");
+  });
+
+  test.each(["mergeRequest(", "repository {"])("passes on an error of %s", async (failing) => {
+    const { http } = server(({ query }) =>
+      json(query.includes(failing) ? { errors: [{ message: "no" }] } : { data: { r0: null } }),
+    );
+    expect(await runs(gl, http, [PR], [MAIN])).toEqual(
+      err({ kind: "http", status: 200, message: "no" }),
+    );
+  });
+});
+
+const past = (fields: Record<string, unknown> = {}) => ({
+  source: "schedule",
+  duration: 60,
+  queuedDuration: 1.5,
+  pipelineSchedule: { id: "S1" },
+  sourceJob: null,
+  ...fields,
+});
+const servingProject = (project: unknown) => server(() => json({ data: { project } }));
+const pastFrom = (name: string) =>
+  past({ source: "parent_pipeline", pipelineSchedule: null, sourceJob: { name } });
+
+describe("gitlab.pastRuns", () => {
+  const { pastRuns } = gitlab;
+  if (pastRuns === null) throw new Error("GitLab lists past runs");
+  const ID = "group/sub/repo\0schedule\0S1";
+
+  test("times the pipelines of the same kind, their wait for a runner included", async () => {
+    const nodes = [
+      past(),
+      past({ queuedDuration: null }),
+      past({ duration: null }),
+      past({ pipelineSchedule: { id: "S2" } }),
+    ];
+    const { http, seen } = servingProject({ pipelines: { nodes } });
+    expect(await pastRuns(gl, http, ID)).toEqual(
+      ok([
+        { event: "schedule", ms: 61_500 },
+        { event: "schedule", ms: 60_000 },
+      ]),
+    );
+    expect(seen[0]?.variables).toEqual({ p: "group/sub/repo", s: "schedule" });
+  });
+
+  test("tells apart the jobs that start pipelines", async () => {
+    const { http } = servingProject({
+      pipelines: { nodes: [pastFrom("deploy"), pastFrom("docs")] },
+    });
+    const found = await pastRuns(gl, http, "group/sub/repo\0parent_pipeline\0docs");
+    expect(found).toEqual(ok([{ event: "parent_pipeline", ms: 61_500 }]));
+  });
+
+  test.each([[null], [{ pipelines: null }]])("finds none in the project %j", async (project) => {
+    expect(await pastRuns(gl, servingProject(project).http, ID)).toEqual(ok([]));
+  });
+
+  test("passes errors on", async () => {
+    const { http } = server(() => json({ errors: [{ message: "no" }] }));
+    expect(await pastRuns(gl, http, ID)).toEqual(err({ kind: "http", status: 200, message: "no" }));
+  });
+});
+
 const JOB: ControlledJob = {
   id: "job:9",
   name: "test",
-  group: "test",
+  group: "Pipeline",
+  stage: "test",
   state: "failure",
   url: "https://gitlab.example.io/group/sub/repo/-/jobs/9",
   time: null,

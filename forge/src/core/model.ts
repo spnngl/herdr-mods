@@ -214,6 +214,8 @@ export type JobControl =
       /** A manual job you may start: GitLab's play. */
       readonly playable: boolean;
     }
+  /** A job that starts another run: it has no log, and is not driven alone. */
+  | { readonly kind: "trigger"; readonly runId: number }
   /** A status or check from another CI: the browser only. */
   | { readonly kind: "external" };
 
@@ -231,6 +233,8 @@ export interface Job {
   readonly name: string;
   /** The workflow (GitHub Actions), the app of other checks, or `null` for a commit status. */
   readonly group: string | null;
+  /** The part of its run it belongs to: a GitLab stage. `null` where the forge has none. */
+  readonly stage: string | null;
   readonly state: CiState;
   readonly url: string;
   readonly control: JobControl;
@@ -239,9 +243,13 @@ export interface Job {
 }
 
 /** A job the forge lets the mod re-run and cancel. */
-export type ControlledJob = Job & { readonly control: Exclude<JobControl, { kind: "external" }> };
+export type ControlledJob = Job & { readonly control: Extract<JobControl, { kind: "run" }> };
 
-export const controlled = (job: Job): job is ControlledJob => job.control.kind !== "external";
+export const controlled = (job: Job): job is ControlledJob => job.control.kind === "run";
+
+/** The run a job belongs to; `null` for another CI's. */
+export const runIdOf = ({ control }: Job): number | null =>
+  control.kind === "external" ? null : control.runId;
 
 /** Where a workflow run comes from: what its duration is judged by. */
 export interface RunOrigin {
@@ -253,6 +261,7 @@ export interface RunOrigin {
   readonly event: string;
   /** ISO 8601. A re-run keeps the date of the first attempt. */
   readonly createdAt: string;
+  /** Nobody re-ran it, or started a manual job of it: its dates are its run time. */
   readonly firstAttempt: boolean;
   readonly url: string;
 }
@@ -260,7 +269,7 @@ export interface RunOrigin {
 /** A successful run of a workflow, on any commit. */
 export interface PastRun {
   readonly event: string;
-  /** From its creation to its end, the wait for a runner included. */
+  /** From its creation to its end, the wait for a runner included, but none for someone. */
   readonly ms: number;
 }
 
@@ -327,8 +336,8 @@ export interface DiffSize {
 
 /** What a PR's base branch asks before a merge, beside reviews. */
 export interface MergeRules {
-  /** The checks that must pass, by name; `all` where the whole pipeline must. */
-  readonly checks: "all" | readonly string[];
+  /** The checks that must pass, by name; or the id of the run that must, whole. */
+  readonly checks: number | readonly string[];
   /** Every thread must be resolved. */
   readonly threads: boolean;
 }

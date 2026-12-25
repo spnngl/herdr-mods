@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ROLES, prKey } from "../model";
+import { ROLES, branchKey, prKey } from "../model";
 import type {
   PrRef,
   Account,
@@ -15,13 +15,17 @@ import type {
   Job,
   LogResult,
   Mergeable,
+  JobTime,
   MergeMethod,
+  PastRun,
   PrKey,
   PrState,
   PullRequest,
   RepoRef,
   Review,
   Role,
+  Run,
+  RunOrigin,
   Subject,
 } from "../model";
 import type { Http, LogPorts } from "../ports";
@@ -52,6 +56,14 @@ const BRANCH_MRS = 3;
 const DISCUSSION_ITEMS = 50;
 /** Jobs read of a pipeline. */
 const PIPELINE_JOBS = 100;
+/** Heads whose pipelines are read per request: four branches score about 260. */
+const RUNS_CHUNK = 4;
+/** Pipelines read of a branch's head commit: each schedule adds its own. */
+const HEAD_PIPELINES = 10;
+/** Pipelines read of those a pipeline started. */
+const DOWNSTREAM = 5;
+/** Past pipelines read to tell how long one takes. */
+const PAST_PIPELINES = 50;
 
 const MR_FIELDS = `id iid state title webUrl draft updatedAt author { username }
       project { fullPath mergeRequestsFfOnlyEnabled } sourceProject { fullPath }
@@ -86,10 +98,27 @@ const TODOS_QUERY = `query($after: String) {
   }
 }`;
 
-const PIPELINE_FIELDS = `id status path
+const RUN_FIELDS = `id status source name createdAt updatedAt finishedAt path
+          project { fullPath } pipelineSchedule { id description } sourceJob { name }
+          retried: jobs(retried: true, first: 1) { nodes { id } }
+          started: jobs(whenExecuted: ["manual"], statuses: [RUNNING, SUCCESS, FAILED, CANCELED], first: 1) { nodes { id } }`;
+
+/** `fields` of a pipeline, and of those it started. */
+const withDownstream = (fields: string): string =>
+  `${fields} downstream(first: ${DOWNSTREAM}) { nodes { ${fields} } }`;
+
+const PIPELINE_FIELDS = withDownstream(`${RUN_FIELDS}
           jobs(first: ${PIPELINE_JOBS}, retried: false) {
-            nodes { id kind name status allowFailure playable webPath stage { name } }
-          }`;
+            nodes { id kind name status allowFailure playable webPath startedAt finishedAt stage { name } }
+          }`);
+
+const PAST_RUNS_QUERY = `query($p: ID!, $s: String!) {
+  project(fullPath: $p) {
+    pipelines(first: ${PAST_PIPELINES}, status: SUCCESS, source: $s) {
+      nodes { source duration queuedDuration pipelineSchedule { id } sourceJob { name } }
+    }
+  }
+}`;
 
 const DETAIL_QUERY = `query($p: ID!, $i: String!) {
   project(fullPath: $p) {
@@ -113,8 +142,7 @@ const BRANCH_DETAIL_QUERY = `query($p: ID!, $b: String!) {
   project(fullPath: $p) {
     repository {
       commit(ref: $b) {
-        webUrl
-        latestPipeline(ref: $b) { ${PIPELINE_FIELDS} }
+        pipelines(ref: $b, first: ${HEAD_PIPELINES}) { nodes { ${PIPELINE_FIELDS} } }
       }
     }
   }
@@ -208,16 +236,81 @@ const JobSchema = z.object({
   allowFailure: z.boolean(),
   playable: z.boolean(),
   webPath: z.string().nullable(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
   stage: z.object({ name: z.string().nullable() }).nullable(),
 });
 
-const DetailPipelineSchema = z.object({
+/** What tells a pipeline from the project's others. */
+const PipelineKindSchema = z.object({
+  source: z.string().nullable(),
+  pipelineSchedule: z.object({ id: z.string() }).nullable(),
+  sourceJob: z.object({ name: z.string().nullable() }).nullable(),
+});
+type PipelineKind = z.infer<typeof PipelineKindSchema>;
+
+const IdsSchema = z.object({ nodes: z.array(z.object({ id: z.string().nullable() })) }).nullable();
+
+const RunPipelineSchema = PipelineKindSchema.extend({
   id: z.string(),
   status: z.string(),
+  name: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  finishedAt: z.string().nullable(),
   path: z.string().nullable(),
+  project: z.object({ fullPath: z.string() }).nullable(),
+  pipelineSchedule: z.object({ id: z.string(), description: z.string().nullable() }).nullable(),
+  retried: IdsSchema,
+  /** A manual job someone started. */
+  started: IdsSchema,
+});
+type RunPipeline = z.infer<typeof RunPipelineSchema>;
+
+const DetailPipelineSchema = RunPipelineSchema.extend({
   jobs: z.object({ nodes: z.array(JobSchema) }).nullable(),
 });
 type DetailPipeline = z.infer<typeof DetailPipelineSchema>;
+
+/** A pipeline and those it started. */
+const treeOf = <T extends z.ZodRawShape>(pipeline: z.ZodObject<T>) =>
+  pipeline.extend({ downstream: z.object({ nodes: z.array(pipeline) }).nullable() });
+
+const RunTreeSchema = treeOf(RunPipelineSchema);
+const DetailTreeSchema = treeOf(DetailPipelineSchema);
+
+const MrRunsSchema = perProject(
+  z.object({ mergeRequest: z.object({ headPipeline: RunTreeSchema.nullable() }).nullable() }),
+);
+
+const BranchRunsSchema = perProject(
+  z.object({
+    repository: z
+      .object({
+        commit: z
+          .object({ pipelines: z.object({ nodes: z.array(RunTreeSchema) }).nullable() })
+          .nullable(),
+      })
+      .nullable(),
+  }),
+);
+
+const PastRunsSchema = z.object({
+  project: z
+    .object({
+      pipelines: z
+        .object({
+          nodes: z.array(
+            PipelineKindSchema.extend({
+              duration: z.number().nullable(),
+              queuedDuration: z.number().nullable(),
+            }),
+          ),
+        })
+        .nullable(),
+    })
+    .nullable(),
+});
 
 const NoteSchema = z.object({
   id: z.string(),
@@ -253,7 +346,7 @@ const DetailSchema = z.object({
         .object({
           description: z.string().nullable(),
           discussions: z.object({ nodes: z.array(DiscussionSchema) }),
-          headPipeline: DetailPipelineSchema.nullable(),
+          headPipeline: DetailTreeSchema.nullable(),
         })
         .nullable(),
     })
@@ -266,7 +359,7 @@ const BranchDetailSchema = z.object({
       repository: z
         .object({
           commit: z
-            .object({ webUrl: z.string(), latestPipeline: DetailPipelineSchema.nullable() })
+            .object({ pipelines: z.object({ nodes: z.array(DetailTreeSchema) }).nullable() })
             .nullable(),
         })
         .nullable(),
@@ -629,35 +722,197 @@ async function branchCi(
   );
 }
 
-function toJobs(account: Account, repo: RepoRef, pipeline: DetailPipeline | null): Job[] {
-  if (pipeline === null) return [];
-  const origin = serverOf(account);
-  const pipelineUrl = pipeline.path === null ? origin : `${origin}${pipeline.path}`;
+/** The project a pipeline ran in: a fork's MR, or a trigger, may run in another one. */
+const repoOf = (account: Account, pipeline: RunPipeline, fallback: RepoRef): RepoRef =>
+  pipeline.project === null
+    ? fallback
+    : { host: account.host, path: pipeline.project.fullPath.toLowerCase() };
+
+/**
+ * GitLab has one pipeline per project, not named workflows: what tells two
+ * apart is what started them, and which schedule or job did.
+ */
+const workflowIdOf = (path: string, { source, pipelineSchedule, sourceJob }: PipelineKind) =>
+  [path, source ?? "", pipelineSchedule?.id ?? sourceJob?.name ?? ""].join("\0");
+
+/** A schedule by its description, a started pipeline by the job that did. */
+const workflowOf = ({ pipelineSchedule, sourceJob, name }: RunPipeline): string =>
+  pipelineSchedule?.description ?? sourceJob?.name ?? name ?? "Pipeline";
+
+const pipelineUrl = (account: Account, { path }: RunPipeline): string =>
+  path === null ? serverOf(account) : `${serverOf(account)}${path}`;
+
+const toOrigin = (account: Account, pipeline: RunPipeline, repo: RepoRef): RunOrigin => ({
+  id: idOf(pipeline.id),
+  workflowId: workflowIdOf(repoOf(account, pipeline, repo).path, pipeline),
+  event: pipeline.source ?? "unknown",
+  createdAt: pipeline.createdAt,
+  firstAttempt:
+    (pipeline.retried?.nodes ?? []).length === 0 && (pipeline.started?.nodes ?? []).length === 0,
+  url: pipelineUrl(account, pipeline),
+});
+
+/**
+ * The latest pipeline of each kind on a commit, then those it started.
+ * GitLab lists the newest first: an earlier one was superseded.
+ */
+function latest<T extends RunPipeline>(
+  trees: readonly (T & { readonly downstream: { readonly nodes: readonly T[] } | null })[],
+): T[] {
+  const kinds = new Map<string, T[]>();
+  for (const tree of trees) {
+    const kind = workflowIdOf("", tree);
+    if (!kinds.has(kind)) kinds.set(kind, [tree, ...(tree.downstream?.nodes ?? [])]);
+  }
+  return [...kinds.values()].flat();
+}
+
+function toRuns(
+  account: Account,
+  repo: RepoRef,
+  head: string,
+  trees: Parameters<typeof latest<RunPipeline>>[0],
+): Run[] {
+  return latest(trees).map((pipeline) => ({
+    ...toOrigin(account, pipeline, repo),
+    head,
+    workflow: workflowOf(pipeline),
+    state: STATUS[pipeline.status] ?? "neutral",
+    updatedAt: pipeline.finishedAt ?? pipeline.updatedAt,
+  }));
+}
+
+/** When a job had a runner; `null` for one that never did. */
+function toTime({ startedAt, finishedAt }: z.infer<typeof JobSchema>, state: CiState) {
+  if (startedAt === null) return null;
+  const time: JobTime = { startedAt, endedAt: finishedAt };
+  return finishedAt !== null || state === "running" ? time : null;
+}
+
+function toJobs(account: Account, repo: RepoRef, pipeline: DetailPipeline): Job[] {
+  const runId = idOf(pipeline.id);
   return (pipeline.jobs?.nodes ?? []).flatMap((job): Job[] => {
     if (job.id === null) return [];
     const failedFreely = job.status === "FAILED" && job.allowFailure;
+    const state = failedFreely ? "neutral" : (STATUS[job.status ?? ""] ?? "neutral");
     return [
       {
         id: `job:${idOf(job.id)}`,
         name: job.name ?? "job",
-        group: job.stage?.name ?? null,
-        state: failedFreely ? "neutral" : (STATUS[job.status ?? ""] ?? "neutral"),
-        url: job.webPath === null ? pipelineUrl : `${origin}${job.webPath}`,
+        group: workflowOf(pipeline),
+        stage: job.stage?.name ?? null,
+        state,
+        url:
+          job.webPath === null
+            ? pipelineUrl(account, pipeline)
+            : `${serverOf(account)}${job.webPath}`,
         // A bridge triggers another pipeline: it has no trace of its own.
         control:
           job.kind === "BRIDGE"
-            ? { kind: "external" }
+            ? { kind: "trigger", runId }
             : {
                 kind: "run",
-                repo,
-                runId: idOf(pipeline.id),
+                repo: repoOf(account, pipeline, repo),
+                runId,
                 jobId: idOf(job.id),
                 playable: job.playable,
               },
-        time: null,
+        time: toTime(job, state),
       },
     ];
   });
+}
+
+/** The jobs of a head commit's pipelines, and the pipelines. */
+function checksOf(
+  account: Account,
+  repo: RepoRef,
+  trees: readonly z.infer<typeof DetailTreeSchema>[],
+): Pick<Detail, "jobs" | "runs"> {
+  const pipelines = latest<DetailPipeline>(trees);
+  return {
+    jobs: pipelines.flatMap((pipeline) => toJobs(account, repo, pipeline)),
+    runs: pipelines.map((pipeline) => toOrigin(account, pipeline, repo)),
+  };
+}
+
+/** The pipelines on the head of each MR, then of each branch, with those they started. */
+async function runs(
+  account: Account,
+  http: Http,
+  prs: readonly PullRequest[],
+  refs: readonly BranchRef[],
+): Promise<Result<Run[], ForgeError>> {
+  const [onPrs, onBranches] = await Promise.all([
+    inChunks(prs, RUNS_CHUNK, (chunk) =>
+      graphql(
+        account,
+        http,
+        perProjectQuery(
+          chunk.length,
+          "i",
+          (i) => `mergeRequest(iid: $i${i}) { headPipeline { ${withDownstream(RUN_FIELDS)} } }`,
+        ),
+        perProjectVariables(
+          "i",
+          chunk.map((pr) => [pr.repo, String(pr.number)]),
+        ),
+        MrRunsSchema,
+      ),
+    ),
+    inChunks(refs, RUNS_CHUNK, (chunk) =>
+      graphql(
+        account,
+        http,
+        perProjectQuery(
+          chunk.length,
+          "b",
+          (i) =>
+            `repository { commit(ref: $b${i}) { pipelines(ref: $b${i}, first: ${HEAD_PIPELINES}) { nodes { ${withDownstream(RUN_FIELDS)} } } } }`,
+        ),
+        perBranchVariables(chunk),
+        BranchRunsSchema,
+      ),
+    ),
+  ]);
+  if (!onPrs.ok) return onPrs;
+  if (!onBranches.ok) return onBranches;
+  return ok([
+    ...byAlias(onPrs.value).flatMap(([pr, project]) => {
+      const pipeline = project?.mergeRequest?.headPipeline ?? null;
+      return pipeline === null ? [] : toRuns(account, pr.repo, pr.key, [pipeline]);
+    }),
+    ...byAlias(onBranches.value).flatMap(([ref, project]) =>
+      toRuns(
+        account,
+        ref.repo,
+        branchKey(ref),
+        project?.repository?.commit?.pipelines?.nodes ?? [],
+      ),
+    ),
+  ]);
+}
+
+/**
+ * How long the latest pipelines of a kind took. `duration` leaves out the
+ * hours a manual job waited for someone, which the dates count.
+ */
+async function pastRuns(
+  account: Account,
+  http: Http,
+  workflowId: string,
+): Promise<Result<PastRun[], ForgeError>> {
+  const [path = "", source = ""] = workflowId.split("\0");
+  const variables = { p: path, s: source };
+  const answer = await graphql(account, http, PAST_RUNS_QUERY, variables, PastRunsSchema);
+  if (!answer.ok) return answer;
+  return ok(
+    (answer.value.project?.pipelines?.nodes ?? []).flatMap((pipeline) =>
+      pipeline.duration === null || workflowIdOf(path, pipeline) !== workflowId
+        ? []
+        : [{ event: source, ms: (pipeline.duration + (pipeline.queuedDuration ?? 0)) * 1000 }],
+    ),
+  );
 }
 
 const toComment = (note: Note, fallbackUrl: string): Comment => ({
@@ -710,14 +965,15 @@ async function detail(
   const mr = project?.mergeRequest ?? null;
   if (project === null || mr === null)
     return err({ kind: "http", status: 404, message: "the PR is gone" });
+  const { headPipeline } = mr;
+  const passes = project.onlyAllowMergeIfPipelineSucceeds === true && headPipeline !== null;
   return ok({
     body: mr.description ?? "",
     discussions: toDiscussions(mr.discussions.nodes, pr.url),
-    jobs: toJobs(account, pr.repo, mr.headPipeline),
-    runs: [],
+    ...checksOf(account, pr.repo, headPipeline === null ? [] : [headPipeline]),
     changes: [],
     rules: {
-      checks: project.onlyAllowMergeIfPipelineSucceeds === true ? "all" : [],
+      checks: passes ? idOf(headPipeline.id) : [],
       threads: project.onlyAllowMergeIfAllDiscussionsAreResolved === true,
     },
   });
@@ -741,8 +997,7 @@ async function branchDetail(
   return ok({
     body: null,
     discussions: [],
-    jobs: toJobs(account, ref.repo, commit.latestPipeline),
-    runs: [],
+    ...checksOf(account, ref.repo, commit.pipelines?.nodes ?? []),
     rules: null,
     changes: [],
   });
@@ -796,8 +1051,8 @@ export const gitlab: Adapter = {
   branchCi,
   detail,
   branchDetail,
-  runs: null,
-  pastRuns: null,
+  runs,
+  pastRuns,
   change: null,
   log,
   async merge(account, http, pr, method, deleteBranch) {

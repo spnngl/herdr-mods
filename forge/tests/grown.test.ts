@@ -19,6 +19,7 @@ const job = (name: string, state: CiState): Job => ({
   id: name,
   name,
   group: null,
+  stage: null,
   state,
   url: "u",
   time: null,

@@ -39,6 +39,7 @@ const JOB: ControlledJob = {
   id: "check:3",
   name: "test",
   group: "CI",
+  stage: null,
   state: "failure",
   url: "https://github.com/org/repo/actions/runs/2/job/3",
   time: null,

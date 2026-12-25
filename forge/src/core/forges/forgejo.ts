@@ -744,6 +744,7 @@ function toJobs(combined: Combined, fallbackUrl: string): Job[] {
       id: `status:${status.context}`,
       name: cut === -1 ? status.context : status.context.slice(cut + 3),
       group: cut === -1 ? null : status.context.slice(0, cut),
+      stage: null,
       state: STATUS[status.status] ?? "neutral",
       url: status.target_url === null || status.target_url === "" ? fallbackUrl : status.target_url,
       control: { kind: "external" },

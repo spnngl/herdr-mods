@@ -59,6 +59,7 @@ const JOB: ControlledJob = {
   id: "check:3",
   name: "test",
   group: "CI",
+  stage: null,
   state: "failure",
   url: "https://ci/3",
   time: null,

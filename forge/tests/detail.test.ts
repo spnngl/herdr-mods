@@ -129,6 +129,7 @@ const job = (id: string, group: string | null, state: CiState, external = false)
   id,
   name: id,
   group,
+  stage: null,
   state,
   url: `https://ci/${id}`,
   time: null,
@@ -195,22 +196,51 @@ describe("jobGroups", () => {
       ["run:1", "CI (push)", 1, ["a", "c"]],
       ["run:3", "Lint", 3, ["d"]],
     ]);
-    // Where forge reads no runs, the name alone groups: a GitLab stage.
+    // Where forge reads no runs, the name alone groups.
     expect(grouped([...jobs]).map(({ id }) => id)).toEqual(["group:CI", "group:Lint"]);
   });
 
   test("marks the jobs it can read the log of", () => {
     const [group] = grouped([job("mine", "CI", "success"), job("theirs", "CI", "success", true)]);
     expect(group?.jobs).toEqual([
-      { id: "mine", name: "mine", state: "success", url: "https://ci/mine", log: true, time: null },
+      {
+        id: "mine",
+        name: "mine",
+        stage: null,
+        state: "success",
+        url: "https://ci/mine",
+        log: true,
+        time: null,
+      },
       {
         id: "theirs",
         name: "theirs",
+        stage: null,
         state: "success",
         url: "https://ci/theirs",
         log: false,
         time: null,
       },
+    ]);
+  });
+
+  test("shows the stage of a job, and keeps the one that starts a run with its own", () => {
+    const trigger: Job = {
+      ...job("deploy", "CI", "success"),
+      stage: "ship",
+      control: { kind: "trigger", runId: 1 },
+    };
+    const groups = grouped([job("build", "CI", "success"), trigger], [origin(1, "push")]);
+    expect(
+      groups.map(({ id, jobs }) => [id, jobs.map(({ name, stage, log }) => [name, stage, log])]),
+    ).toEqual([
+      [
+        "run:1",
+        [
+          ["build", null, true],
+          ["deploy", "ship", false],
+        ],
+      ],
     ]);
   });
 

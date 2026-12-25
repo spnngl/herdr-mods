@@ -5,14 +5,15 @@ import type { Blocker } from "../src/core/blockers";
 import type { CiState, Detail, Discussion, Job, MergeRules, PullRequest } from "../src/core/model";
 import { pr } from "./rows";
 
-const job = (name: string, state: CiState): Job => ({
+const job = (name: string, state: CiState, runId: number | null = null): Job => ({
   id: name,
   name,
   group: null,
+  stage: null,
   state,
   url: "u",
   time: null,
-  control: { kind: "external" },
+  control: runId === null ? { kind: "external" } : { kind: "trigger", runId },
 });
 
 const thread = (id: string, resolved: boolean): Discussion => ({
@@ -97,14 +98,16 @@ describe("mergeBlockers", () => {
     expect(mergeBlockers(pr(1, BLOCKED), read)).toMatchObject([{ kind, names: [required] }]);
   });
 
-  test("a whole pipeline counts every job but the manual ones", () => {
+  test("a whole run counts each of its jobs but the manual ones, and no other run's", () => {
     const jobs = [
-      job("a", "failure"),
-      job("b", "manual"),
-      job("c", "running"),
-      job("d", "success"),
+      job("a", "failure", 1),
+      job("b", "manual", 1),
+      job("c", "running", 1),
+      job("d", "success", 1),
+      job("child", "failure", 2),
+      job("other CI", "failure"),
     ];
-    const read = detail({ rules: { checks: "all", threads: false }, jobs });
+    const read = detail({ rules: { checks: 1, threads: false }, jobs });
     expect(mergeBlockers(pr(1, BLOCKED), read)).toEqual([
       { kind: "checks_failed", names: ["a"] },
       { kind: "checks_running", names: ["c"] },
@@ -152,12 +155,12 @@ describe("mergeBlockers", () => {
     fc.assert(
       fc.property(
         fc.array(fc.tuple(name, states)),
-        fc.oneof(fc.constant("all" as const), fc.array(name)),
+        fc.oneof(fc.constantFrom(1, 2), fc.array(name)),
         fc.boolean(),
         fc.constantFrom("blocked" as const, "behind" as const, "conflicts" as const),
         (jobs, checks, threads, mergeable) => {
           const read = detail({
-            jobs: jobs.map(([of, state]) => job(of, state)),
+            jobs: jobs.map(([of, state]) => job(of, state, 1)),
             rules: { checks, threads },
           });
           const one = pr(1, { mergeable });

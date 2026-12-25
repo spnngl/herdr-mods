@@ -466,6 +466,7 @@ const RUN_JOB: ControlledJob = {
   id: "check:1",
   name: "build",
   group: "CI",
+  stage: null,
   state: "failure",
   url: "",
   time: null,

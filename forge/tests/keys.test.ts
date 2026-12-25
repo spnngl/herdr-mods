@@ -18,6 +18,7 @@ const run = (id: number, state: Job["state"]): ControlledJob => ({
   id: `check:${id}`,
   name: `job ${id}`,
   group: "CI",
+  stage: null,
   state,
   url: `https://ci/${id}`,
   time: null,
@@ -30,6 +31,7 @@ const EXTERNAL: Job = { ...PASSED, id: "status:lint", control: { kind: "external
 const shown = (job: Job): JobView => ({
   id: job.id,
   name: job.name,
+  stage: job.stage,
   state: job.state,
   url: job.url,
   log: true,

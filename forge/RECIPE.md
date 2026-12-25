@@ -41,7 +41,7 @@ secondary text 11–12 px in the muted foreground.
 - **Below 520 px** a PR row keeps the last part of the repo's path, one tag,
   and no diff or author: the grown row has them. A stacked child under its root
   keeps only its number, and indents 8 px per level.
-- **The Actions tab** has a row per PR or branch, GitHub only for now, in the
+- **The Actions tab** has a row per PR or branch, on GitHub and GitLab, in the
   section of its worst workflow; empty ones hide: Failed (title in
   destructive), Running and Waiting (amber), Canceled, Passed (green, folded
   to `Passed 12 ▸` until a click, `z` or a filter opens it). A row is 46 px, on
@@ -63,7 +63,7 @@ secondary text 11–12 px in the muted foreground.
   on it. All rows of a list grow by the same height, and one stays grown until
   another is or the pointer leaves the list, so the row under the pointer never
   slides away.
-- **CI times**, GitHub only for now, in the grown row and the detail: `done in
+- **CI times**, on GitHub and GitLab, in the grown row and the detail: `done in
   12m–29m · 6 runners · waited 11m · 48m of runner time`, and `took 51m` once
   all ended. `Merge:` adds `ready in 12m–29m` when only required checks keep it.
   An estimate is always a range, from half to nine in ten of the workflow's
@@ -76,7 +76,7 @@ secondary text 11–12 px in the muted foreground.
   `☐ delete branch d`; on GitHub, when it allows them, `Merge when ready M` or
   `Stop auto-merge M`, `Update branch u`, `Mark ready D` or `Back to draft D`;
   `Mark read x`), a status line, then Checks (a block
-  per workflow run or stage, worst first: glyph, name, count of its jobs by
+  per workflow run or pipeline, worst first: glyph, name, count of its jobs by
   state; under it what started it and its times, `Re-run failed R` or
   `Cancel C`, `Open run`, its jobs; one that passed is folded, a click or
   `enter` folds and unfolds), Description (markdown), Conversation (comment

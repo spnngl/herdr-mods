@@ -1,4 +1,4 @@
-import { rollupCi } from "./model";
+import { rollupCi, runIdOf } from "./model";
 import type { CiState, Detail, Job, PullRequest } from "./model";
 
 /** Something that keeps a PR from being merged. */
@@ -40,14 +40,15 @@ const CUT = "...";
 export const isCheck = (required: string, name: string): boolean =>
   required.endsWith(CUT) ? name.startsWith(required.slice(0, -CUT.length)) : name === required;
 
-/** Each required check and where it is. With `all`, only what a job says counts. */
+/** Each required check and where it is. Of a run that must pass, only what its jobs say counts. */
 function requiredChecks(
-  required: "all" | readonly string[],
+  required: number | readonly string[],
   jobs: readonly Job[],
 ): { readonly name: string; readonly state: RequiredState }[] {
-  if (required === "all")
+  if (typeof required === "number")
     return (
       jobs
+        .filter((job) => runIdOf(job) === required)
         .map((job) => ({ name: job.name, state: REQUIRED_STATE[job.state] }))
         // A manual job may be optional: the pipeline can pass without it.
         .filter(({ state }) => state !== "manual")
