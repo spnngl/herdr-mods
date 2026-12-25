@@ -52,6 +52,7 @@ const JOB: ControlledJob = {
   group: "CI",
   state: "failure",
   url: "https://ci/3",
+  time: null,
   control: { kind: "run", repo: REPO, runId: 2, jobId: 3, playable: false },
 };
 

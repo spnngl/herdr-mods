@@ -7,6 +7,7 @@ import type { CiState, ForgeError, Run } from "../src/core/model";
 import { ok } from "../src/core/result";
 import { latestRuns, runsView } from "../src/core/runs";
 import type { RunsState } from "../src/core/runs";
+import { NO_HISTORY } from "../src/core/stats";
 import { targetOf } from "../src/core/target";
 import type { ListInput, SpaceInput } from "../src/core/view";
 import { account } from "./accounts";
@@ -27,6 +28,8 @@ const STATES = [
 
 const run = (id: number, fields: Partial<Run> = {}): Run => ({
   id,
+  workflowId: `W${id}`,
+  firstAttempt: true,
   head: PR1,
   workflow: `w${id}`,
   event: "pull_request",
@@ -77,8 +80,10 @@ const INPUT: ListInput = {
   now: NOW,
 };
 
+const noPast = () => NO_HISTORY;
+
 const view = (runs: readonly Run[], input: Partial<ListInput> = {}) =>
-  runsView({ ...INPUT, ...input }, () => read(runs));
+  runsView({ ...INPUT, ...input }, () => read(runs), noPast);
 const ids = (runs: readonly Run[], input: Partial<ListInput> = {}) =>
   view(runs, input).rows.map((row) => row.id);
 
@@ -131,7 +136,7 @@ const times = (createdAt: string, updatedAt: string) => ({
   updatedAt: `2026-12-02T${updatedAt}:00Z`,
 });
 
-const notes = (state: RunsState | null) => runsView(INPUT, () => state).notes;
+const notes = (state: RunsState | null) => runsView(INPUT, () => state, noPast).notes;
 
 describe("runsView", () => {
   test("sorts by state, failures first, and leaves empty sections out", () => {
@@ -178,9 +183,23 @@ describe("runsView", () => {
         ci: "success",
         url: "https://run/1",
         age: "1h",
+        time: "took 1h",
         spaces: [{ id: "s1", name: "space s1" }],
       },
       expect.objectContaining({ id: "run:gh:2", subject: "main", event: "push", spaces: [] }),
+    ]);
+  });
+
+  test("says when a pending run should be done, from its account's past runs", () => {
+    const past = Array.from({ length: 5 }, () => ({ event: "pull_request", ms: 3 * 3_600_000 }));
+    const shown = runsView(
+      INPUT,
+      () => read([run(1, { state: "running" }), run(2, { state: "queued" })]),
+      (of) => (id) => (of.id === gh.id && id === "W1" ? past : null),
+    );
+    expect(shown.rows).toMatchObject([
+      { run: 1, time: "done in 1h" },
+      { run: 2, time: null },
     ]);
   });
 
@@ -209,7 +228,7 @@ describe("runsView", () => {
   });
 
   test("keeps the last runs beside a failure", () => {
-    const shown = runsView(INPUT, () => failed([run(1)]));
+    const shown = runsView(INPUT, () => failed([run(1)]), noPast);
     expect(shown.rows).toHaveLength(1);
     expect(shown.notes).toEqual(["gh: rate limited"]);
   });
@@ -222,14 +241,16 @@ describe("runsView", () => {
       busy: false,
     }));
     const hidden = new Set([account("b").id]);
-    const shown = runsView({ ...INPUT, accounts, hidden }, () => null);
+    const shown = runsView({ ...INPUT, accounts, hidden }, () => null, noPast);
     expect(shown.notes).toEqual(["a, c: GitHub only for now."]);
     expect(shown.accounts.map((chip) => chip.hidden)).toEqual([false, true, false]);
   });
 
   test("does not wait for the runs of an account whose listing failed", () => {
     const accounts = [{ account: gh, state: failed(null), busy: false }];
-    expect(runsView({ ...INPUT, accounts }, () => ({ status: "loading" })).notes).toEqual([]);
+    expect(runsView({ ...INPUT, accounts }, () => ({ status: "loading" }), noPast).notes).toEqual(
+      [],
+    );
   });
 });
 
@@ -245,6 +266,7 @@ const job = (id: number, runId: number, state: CiState) => ({
   group: null,
   state,
   url: "",
+  time: null,
   control: { kind: "run", repo: REPO, runId, jobId: id, playable: false } as const,
 });
 
@@ -277,8 +299,8 @@ describe("a run's row", () => {
 
   test("has a card that counts its own jobs", () => {
     const jobs = [job(1, 1, "failure"), job(2, 1, "success"), job(3, 2, "failure")];
-    const detail = { body: null, discussions: [], jobs, size: null, rules: null };
-    expect(cardView(rowOf({}), null, detail)).toEqual({
+    const detail = { body: null, discussions: [], jobs, runs: [], size: null, rules: null };
+    expect(cardView(rowOf({}), null, detail, NO_HISTORY, NOW)).toEqual({
       ref: "org/repo",
       title: "#1 Title 1",
       lines: [
@@ -287,8 +309,10 @@ describe("a run's row", () => {
         { text: "Failing: j1", tone: "bad" },
       ],
     });
-    expect(cardView(rowOf({}), null, null)?.lines.at(-1)?.text).toBe("Loading…");
+    expect(cardView(rowOf({}), null, null, NO_HISTORY, NOW)?.lines.at(-1)?.text).toBe("Loading…");
     const others = { ...detail, jobs: [job(3, 2, "failure")] };
-    expect(cardView(rowOf({}), null, others)?.lines.at(-1)?.text).toBe("No job ran");
+    expect(cardView(rowOf({}), null, others, NO_HISTORY, NOW)?.lines.at(-1)?.text).toBe(
+      "No job ran",
+    );
   });
 });

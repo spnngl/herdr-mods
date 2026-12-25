@@ -161,6 +161,16 @@ const DetailSchema: z.ZodType<Detail> = z.object({
         }),
         z.object({ kind: z.literal("external") }),
       ]),
+      time: z.object({ startedAt: z.string(), endedAt: z.string().nullable() }).nullable(),
+    }),
+  ),
+  runs: z.array(
+    z.object({
+      id: z.number(),
+      workflowId: z.string(),
+      event: z.string(),
+      createdAt: z.string(),
+      firstAttempt: z.boolean(),
     }),
   ),
   size: z.object({ additions: z.number(), deletions: z.number(), files: z.number() }).nullable(),

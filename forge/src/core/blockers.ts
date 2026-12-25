@@ -36,7 +36,8 @@ const pending = (job: Job): boolean => REQUIRED_STATE[job.state] === "running";
 /** GitHub cuts the long names in a branch's rules, and ends them with dots. */
 const CUT = "...";
 
-const isCheck = (required: string, name: string): boolean =>
+/** Whether the job `name` reports the check a branch's rules call `required`. */
+export const isCheck = (required: string, name: string): boolean =>
   required.endsWith(CUT) ? name.startsWith(required.slice(0, -CUT.length)) : name === required;
 
 /** Each required check and where it is. With `all`, only what a job says counts. */

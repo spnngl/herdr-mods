@@ -15,6 +15,8 @@ import {
 } from "herdr";
 import { disarm, unexpired } from "./core/actions";
 import { cardView } from "./core/card";
+import { NO_HISTORY, pending, pendingRuns } from "./core/stats";
+import type { HistoryOf } from "./core/stats";
 import { shownValue } from "./core/store";
 import { prOf, targetOf } from "./core/target";
 import type { Config } from "./core/config";
@@ -42,6 +44,8 @@ import { logKey, sharedDetails } from "./host/detail";
 import type { OpenLog } from "./host/detail";
 import { sharedForge } from "./host/forge";
 import { fetchCount } from "./host/herdr";
+import { sharedHistory } from "./host/history";
+import type { WantedWorkflow } from "./host/history";
 import { spacesSignature } from "./host/spaces";
 import { composer } from "./ui/actions";
 import { detail } from "./ui/detail";
@@ -254,9 +258,11 @@ export default class Forge extends View {
 
   /** The selected row's detail, as last fetched. */
   private fetchedDetail(): Detail | null {
-    const { source } = this;
-    if (source === null) return null;
-    return shownValue(this.loader.details.state(source.key));
+    return this.detailOf(this.source);
+  }
+
+  private detailOf(source: DetailSource | null): Detail | null {
+    return source === null ? null : shownValue(this.loader.details.state(source.key));
   }
 
   /** The selected row's job `id`, as last fetched. */
@@ -285,6 +291,7 @@ export default class Forge extends View {
       const runs = this.tab === "runs";
       forge.poll(this, config.config, { now, visible, force, runs });
       this.pollDetail(now, config.config.pollSeconds * 1000, visible, force);
+      sharedHistory().poll(this, this.wantedWorkflows(config.config), { now, visible });
     }
     if (this.drawnFrom() !== this.drawn || now - this.drawnAt >= REDRAW_MS) cx.notify();
   }
@@ -292,7 +299,39 @@ export default class Forge extends View {
   /** Everything a render shows that can change without this copy knowing. */
   private drawnFrom(): string {
     const { details, logs } = this.loader;
-    return [sharedForge().version(), details.version, logs.version, spacesSignature()].join("\0");
+    return [
+      sharedForge().version(),
+      sharedHistory().version(),
+      details.version,
+      logs.version,
+      spacesSignature(),
+    ].join("\0");
+  }
+
+  /** The workflows of the pending runs on screen: their past runs say when those will be done. */
+  private wantedWorkflows({ accounts }: Config): WantedWorkflow[] {
+    const listed =
+      this.tab === "prs"
+        ? []
+        : accounts.flatMap((account) => {
+            const state = sharedForge().runs(account);
+            const runs = state === null ? null : shownValue(state);
+            return (runs ?? []).filter(pending).map(({ workflowId }) => ({ account, workflowId }));
+          });
+    const opened = [this.source, this.hovered?.source ?? null].flatMap((source) => {
+      const fetched = this.detailOf(source);
+      if (source === null || fetched === null) return [];
+      return pendingRuns(fetched).map(({ workflowId }) => ({
+        account: source.account,
+        workflowId,
+      }));
+    });
+    return [...opened, ...listed];
+  }
+
+  /** The past runs `source`'s pending ones are judged by. */
+  private pastOf(source: DetailSource | null): HistoryOf {
+    return source === null ? NO_HISTORY : sharedHistory().of(source.account);
   }
 
   /** Keeps the selected detail and the open log loaded, and marks this copy alive in both stores. */
@@ -344,6 +383,7 @@ export default class Forge extends View {
     const from = [
       this.tab,
       sharedForge().version(),
+      sharedHistory().version(),
       spacesSignature(),
       this.filter,
       [...this.hidden].join(" "),
@@ -355,7 +395,11 @@ export default class Forge extends View {
       const view =
         this.tab === "prs"
           ? listView(input)
-          : runsView(input, (account) => sharedForge().runs(account));
+          : runsView(
+              input,
+              (account) => sharedForge().runs(account),
+              (account) => sharedHistory().of(account),
+            );
       this.listed = { from, input, view };
     }
     return this.listed;
@@ -659,7 +703,9 @@ export default class Forge extends View {
       agent: config.agent !== null,
     });
     const shown =
-      selected === null ? null : detailView(selected, prOf(target), this.fetchedDetail(), now);
+      selected === null
+        ? null
+        : detailView(selected, prOf(target), this.fetchedDetail(), this.pastOf(source), now);
     const cursorJob =
       this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
     const pane = (): Element =>
@@ -667,6 +713,7 @@ export default class Forge extends View {
         shown,
         fetched,
         {
+          now,
           pickJob: (job, clickCx) => this.pickJob(job, clickCx),
           toggleThread: (id, clickCx) => this.toggleThread(id, clickCx),
           cursor: this.keyFocus === "detail" ? this.cursor : null,
@@ -770,8 +817,13 @@ export default class Forge extends View {
     const row = view.rows.find((one) => one.id === hovered?.row);
     if (hovered === null || row === undefined) return null;
     const { source } = hovered;
-    const fetched = source === null ? null : shownValue(this.loader.details.state(source.key));
-    const shown = cardView(row, prOf(targetOf(input.accounts, row)), fetched);
+    const shown = cardView(
+      row,
+      prOf(targetOf(input.accounts, row)),
+      this.detailOf(source),
+      this.pastOf(source),
+      Date.now(),
+    );
     return shown === null ? null : { row: row.id, view: shown };
   }
 

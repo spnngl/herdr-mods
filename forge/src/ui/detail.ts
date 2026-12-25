@@ -5,6 +5,7 @@ import type { Theme } from "gpui-base";
 import type { CommentView, DiscussionView, ExtraView, JobGroup, JobView } from "../core/detail";
 import type { DetailView } from "../core/view";
 import { CHECKS_ID } from "../core/detail";
+import { jobMs, span } from "../core/stats";
 import { GREEN, ciMark } from "./style";
 
 /** Parts the copy builds: they need its retained state. */
@@ -20,6 +21,8 @@ export interface DetailSlots {
 }
 
 export interface DetailHandlers {
+  /** The time of this render, for the jobs still running. */
+  readonly now: number;
   /** Shows a job's log, or opens a job the forge serves no log for. */
   readonly pickJob: (job: JobView, cx: Context) => void;
   /** Folds or unfolds a resolved thread, or the checks (`CHECKS_ID`). */
@@ -49,6 +52,17 @@ function jobRow(job: JobView, handlers: DetailHandlers, t: Theme): Element {
     .on_click((_event, cx) => handlers.pickJob(job, cx))
     .child(div().w(12).flex_none().text_color(mark.color).child(mark.glyph))
     .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(job.name))
+    .children(
+      job.time === null
+        ? []
+        : [
+            div()
+              .flex_none()
+              .text_size(11)
+              .text_color(t.muted_foreground)
+              .child(span(jobMs(job.time, handlers.now))),
+          ],
+    )
     .child(
       div()
         .flex_none()

@@ -13,6 +13,7 @@ import type {
   MergeMethod,
   PrKey,
   PrState,
+  PastRun,
   PullRequest,
   RetryScope,
   Role,
@@ -80,6 +81,17 @@ export interface Adapter {
         prs: readonly PullRequest[],
         refs: readonly BranchRef[],
       ) => Promise<Result<readonly Run[], ForgeError>>)
+    | null;
+  /**
+   * How long the latest successful runs of a workflow took, first attempts
+   * only. `null` where forge does not read them yet.
+   */
+  readonly pastRuns:
+    | ((
+        account: Account,
+        http: Http,
+        workflowId: string,
+      ) => Promise<Result<readonly PastRun[], ForgeError>>)
     | null;
   /** A job's log, or the browser with why not. Only for a job the forge controls. */
   log(account: Account, ports: LogPorts, job: Job): Promise<LogResult>;

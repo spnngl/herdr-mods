@@ -457,6 +457,7 @@ const RUN_JOB: ControlledJob = {
   group: "CI",
   state: "failure",
   url: "",
+  time: null,
   control: {
     kind: "run",
     repo: { host: "github.com", path: "org/repo" },
@@ -901,7 +902,8 @@ const runSuite = (id: number, status = "COMPLETED", conclusion: string | null = 
     url: `https://run/${id}`,
     createdAt: "2026-12-01T10:00:00Z",
     updatedAt: "2026-12-01T11:00:00Z",
-    workflow: { name: "ci" },
+    runAttempt: 1,
+    workflow: { id: "W1", name: "ci" },
   },
 });
 
@@ -940,6 +942,8 @@ describe("runs", () => {
       ],
     );
     const rest = {
+      workflowId: "W1",
+      firstAttempt: true,
       workflow: "ci",
       event: "push",
       createdAt: "2026-12-01T10:00:00Z",

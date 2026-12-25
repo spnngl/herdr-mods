@@ -62,6 +62,8 @@ const run = (databaseId: number, name: string, fields: Record<string, unknown> =
   name,
   status: "COMPLETED",
   conclusion: "SUCCESS",
+  startedAt: null,
+  completedAt: null,
   detailsUrl: `https://ci/${databaseId}`,
   url: `https://github.com/runs/${databaseId}`,
   ...fields,
@@ -73,6 +75,7 @@ interface Suite {
     readonly id: number;
     readonly name: string;
     readonly event?: string;
+    readonly attempt?: number;
   } | null;
   readonly runs: readonly unknown[];
   readonly repo?: string;
@@ -87,7 +90,9 @@ const suite = ({ app = "GitHub Actions", workflow = null, runs, repo = "Org/Repo
       : {
           databaseId: workflow.id,
           event: workflow.event ?? "pull_request",
-          workflow: { name: workflow.name },
+          runAttempt: workflow.attempt ?? 1,
+          createdAt: "2026-12-01T09:00:00Z",
+          workflow: { id: `W${workflow.id}`, name: workflow.name },
         },
   checkRuns: { nodes: runs },
 });
@@ -224,6 +229,7 @@ describe("detail", () => {
         size: { additions: 5, deletions: 1, files: 2 },
         rules: null,
         jobs: [],
+        runs: [],
         discussions: [
           {
             kind: "thread",
@@ -301,6 +307,7 @@ describe("detail", () => {
         group: "CI",
         state: "success",
         url: "https://github.com/runs/1",
+        time: null,
         control: { kind: "run", repo: REPO, runId: 11, jobId: 1, playable: false },
       },
       {
@@ -309,6 +316,7 @@ describe("detail", () => {
         group: "Netlify",
         state: "success",
         url: "https://ci/2",
+        time: null,
         control: { kind: "external" },
       },
       {
@@ -317,9 +325,44 @@ describe("detail", () => {
         group: "Checks",
         state: "success",
         url: "https://ci/3",
+        time: null,
         control: { kind: "external" },
       },
     ]);
+  });
+
+  test("names the runs behind the jobs, and tells a re-run", async () => {
+    const commit = checks([
+      suite({ workflow: CI, runs: [] }),
+      suite({ workflow: { id: 12, name: "Lint", event: "push", attempt: 2 }, runs: [] }),
+      suite({ app: "Netlify", runs: [run(2, "deploy")] }),
+    ]);
+    const detail = await github.detail(gh, server(detailAnswer({ commit })).http, PR);
+    const createdAt = "2026-12-01T09:00:00Z";
+    expect(detail.ok && detail.value.runs).toEqual([
+      { id: 11, workflowId: "W11", event: "pull_request", createdAt, firstAttempt: true },
+      { id: 12, workflowId: "W12", event: "push", createdAt, firstAttempt: false },
+    ]);
+  });
+
+  const FROM = "2026-12-01T09:05:00Z";
+  const TO = "2026-12-01T09:08:00Z";
+  test.each<[string, string | null, string | null, string | null, Job["time"]]>([
+    ["IN_PROGRESS", null, FROM, null, { startedAt: FROM, endedAt: null }],
+    ["COMPLETED", "SUCCESS", FROM, TO, { startedAt: FROM, endedAt: TO }],
+    ["COMPLETED", "FAILURE", FROM, TO, { startedAt: FROM, endedAt: TO }],
+    ["COMPLETED", "NEUTRAL", FROM, TO, { startedAt: FROM, endedAt: TO }],
+    ["COMPLETED", "SUCCESS", FROM, null, null],
+    ["COMPLETED", "SUCCESS", null, TO, null],
+    // GitHub dates these although they may never have had a runner.
+    ["QUEUED", null, FROM, null, null],
+    ["WAITING", null, FROM, null, null],
+    ["COMPLETED", "CANCELLED", FROM, TO, null],
+    ["COMPLETED", "SKIPPED", FROM, TO, null],
+  ])("times a %s job concluded %p from %p to %p", async (status, conclusion, from, to, time) => {
+    const fields = { status, conclusion, startedAt: from, completedAt: to };
+    const jobs = await jobsOf(checks([suite({ workflow: CI, runs: [run(1, "x", fields)] })]));
+    expect(jobs[0]?.time).toEqual(time);
   });
 
   test("keeps the latest run of a job run again, in either order", async () => {
@@ -405,6 +448,7 @@ describe("detail", () => {
         group: null,
         state: "failure",
         url: "https://old/1",
+        time: null,
         control: { kind: "external" },
       },
       {
@@ -413,6 +457,7 @@ describe("detail", () => {
         group: null,
         state: "neutral",
         url: `${PR_URL}/checks`,
+        time: null,
         control: { kind: "external" },
       },
     ]);
@@ -433,6 +478,54 @@ describe("detail", () => {
     expect(await github.detail(gh, server(answer).http, PR)).toEqual(
       err({ kind: "http", status: 200, message: "no such node" }),
     );
+  });
+});
+
+const pastRun = (fields: Record<string, unknown> = {}, conclusion: string | null = "SUCCESS") => ({
+  event: "push",
+  runAttempt: 1,
+  createdAt: "2026-12-01T10:00:00Z",
+  updatedAt: "2026-12-01T10:09:00Z",
+  checkSuite: { conclusion },
+  ...fields,
+});
+const workflowAnswer = (node: unknown) => json({ data: { node } });
+
+describe("pastRuns", () => {
+  const { pastRuns } = github;
+  if (pastRuns === null) throw new Error("GitHub reads past runs");
+
+  test("times the successful first attempts of a workflow", async () => {
+    const nodes = [
+      pastRun(),
+      pastRun({ runAttempt: 2 }),
+      pastRun({}, "FAILURE"),
+      pastRun({}, null),
+      pastRun({ event: "schedule", updatedAt: "2026-12-01T11:00:00Z" }),
+    ];
+    const { http, seen } = server(workflowAnswer({ runs: { nodes } }));
+    expect(await pastRuns(gh, http, "W1")).toEqual(
+      ok([
+        { event: "push", ms: 9 * 60_000 },
+        { event: "schedule", ms: 60 * 60_000 },
+      ]),
+    );
+    expect(bodyOf(seen[0])).toMatchObject({ variables: { id: "W1" } });
+  });
+
+  test("has none for a workflow that is gone", async () => {
+    expect(await pastRuns(gh, server(workflowAnswer(null)).http, "W1")).toEqual(ok([]));
+  });
+
+  test("refuses a date it cannot read", async () => {
+    const nodes = [pastRun({ updatedAt: "soon" })];
+    const read = await pastRuns(gh, server(workflowAnswer({ runs: { nodes } })).http, "W1");
+    expect(read).toMatchObject(err({ kind: "schema" }));
+  });
+
+  test("passes a failure on", async () => {
+    const read = await pastRuns(gh, server(json({ message: "no" }, 500)).http, "W1");
+    expect(read.ok).toBe(false);
   });
 });
 
@@ -467,6 +560,7 @@ describe("branchDetail", () => {
       ["check:1", "success", "https://ci/1"],
       ["status:ci/x", "running", COMMIT_URL],
     ]);
+    expect(detail.value.runs.map((one) => one.id)).toEqual([11]);
   });
 
   test.each([
@@ -492,6 +586,7 @@ const ACTIONS_JOB: Job = {
   group: "CI",
   state: "failure",
   url: "https://github.com/org/repo/actions/runs/11/job/42",
+  time: null,
   control: { kind: "run", repo: REPO, runId: 11, jobId: 42, playable: false },
 };
 const LOG_URL = "https://api.github.com/repos/org/repo/actions/jobs/42/logs";

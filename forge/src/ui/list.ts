@@ -208,6 +208,11 @@ function runRow(row: RunRow, show: ListHandlers["space"], t: Theme): Element {
     .child(div().flex_none().max_w(160).truncate().text_color(t.foreground).child(row.workflow))
     .child(div().flex_1().min_w(0).truncate().text_color(t.muted_foreground).child(row.subject))
     .children(spaceChips(row.spaces, show, t))
+    .children(
+      row.time === null
+        ? []
+        : [div().flex_none().text_size(11).text_color(t.muted_foreground).child(row.time)],
+    )
     .child(div().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 

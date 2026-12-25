@@ -1,4 +1,31 @@
 // GENERATED from forge/src by `just forge build`, do not edit.
+var __defProp = Object.defineProperty;
+var __returnValue = (v) => v;
+function __exportSetter(name, newValue) {
+  this[name] = __returnValue.bind(null, newValue);
+}
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, {
+      get: all[name],
+      enumerable: true,
+      configurable: true,
+      set: __exportSetter.bind(all, name)
+    });
+};
+
+// ../node_modules/zod/v4/classic/iso.js
+var exports_iso = {};
+__export(exports_iso, {
+  ZodISODate: () => ZodISODate,
+  ZodISODateTime: () => ZodISODateTime,
+  ZodISODuration: () => ZodISODuration,
+  ZodISOTime: () => ZodISOTime,
+  date: () => date2,
+  datetime: () => datetime2,
+  duration: () => duration2,
+  time: () => time2
+});
 
 // src/main.ts
 import { View } from "gpui-kit";
@@ -6174,6 +6201,19 @@ function refine(fn, _params = {}) {
 function superRefine(fn, params) {
   return _superRefine(fn, params);
 }
+// ../node_modules/zod/v4/classic/iso.js
+function datetime2(params) {
+  return _isoDateTime(ZodISODateTime, params);
+}
+function date2(params) {
+  return _isoDate(ZodISODate, params);
+}
+function time2(params) {
+  return _isoTime(ZodISOTime, params);
+}
+function duration2(params) {
+  return _isoDuration(ZodISODuration, params);
+}
 // src/core/model.ts
 var FORGE_KINDS = ["github", "gitlab", "forgejo"];
 var AccountIdSchema = string2().regex(/^[a-z0-9-]+$/, "use lowercase letters, digits and -").brand();
@@ -6225,100 +6265,6 @@ function rollupCi(states) {
       worst = state;
   }
   return worst;
-}
-
-// src/core/blockers.ts
-var REQUIRED_STATE = {
-  success: "passed",
-  neutral: "passed",
-  skipped: "passed",
-  failure: "failed",
-  canceled: "failed",
-  manual: "manual",
-  running: "running",
-  queued: "running"
-};
-var pending = (job) => REQUIRED_STATE[job.state] === "running";
-var CUT = "...";
-var isCheck = (required, name) => required.endsWith(CUT) ? name.startsWith(required.slice(0, -CUT.length)) : name === required;
-function requiredChecks(required, jobs) {
-  if (required === "all")
-    return jobs.map((job) => ({ name: job.name, state: REQUIRED_STATE[job.state] })).filter(({ state }) => state !== "manual");
-  const unreported = jobs.some(pending) ? "running" : "missing";
-  return required.map((name) => {
-    const state = rollupCi(jobs.filter((job) => isCheck(name, job.name)).map((job) => job.state));
-    return { name, state: state === null ? unreported : REQUIRED_STATE[state] };
-  });
-}
-function mergeBlockers(pr, detail) {
-  if (pr.mergeable === "clean" || pr.mergeable === "unknown")
-    return pr.draft ? [{ kind: "draft" }] : [];
-  const rules = detail?.rules ?? null;
-  const checks = requiredChecks(rules?.checks ?? [], detail?.jobs ?? []);
-  const named = (state) => checks.filter((check) => check.state === state).map((check) => check.name);
-  const failed = named("failed");
-  const manual = named("manual");
-  const missing = named("missing");
-  const running = named("running");
-  const open = rules?.threads === true ? (detail?.discussions ?? []).filter((item) => item.kind === "thread" && !item.resolved) : [];
-  const found = [];
-  if (pr.mergeable === "conflicts")
-    found.push({ kind: "conflicts" });
-  if (failed.length > 0)
-    found.push({ kind: "checks_failed", names: failed });
-  if (manual.length > 0)
-    found.push({ kind: "checks_manual", names: manual });
-  if (pr.review === "changes_requested")
-    found.push({ kind: "changes_requested" });
-  if (pr.draft)
-    found.push({ kind: "draft" });
-  if (pr.review === "required")
-    found.push({ kind: "review_required" });
-  if (open.length > 0)
-    found.push({ kind: "threads", count: open.length });
-  if (missing.length > 0)
-    found.push({ kind: "checks_missing", names: missing });
-  if (pr.mergeable === "behind")
-    found.push({ kind: "behind", base: pr.base });
-  if (running.length > 0)
-    found.push({ kind: "checks_running", names: running });
-  return found.length === 0 ? [{ kind: "other", rules: rules !== null }] : found;
-}
-var NAMES = 3;
-var someNames = (names) => names.length <= NAMES ? names.join(", ") : `${names.slice(0, NAMES).join(", ")} +${names.length - NAMES}`;
-function blockerText(blocker) {
-  switch (blocker.kind) {
-    case "conflicts":
-      return "conflicts";
-    case "checks_failed":
-      return `failed: ${someNames(blocker.names)}`;
-    case "checks_manual":
-      return `needs a go: ${someNames(blocker.names)}`;
-    case "changes_requested":
-      return "changes requested";
-    case "draft":
-      return "draft";
-    case "review_required":
-      return "needs a review";
-    case "threads":
-      return blocker.count === 1 ? "1 open thread" : `${blocker.count} open threads`;
-    case "checks_missing":
-      return `did not run: ${someNames(blocker.names)}`;
-    case "behind":
-      return `behind ${blocker.base}`;
-    case "checks_running":
-      return `waiting for ${someNames(blocker.names)}`;
-    case "other":
-      return blocker.rules ? "blocked by another rule" : "blocked";
-    default:
-      throw new Error("unknown blocker");
-  }
-}
-function mergeText(pr, detail) {
-  const blockers = mergeBlockers(pr, detail);
-  if (blockers.length > 0)
-    return blockers.map(blockerText).join(" · ");
-  return pr.mergeable === "clean" ? "ready" : "unknown";
 }
 
 // src/core/links.ts
@@ -6562,10 +6508,249 @@ async function fetchListing(adapter, account, http, query, previous, mine) {
   });
 }
 
+// src/core/blockers.ts
+var REQUIRED_STATE = {
+  success: "passed",
+  neutral: "passed",
+  skipped: "passed",
+  failure: "failed",
+  canceled: "failed",
+  manual: "manual",
+  running: "running",
+  queued: "running"
+};
+var pending = (job) => REQUIRED_STATE[job.state] === "running";
+var CUT = "...";
+var isCheck = (required, name) => required.endsWith(CUT) ? name.startsWith(required.slice(0, -CUT.length)) : name === required;
+function requiredChecks(required, jobs) {
+  if (required === "all")
+    return jobs.map((job) => ({ name: job.name, state: REQUIRED_STATE[job.state] })).filter(({ state }) => state !== "manual");
+  const unreported = jobs.some(pending) ? "running" : "missing";
+  return required.map((name) => {
+    const state = rollupCi(jobs.filter((job) => isCheck(name, job.name)).map((job) => job.state));
+    return { name, state: state === null ? unreported : REQUIRED_STATE[state] };
+  });
+}
+function mergeBlockers(pr, detail) {
+  if (pr.mergeable === "clean" || pr.mergeable === "unknown")
+    return pr.draft ? [{ kind: "draft" }] : [];
+  const rules = detail?.rules ?? null;
+  const checks = requiredChecks(rules?.checks ?? [], detail?.jobs ?? []);
+  const named = (state) => checks.filter((check) => check.state === state).map((check) => check.name);
+  const failed = named("failed");
+  const manual = named("manual");
+  const missing = named("missing");
+  const running = named("running");
+  const open = rules?.threads === true ? (detail?.discussions ?? []).filter((item) => item.kind === "thread" && !item.resolved) : [];
+  const found = [];
+  if (pr.mergeable === "conflicts")
+    found.push({ kind: "conflicts" });
+  if (failed.length > 0)
+    found.push({ kind: "checks_failed", names: failed });
+  if (manual.length > 0)
+    found.push({ kind: "checks_manual", names: manual });
+  if (pr.review === "changes_requested")
+    found.push({ kind: "changes_requested" });
+  if (pr.draft)
+    found.push({ kind: "draft" });
+  if (pr.review === "required")
+    found.push({ kind: "review_required" });
+  if (open.length > 0)
+    found.push({ kind: "threads", count: open.length });
+  if (missing.length > 0)
+    found.push({ kind: "checks_missing", names: missing });
+  if (pr.mergeable === "behind")
+    found.push({ kind: "behind", base: pr.base });
+  if (running.length > 0)
+    found.push({ kind: "checks_running", names: running });
+  return found.length === 0 ? [{ kind: "other", rules: rules !== null }] : found;
+}
+var NAMES = 3;
+var someNames = (names) => names.length <= NAMES ? names.join(", ") : `${names.slice(0, NAMES).join(", ")} +${names.length - NAMES}`;
+function blockerText(blocker) {
+  switch (blocker.kind) {
+    case "conflicts":
+      return "conflicts";
+    case "checks_failed":
+      return `failed: ${someNames(blocker.names)}`;
+    case "checks_manual":
+      return `needs a go: ${someNames(blocker.names)}`;
+    case "changes_requested":
+      return "changes requested";
+    case "draft":
+      return "draft";
+    case "review_required":
+      return "needs a review";
+    case "threads":
+      return blocker.count === 1 ? "1 open thread" : `${blocker.count} open threads`;
+    case "checks_missing":
+      return `did not run: ${someNames(blocker.names)}`;
+    case "behind":
+      return `behind ${blocker.base}`;
+    case "checks_running":
+      return `waiting for ${someNames(blocker.names)}`;
+    case "other":
+      return blocker.rules ? "blocked by another rule" : "blocked";
+    default:
+      throw new Error("unknown blocker");
+  }
+}
+function mergeText(pr, detail) {
+  const blockers = mergeBlockers(pr, detail);
+  if (blockers.length > 0)
+    return blockers.map(blockerText).join(" · ");
+  return pr.mergeable === "clean" ? "ready" : "unknown";
+}
+
+// src/core/stats.ts
+var NO_HISTORY = () => null;
+var SECOND = 1000;
+var MINUTE = 60 * SECOND;
+var HOUR = 60 * MINUTE;
+var DAY = 24 * HOUR;
+function span(ms) {
+  if (ms < MINUTE)
+    return `${Math.floor(Math.max(ms, 0) / SECOND)}s`;
+  if (ms < HOUR)
+    return `${Math.floor(ms / MINUTE)}m`;
+  if (ms >= DAY)
+    return `${Math.floor(ms / DAY)}d`;
+  const minutes = Math.floor(ms % HOUR / MINUTE);
+  return `${Math.floor(ms / HOUR)}h${minutes === 0 ? "" : ` ${minutes}m`}`;
+}
+var PENDING = new Set(["running", "queued"]);
+var pending2 = ({ state }) => PENDING.has(state);
+var jobMs = ({ startedAt, endedAt }, now) => Math.max((endedAt === null ? now : Date.parse(endedAt)) - Date.parse(startedAt), 0);
+var MIN_PAST = 5;
+var quantile = (values, q) => values[Math.ceil(values.length * q) - 1] ?? 0;
+function runLeft(run, past, now) {
+  if (!run.firstAttempt)
+    return null;
+  const times = (past(run.workflowId) ?? []).flatMap(({ event, ms }) => event === run.event ? [ms] : []);
+  if (times.length < MIN_PAST)
+    return null;
+  const ordered = sorted(times, (a, b) => a - b);
+  const elapsed = now - Date.parse(run.createdAt);
+  const high = quantile(ordered, 0.9) - elapsed;
+  if (high <= 0)
+    return { kind: "late" };
+  return { kind: "range", low: Math.max(quantile(ordered, 0.5) - elapsed, 0), high };
+}
+function allLeft(runs, past, now) {
+  const lefts = runs.map((run) => runLeft(run, past, now));
+  if (lefts.length === 0)
+    return null;
+  let low = 0;
+  let high = 0;
+  let late = false;
+  for (const left of lefts) {
+    if (left === null)
+      return null;
+    if (left.kind === "late") {
+      late = true;
+      continue;
+    }
+    low = Math.max(low, left.low);
+    high = Math.max(high, left.high);
+  }
+  return late ? { kind: "late" } : { kind: "range", low, high };
+}
+function leftText(left) {
+  if (left.kind === "late")
+    return "later than usual";
+  const low = span(left.low);
+  const high = span(left.high);
+  if (left.low < MINUTE)
+    return `within ${high}`;
+  return low === high ? `in ${high}` : `in ${low}–${high}`;
+}
+var runJobs = (jobs, run) => run === null ? jobs : jobs.filter((job) => runIdOf(job) === run);
+var runIdOf = (job) => job.control.kind === "run" ? job.control.runId : null;
+function pendingRuns({ jobs, runs }) {
+  const ids = new Set(jobs.filter(pending2).map(runIdOf));
+  return runs.filter((run) => ids.has(run.id));
+}
+var longest = (times) => times.length === 0 ? null : Math.max(...times);
+function ciStats(jobs, runs, past, now) {
+  const own = jobs.filter((job) => job.control.kind === "run");
+  const times = own.flatMap(({ time }) => time === null ? [] : [time]);
+  const waits = [];
+  const took = [];
+  for (const run of runs) {
+    if (!run.firstAttempt)
+      continue;
+    const members = own.filter((job) => runIdOf(job) === run.id);
+    const ran = members.flatMap(({ time }) => time === null ? [] : [time]);
+    const created = Date.parse(run.createdAt);
+    if (ran.length > 0)
+      waits.push(Math.max(Math.min(...ran.map((time) => Date.parse(time.startedAt))) - created, 0));
+    else if (members.some(pending2))
+      waits.push(Math.max(now - created, 0));
+    const ends = ran.flatMap(({ endedAt }) => endedAt === null ? [] : [Date.parse(endedAt)]);
+    if (ends.length > 0)
+      took.push(Math.max(...ends) - created);
+  }
+  return {
+    runners: own.filter((job) => job.state === "running").length,
+    waitMs: longest(waits),
+    runnerMs: times.length === 0 ? null : times.reduce((sum, time) => sum + jobMs(time, now), 0),
+    tookMs: own.some(pending2) ? null : longest(took),
+    left: allLeft(pendingRuns({ jobs: own, runs }), past, now)
+  };
+}
+function statsText({ runners, waitMs, runnerMs, tookMs, left }) {
+  const parts = [
+    ...tookMs === null ? [] : [`took ${span(tookMs)}`],
+    ...runners === 0 ? [] : [runners === 1 ? "1 runner" : `${runners} runners`],
+    ...waitMs === null || waitMs < MINUTE ? [] : [`waited ${span(waitMs)}`],
+    ...runnerMs === null ? [] : [`${span(runnerMs)} of runner time`],
+    ...left === null ? [] : [`done ${leftText(left)}`]
+  ];
+  return parts.length === 0 ? null : parts.join(" · ");
+}
+var ciText = (detail, run, past, now) => detail === null ? null : statsText(ciStats(runJobs(detail.jobs, run), detail.runs, past, now));
+function readyLeft(pr, detail, past, now) {
+  if (detail === null)
+    return null;
+  const [blocker, ...others] = mergeBlockers(pr, detail);
+  if (blocker?.kind !== "checks_running" || others.length > 0)
+    return null;
+  const runs = pendingRuns(detail);
+  const awaited = new Set;
+  for (const name of blocker.names) {
+    const reported = detail.jobs.filter((job) => isCheck(name, job.name));
+    for (const job of reported.filter(pending2)) {
+      const id = runIdOf(job);
+      if (id === null)
+        return null;
+      awaited.add(id);
+    }
+    if (reported.length === 0)
+      for (const run of runs)
+        awaited.add(run.id);
+  }
+  return allLeft(runs.filter((run) => awaited.has(run.id)), past, now);
+}
+function mergeStatus(pr, detail, past, now) {
+  const left = readyLeft(pr, detail, past, now);
+  const text = mergeText(pr, detail);
+  return left === null ? text : `${text} · ready ${leftText(left)}`;
+}
+function runTime(run, past, now) {
+  if (pending2(run)) {
+    const left = runLeft(run, past, now);
+    return left === null ? null : `done ${leftText(left)}`;
+  }
+  if (run.state === "manual" || !run.firstAttempt)
+    return null;
+  const took = Date.parse(run.updatedAt) - Date.parse(run.createdAt);
+  return took < DAY ? `took ${span(took)}` : null;
+}
+
 // src/core/store.ts
-var MINUTE = 60000;
-var MAX_DELAY = 15 * MINUTE;
-var nextRetry = (failures, now) => now + Math.min(MINUTE * 2 ** Math.max(failures - 1, 0), MAX_DELAY);
+var MINUTE2 = 60000;
+var MAX_DELAY = 15 * MINUTE2;
+var nextRetry = (failures, now) => now + Math.min(MINUTE2 * 2 ** Math.max(failures - 1, 0), MAX_DELAY);
 var COPY_TIMEOUT = 1e4;
 var FLIGHT_TIMEOUT = 120000;
 var FORCED_TIMEOUT = 30000;
@@ -6907,7 +7092,11 @@ var REVIEW_TEXT = {
   none: "none"
 };
 var spaceNames = (spaces) => spaces.length === 0 ? "none" : spaces.map((space) => space.name).join(", ");
-function prDetail(pr, row, detail, now) {
+var ciFact = (state, stats) => ({
+  label: "CI",
+  value: [state ?? "none", ...stats === null ? [] : [stats]].join(" · ")
+});
+function prDetail(pr, row, detail, past, now) {
   const head = pr.head.repo;
   const fork = head === null ? "deleted fork:" : sameRepoHead(pr) ? "" : `${head.path}:`;
   return {
@@ -6918,8 +7107,8 @@ function prDetail(pr, row, detail, now) {
       { label: "Author", value: pr.author },
       { label: "Branch", value: `${fork}${pr.head.branch} → ${pr.base}` },
       { label: "Review", value: REVIEW_TEXT[pr.review] },
-      { label: "Merge", value: mergeText(pr, detail) },
-      { label: "CI", value: ciState(pr.ci) ?? "none" },
+      { label: "Merge", value: mergeStatus(pr, detail, past, now) },
+      ciFact(ciState(pr.ci), ciText(detail, null, past, now)),
       {
         label: "You are",
         value: pr.roles.length === 0 ? "not involved; a space has its branch" : pr.roles.join(", ")
@@ -6932,7 +7121,7 @@ function prDetail(pr, row, detail, now) {
     ]
   };
 }
-function detailView(row, pr, detail, now) {
+function detailView(row, pr, detail, past, now) {
   switch (row.kind) {
     case "inbox":
       return {
@@ -6950,7 +7139,7 @@ function detailView(row, pr, detail, now) {
         ref: row.repo,
         url: row.url,
         facts: [
-          { label: "CI", value: row.ci ?? "none" },
+          ciFact(row.ci, ciText(detail, null, past, now)),
           { label: "Spaces", value: spaceNames(row.spaces) }
         ]
       };
@@ -6962,13 +7151,13 @@ function detailView(row, pr, detail, now) {
         facts: [
           { label: "For", value: row.subject },
           { label: "Event", value: row.event.replaceAll("_", " ") },
-          { label: "CI", value: row.ci },
+          ciFact(row.ci, ciText(detail, row.run, past, now)),
           { label: "Spaces", value: spaceNames(row.spaces) },
           { label: "Updated", value: row.age }
         ]
       };
     case "pr":
-      return pr === null ? null : prDetail(pr, row, detail, now);
+      return pr === null ? null : prDetail(pr, row, detail, past, now);
     default:
       throw new Error("unknown row");
   }
@@ -7443,6 +7632,138 @@ function jobActions(job) {
   }
 }
 
+// src/core/card.ts
+var COUNTED = {
+  failure: "failed",
+  canceled: "canceled",
+  running: "running",
+  queued: "queued",
+  manual: "manual",
+  success: "passed",
+  neutral: "neutral",
+  skipped: "skipped"
+};
+function jobCounts(jobs) {
+  const counts = new Map;
+  for (const { state } of jobs)
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  if (counts.size === 0)
+    return null;
+  return sorted([...counts], ([a], [b]) => byCiRank(a, b)).map(([state, count]) => `${count} ${COUNTED[state]}`).join(", ");
+}
+var sizeText = ({ additions, deletions, files }) => `+${additions} −${deletions}, ${files === 1 ? "1 file" : `${files} files`}`;
+var line = (text, tone = "plain") => ({ text, tone });
+var LOADING = line("Loading…", "muted");
+function ciLines(detail, run, past, now) {
+  if (detail === null)
+    return [LOADING];
+  const jobs = runJobs(detail.jobs, run);
+  const counts = jobCounts(jobs);
+  if (counts === null)
+    return [line(run === null ? "No checks" : "No job ran", "muted")];
+  const stats = ciText(detail, run, past, now);
+  const failing = jobs.filter((job) => job.state === "failure").map((job) => job.name);
+  return [
+    line(`CI: ${counts}`),
+    ...failing.length === 0 ? [] : [line(`Failing: ${someNames(failing)}`, "bad")],
+    ...stats === null ? [] : [line(stats, "muted")]
+  ];
+}
+var WAITS = new Set([
+  "draft",
+  "review_required",
+  "checks_running",
+  "other"
+]);
+function mergeLine(pr, detail, past, now) {
+  const blockers = mergeBlockers(pr, detail);
+  const text = `Merge: ${mergeStatus(pr, detail, past, now)}`;
+  if (blockers.length > 0)
+    return line(text, blockers.every(({ kind }) => WAITS.has(kind)) ? "wait" : "bad");
+  return line(text, pr.mergeable === "clean" ? "good" : "muted");
+}
+function prLines(pr, detail, restack, past, now) {
+  const comments = detail?.discussions.length ?? 0;
+  const facts = [
+    ...pr.review === "none" ? [] : [REVIEW_TEXT[pr.review]],
+    ...detail === null || detail.size === null ? [] : [sizeText(detail.size)],
+    ...comments === 0 ? [] : [comments === 1 ? "1 comment" : `${comments} comments`]
+  ];
+  return [
+    line(`${pr.head.branch} → ${pr.base}`, "muted"),
+    mergeLine(pr, detail, past, now),
+    ...facts.length === 0 ? [] : [line(facts.join(" · "))],
+    ...ciLines(detail, null, past, now),
+    ...restack === null ? [] : [line(`Restack: ${restack}`, "wait")]
+  ];
+}
+function cardView(row, pr, detail, past, now) {
+  switch (row.kind) {
+    case "pr":
+      return pr === null ? null : {
+        ref: `${row.repo}${row.numberLabel}`,
+        title: row.title,
+        lines: prLines(pr, detail, row.restack, past, now)
+      };
+    case "branch":
+      return {
+        ref: row.repo,
+        title: row.branch,
+        lines: ciLines(detail, null, past, now)
+      };
+    case "run":
+      return {
+        ref: row.repo,
+        title: row.subject,
+        lines: [
+          line(`${row.workflow} · ${row.event.replaceAll("_", " ")}`, "muted"),
+          ...ciLines(detail, row.run, past, now)
+        ]
+      };
+    case "inbox":
+      return {
+        ref: row.repo,
+        title: row.title,
+        lines: [line(row.reason.replaceAll("_", " "), "muted")]
+      };
+    default:
+      throw new Error("unknown row");
+  }
+}
+
+// src/core/target.ts
+function targetOf(accounts, row) {
+  for (const { account, state } of accounts) {
+    const listing = shownValue(state);
+    if (listing === null)
+      continue;
+    switch (row.kind) {
+      case "inbox":
+        if (account.id === row.account)
+          return { key: row.id, account, subject: { kind: "inbox" }, unread: [row.thread] };
+        break;
+      case "pr":
+      case "branch":
+      case "run": {
+        const pr = listing.prs.find((candidate) => candidate.key === row.key);
+        if (pr !== undefined) {
+          const unread = listing.inbox.filter((item) => item.subject.kind === "pr" && item.subject.key === row.key).map((item) => item.id);
+          const stack = stackFacts(listing, pr);
+          return { key: row.key, account, subject: { kind: "pr", pr, stack }, unread };
+        }
+        const branch = listing.branches.find((candidate) => branchKey(candidate.ref) === row.key);
+        if (branch !== undefined)
+          return { key: row.key, account, subject: { kind: "branch", branch }, unread: [] };
+        break;
+      }
+      default:
+        throw new Error("unknown row");
+    }
+  }
+  return null;
+}
+var prOf = (target) => target?.subject.kind === "pr" ? target.subject.pr : null;
+
 // src/core/detail.ts
 var prSource = (account, pr) => ({
   key: pr.key,
@@ -7474,7 +7795,8 @@ var jobView = (job) => ({
   name: job.name,
   state: job.state,
   url: job.url,
-  log: job.control.kind !== "external"
+  log: job.control.kind !== "external",
+  time: job.time
 });
 function jobGroup(name, members) {
   return {
@@ -7483,7 +7805,6 @@ function jobGroup(name, members) {
     jobs: sorted(members.map(jobView), (a, b) => byCiRank(a.state, b.state) || a.name.localeCompare(b.name))
   };
 }
-var runJobs = (jobs, run) => run === null ? jobs : jobs.filter((job) => job.control.kind === "run" && job.control.runId === run);
 var grouped = new WeakMap;
 function jobGroups(jobs) {
   const known = grouped.get(jobs);
@@ -7580,133 +7901,6 @@ function extraView(state, expanded, now, run = null) {
   }
 }
 var jobOrder = (view) => view.kind === "ok" && view.checks === null ? view.groups.flatMap((group) => group.jobs) : [];
-
-// src/core/card.ts
-var COUNTED = {
-  failure: "failed",
-  canceled: "canceled",
-  running: "running",
-  queued: "queued",
-  manual: "manual",
-  success: "passed",
-  neutral: "neutral",
-  skipped: "skipped"
-};
-function jobCounts(jobs) {
-  const counts = new Map;
-  for (const { state } of jobs)
-    counts.set(state, (counts.get(state) ?? 0) + 1);
-  if (counts.size === 0)
-    return null;
-  return sorted([...counts], ([a], [b]) => byCiRank(a, b)).map(([state, count]) => `${count} ${COUNTED[state]}`).join(", ");
-}
-var sizeText = ({ additions, deletions, files }) => `+${additions} −${deletions}, ${files === 1 ? "1 file" : `${files} files`}`;
-var line = (text, tone = "plain") => ({ text, tone });
-var LOADING = line("Loading…", "muted");
-function ciLines(jobs, none = "No checks") {
-  const counts = jobCounts(jobs);
-  if (counts === null)
-    return [line(none, "muted")];
-  const failing = jobs.filter((job) => job.state === "failure").map((job) => job.name);
-  return [
-    line(`CI: ${counts}`),
-    ...failing.length === 0 ? [] : [line(`Failing: ${someNames(failing)}`, "bad")]
-  ];
-}
-var WAITS = new Set([
-  "draft",
-  "review_required",
-  "checks_running",
-  "other"
-]);
-function mergeLine(pr, detail) {
-  const blockers = mergeBlockers(pr, detail);
-  const text = `Merge: ${mergeText(pr, detail)}`;
-  if (blockers.length > 0)
-    return line(text, blockers.every(({ kind }) => WAITS.has(kind)) ? "wait" : "bad");
-  return line(text, pr.mergeable === "clean" ? "good" : "muted");
-}
-function prLines(pr, detail, restack) {
-  const comments = detail?.discussions.length ?? 0;
-  const facts = [
-    ...pr.review === "none" ? [] : [REVIEW_TEXT[pr.review]],
-    ...detail === null || detail.size === null ? [] : [sizeText(detail.size)],
-    ...comments === 0 ? [] : [comments === 1 ? "1 comment" : `${comments} comments`]
-  ];
-  return [
-    line(`${pr.head.branch} → ${pr.base}`, "muted"),
-    mergeLine(pr, detail),
-    ...facts.length === 0 ? [] : [line(facts.join(" · "))],
-    ...detail === null ? [LOADING] : ciLines(detail.jobs),
-    ...restack === null ? [] : [line(`Restack: ${restack}`, "wait")]
-  ];
-}
-function cardView(row, pr, detail) {
-  switch (row.kind) {
-    case "pr":
-      return pr === null ? null : {
-        ref: `${row.repo}${row.numberLabel}`,
-        title: row.title,
-        lines: prLines(pr, detail, row.restack)
-      };
-    case "branch":
-      return {
-        ref: row.repo,
-        title: row.branch,
-        lines: detail === null ? [LOADING] : ciLines(detail.jobs)
-      };
-    case "run":
-      return {
-        ref: row.repo,
-        title: row.subject,
-        lines: [
-          line(`${row.workflow} · ${row.event.replaceAll("_", " ")}`, "muted"),
-          ...detail === null ? [LOADING] : ciLines(runJobs(detail.jobs, row.run), "No job ran")
-        ]
-      };
-    case "inbox":
-      return {
-        ref: row.repo,
-        title: row.title,
-        lines: [line(row.reason.replaceAll("_", " "), "muted")]
-      };
-    default:
-      throw new Error("unknown row");
-  }
-}
-
-// src/core/target.ts
-function targetOf(accounts, row) {
-  for (const { account, state } of accounts) {
-    const listing = shownValue(state);
-    if (listing === null)
-      continue;
-    switch (row.kind) {
-      case "inbox":
-        if (account.id === row.account)
-          return { key: row.id, account, subject: { kind: "inbox" }, unread: [row.thread] };
-        break;
-      case "pr":
-      case "branch":
-      case "run": {
-        const pr = listing.prs.find((candidate) => candidate.key === row.key);
-        if (pr !== undefined) {
-          const unread = listing.inbox.filter((item) => item.subject.kind === "pr" && item.subject.key === row.key).map((item) => item.id);
-          const stack = stackFacts(listing, pr);
-          return { key: row.key, account, subject: { kind: "pr", pr, stack }, unread };
-        }
-        const branch = listing.branches.find((candidate) => branchKey(candidate.ref) === row.key);
-        if (branch !== undefined)
-          return { key: row.key, account, subject: { kind: "branch", branch }, unread: [] };
-        break;
-      }
-      default:
-        throw new Error("unknown row");
-    }
-  }
-  return null;
-}
-var prOf = (target) => target?.subject.kind === "pr" ? target.subject.pr : null;
 
 // src/core/prefetch.ts
 var PREFETCH_PER_ACCOUNT = 15;
@@ -7815,7 +8009,7 @@ function note(account, state) {
       throw new Error("unknown runs state");
   }
 }
-function runsView({ accounts, hidden, spaces, filter, now }, runsOf) {
+function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf) {
   const known = knownSpaces(spaces);
   const wanted = filter.trim().toLowerCase();
   const notes = [];
@@ -7857,6 +8051,7 @@ function runsView({ accounts, hidden, spaces, filter, now }, runsOf) {
           ci: run.state,
           url: run.url,
           age: age(movedAt(run), now),
+          time: runTime(run, pastOf(account), now),
           spaces: chipsOf(known, on)
         }
       });
@@ -8806,11 +9001,13 @@ function createForgejo(now) {
         body: pull.value.body ?? "",
         discussions: sorted(discussions, (a, b) => byTime(openedAt(a), openedAt(b))),
         jobs: toJobs(combined.value, pr.url),
+        runs: [],
         size: toSize(pull.value),
         rules: null
       });
     },
     runs: null,
+    pastRuns: null,
     async branchDetail(account, http, ref) {
       const combined = await get(http, statusApi(account, ref.repo.path, ref.branch), CombinedSchema);
       if (!combined.ok)
@@ -8822,6 +9019,7 @@ function createForgejo(now) {
         body: null,
         discussions: [],
         jobs: toJobs(combined.value, url),
+        runs: [],
         size: null,
         rules: null
       });
@@ -8902,7 +9100,8 @@ function toJobs(combined, fallbackUrl) {
       group: cut === -1 ? null : status.context.slice(0, cut),
       state: STATUS[status.status] ?? "neutral",
       url: status.target_url === null || status.target_url === "" ? fallbackUrl : status.target_url,
-      control: { kind: "external" }
+      control: { kind: "external" },
+      time: null
     };
   });
 }
@@ -8950,20 +9149,32 @@ var CHECK_FIELDS = `checkSuites(first: 50) {
   nodes {
     app { name }
     repository { nameWithOwner }
-    workflowRun { databaseId event workflow { name } }
-    checkRuns(first: 100) { nodes { databaseId name status conclusion detailsUrl url } }
+    workflowRun { databaseId event runAttempt createdAt workflow { id name } }
+    checkRuns(first: 100) {
+      nodes { databaseId name status conclusion startedAt completedAt detailsUrl url }
+    }
   }
 }
 status { contexts { context state targetUrl } }`;
 var RUN_FIELDS = `checkSuites(first: 50) {
   nodes {
     status conclusion
-    workflowRun { databaseId event url createdAt updatedAt workflow { name } }
+    workflowRun { databaseId event runAttempt url createdAt updatedAt workflow { id name } }
   }
 }`;
 var RUNS_QUERY = `query($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on PullRequest { id commits(last: 1) { nodes { commit { ${RUN_FIELDS} } } } }
+  }
+}`;
+var PAST_RUNS = 50;
+var PAST_RUNS_QUERY = `query($id: ID!) {
+  node(id: $id) {
+    ... on Workflow {
+      runs(first: ${PAST_RUNS}) {
+        nodes { event runAttempt createdAt updatedAt checkSuite { conclusion } }
+      }
+    }
   }
 }`;
 var COMMENT_FIELDS = "author { login } body createdAt url";
@@ -9051,19 +9262,24 @@ var CheckRunSchema = object({
   name: string2(),
   status: string2(),
   conclusion: string2().nullable(),
+  startedAt: string2().nullable(),
+  completedAt: string2().nullable(),
   detailsUrl: string2().nullable(),
   url: string2()
+});
+var RunOriginSchema = object({
+  databaseId: number2().int(),
+  event: string2(),
+  runAttempt: number2().int(),
+  createdAt: string2(),
+  workflow: object({ id: string2(), name: string2() })
 });
 var ChecksSchema = object({
   checkSuites: object({
     nodes: array(object({
       app: object({ name: string2() }).nullable(),
       repository: object({ nameWithOwner: string2() }),
-      workflowRun: object({
-        databaseId: number2().int(),
-        event: string2(),
-        workflow: object({ name: string2() })
-      }).nullable(),
+      workflowRun: RunOriginSchema.nullable(),
       checkRuns: object({ nodes: array(CheckRunSchema) })
     }))
   }),
@@ -9075,15 +9291,21 @@ var RunSuitesSchema = object({
   nodes: array(object({
     status: string2(),
     conclusion: string2().nullable(),
-    workflowRun: object({
-      databaseId: number2().int(),
-      event: string2(),
-      url: string2(),
-      createdAt: string2(),
-      updatedAt: string2(),
-      workflow: object({ name: string2() })
-    }).nullable()
+    workflowRun: RunOriginSchema.extend({ url: string2(), updatedAt: string2() }).nullable()
   }))
+});
+var PastRunsSchema = object({
+  node: object({
+    runs: object({
+      nodes: array(object({
+        event: string2(),
+        runAttempt: number2().int(),
+        createdAt: exports_iso.datetime(),
+        updatedAt: exports_iso.datetime(),
+        checkSuite: object({ conclusion: string2().nullable() })
+      }))
+    })
+  }).nullable()
 });
 var RunsSchema = object({
   nodes: array(object({
@@ -9404,15 +9626,21 @@ async function branchCi(account, http, refs) {
 var branchRunsQuery = (count) => perRepoQuery(count, (i) => `    ref(qualifiedName: $b${i}) {
       target { ... on Commit { ${RUN_FIELDS} } }
     }`);
+var toOrigin = (run) => ({
+  id: run.databaseId,
+  workflowId: run.workflow.id,
+  event: run.event,
+  createdAt: run.createdAt,
+  firstAttempt: run.runAttempt === 1
+});
+var originsOf = (checks) => checks.checkSuites.nodes.flatMap(({ workflowRun }) => workflowRun === null ? [] : [toOrigin(workflowRun)]);
 var toRuns = (head, suites) => suites.nodes.flatMap(({ workflowRun: run, ...suite }) => run === null ? [] : [
   {
-    id: run.databaseId,
+    ...toOrigin(run),
     head,
     workflow: run.workflow.name,
-    event: run.event,
     state: runState(suite),
     url: run.url,
-    createdAt: run.createdAt,
     updatedAt: run.updatedAt
   }
 ]);
@@ -9437,6 +9665,25 @@ async function runs(account, http, prs, refs) {
       return suites === undefined ? [] : toRuns(branchKey(ref), suites);
     })
   ]);
+}
+async function pastRuns(account, http, workflowId) {
+  const answer = await graphql(account, http, PAST_RUNS_QUERY, { id: workflowId }, PastRunsSchema);
+  if (!answer.ok)
+    return answer;
+  return ok((answer.value.node?.runs.nodes ?? []).flatMap((run) => run.runAttempt === 1 && run.checkSuite.conclusion === "SUCCESS" ? [{ event: run.event, ms: Date.parse(run.updatedAt) - Date.parse(run.createdAt) }] : []));
+}
+var RAN = new Set(["success", "failure", "neutral"]);
+function toTime({
+  startedAt,
+  completedAt,
+  ...run
+}) {
+  const state = runState(run);
+  if (startedAt === null)
+    return null;
+  if (state === "running")
+    return { startedAt, endedAt: null };
+  return RAN.has(state) && completedAt !== null ? { startedAt, endedAt: completedAt } : null;
 }
 function runState(run) {
   if (run.status !== "COMPLETED")
@@ -9471,7 +9718,8 @@ function toJobs2(account, checks, statusUrl) {
             runId: workflow.databaseId,
             jobId: run.databaseId,
             playable: false
-          }
+          },
+          time: toTime(run)
         }
       });
     }
@@ -9482,7 +9730,8 @@ function toJobs2(account, checks, statusUrl) {
     group: null,
     state: ROLLUP[context.state] ?? "neutral",
     url: context.targetUrl ?? statusUrl,
-    control: { kind: "external" }
+    control: { kind: "external" },
+    time: null
   }));
   return [...[...latest.values()].map(({ job }) => job), ...statuses];
 }
@@ -9549,6 +9798,7 @@ async function detail(account, http, pr) {
     body: node.body,
     discussions: toDiscussions(node),
     jobs: commit === undefined ? [] : toJobs2(account, commit, `${pr.url}/checks`),
+    runs: commit === undefined ? [] : originsOf(commit),
     size: { additions: node.additions, deletions: node.deletions, files: node.changedFiles },
     rules: toRules(node.baseRef)
   });
@@ -9565,6 +9815,7 @@ async function branchDetail(account, http, ref) {
     body: null,
     discussions: [],
     jobs: toJobs2(account, target, target.url),
+    runs: originsOf(target),
     size: null,
     rules: null
   });
@@ -9659,6 +9910,7 @@ function createGithub(now) {
     detail,
     branchDetail,
     runs,
+    pastRuns,
     log,
     merge: merge2,
     async approve(account, http, pr) {
@@ -10090,7 +10342,8 @@ function toJobs3(account, repo, pipeline) {
           runId: idOf(pipeline.id),
           jobId: idOf(job.id),
           playable: job.playable
-        }
+        },
+        time: null
       }
     ];
   });
@@ -10135,6 +10388,7 @@ async function detail2(account, http, pr) {
     body: mr.description ?? "",
     discussions: toDiscussions2(mr.discussions.nodes, pr.url),
     jobs: toJobs3(account, pr.repo, mr.headPipeline),
+    runs: [],
     size: diff === null ? null : { additions: diff.additions, deletions: diff.deletions, files: diff.fileCount },
     rules: {
       checks: project.onlyAllowMergeIfPipelineSucceeds === true ? "all" : [],
@@ -10153,6 +10407,7 @@ async function branchDetail2(account, http, ref) {
     body: null,
     discussions: [],
     jobs: toJobs3(account, ref.repo, commit.latestPipeline),
+    runs: [],
     size: null,
     rules: null
   });
@@ -10190,6 +10445,7 @@ var gitlab = {
   detail: detail2,
   branchDetail: branchDetail2,
   runs: null,
+  pastRuns: null,
   log: log2,
   async merge(account, http, pr, method, deleteBranch) {
     if (pr.head.sha === "")
@@ -11495,7 +11751,15 @@ var DetailSchema3 = object({
         playable: boolean2()
       }),
       object({ kind: literal("external") })
-    ])
+    ]),
+    time: object({ startedAt: string2(), endedAt: string2().nullable() }).nullable()
+  })),
+  runs: array(object({
+    id: number2(),
+    workflowId: string2(),
+    event: string2(),
+    createdAt: string2(),
+    firstAttempt: boolean2()
   })),
   size: object({ additions: number2(), deletions: number2(), files: number2() }).nullable(),
   rules: object({ checks: union([literal("all"), array(string2())]), threads: boolean2() }).nullable()
@@ -11630,6 +11894,44 @@ function tendCache(accounts, now) {
   }
 }
 
+// src/host/history.ts
+var MAX_AGE = 6 * 60 * 60000;
+var KEPT2 = 100;
+var AT_ONCE = 2;
+var keyOf = ({ account, workflowId }) => `${account.id}\x00${workflowId}`;
+function createHistory() {
+  const store = createStore(Date.now);
+  let kept = new Map;
+  return {
+    version: () => store.version,
+    of: (account) => (workflowId) => shownValue(store.state(keyOf({ account, workflowId }))),
+    poll(copy, wanted, { now, visible }) {
+      const asked = wanted.map((one) => [keyOf(one), one]);
+      kept = new Map([...new Map([...asked, ...kept])].slice(0, KEPT2));
+      const jobs = [...kept].flatMap(([key, { account, workflowId }]) => {
+        const load = adapterFor(account.forge).pastRuns;
+        if (load === null)
+          return [];
+        return [
+          {
+            key,
+            signature: "",
+            background: true,
+            load: async () => load(account, sharedForge().http(account), workflowId)
+          }
+        ];
+      });
+      const background = visible ? AT_ONCE : 0;
+      store.poll(copy, jobs, { now, maxAgeMs: MAX_AGE, force: false, background });
+    }
+  };
+}
+var history;
+function sharedHistory() {
+  history ??= createHistory();
+  return history;
+}
+
 // src/ui/actions.ts
 import { div as div2 } from "gpui-kit";
 import { Textarea, h_flex, v_flex } from "gpui-base";
@@ -11733,7 +12035,9 @@ var heading = (text, t) => div3().pt(6).text_size(11).font_semibold().text_color
 var markdown = (id, text) => TextView.markdown(id, text).selectable(true).text_size(12.5);
 function jobRow(job, handlers, t) {
   const mark = ciMark(job.state, t);
-  return h_flex2().id(`job:${job.id}`).gap(8).px(6).h(24).rounded(5).text_size(12).cursor_pointer().when(job.id === handlers.cursor, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => handlers.pickJob(job, cx)).child(div3().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div3().flex_1().min_w(0).truncate().text_color(t.foreground).child(job.name)).child(div3().flex_none().text_size(11).text_color(t.muted_foreground).child(job.log ? "log" : "↗"));
+  return h_flex2().id(`job:${job.id}`).gap(8).px(6).h(24).rounded(5).text_size(12).cursor_pointer().when(job.id === handlers.cursor, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => handlers.pickJob(job, cx)).child(div3().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div3().flex_1().min_w(0).truncate().text_color(t.foreground).child(job.name)).children(job.time === null ? [] : [
+    div3().flex_none().text_size(11).text_color(t.muted_foreground).child(span(jobMs(job.time, handlers.now)))
+  ]).child(div3().flex_none().text_size(11).text_color(t.muted_foreground).child(job.log ? "log" : "↗"));
 }
 function jobGroup2(group, handlers, t) {
   const mark = ciMark(group.state, t);
@@ -11926,7 +12230,7 @@ function inboxRow(row, t) {
   return h_flex4().gap(8).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div6().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 function runRow(row, show, t) {
-  return h_flex4().gap(8).child(ciCell(row.ci, t)).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div6().flex_none().max_w(160).truncate().text_color(t.foreground).child(row.workflow)).child(div6().flex_1().min_w(0).truncate().text_color(t.muted_foreground).child(row.subject)).children(spaceChips(row.spaces, show, t)).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+  return h_flex4().gap(8).child(ciCell(row.ci, t)).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div6().flex_none().max_w(160).truncate().text_color(t.foreground).child(row.workflow)).child(div6().flex_1().min_w(0).truncate().text_color(t.muted_foreground).child(row.subject)).children(spaceChips(row.spaces, show, t)).children(row.time === null ? [] : [div6().flex_none().text_size(11).text_color(t.muted_foreground).child(row.time)]).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 function content(item, handlers, t) {
   switch (item.kind) {
@@ -12279,10 +12583,10 @@ class Forge extends View {
     this.writes.press({ kind: "comment", pr, body }, cx);
   }
   fetchedDetail() {
-    const { source } = this;
-    if (source === null)
-      return null;
-    return shownValue(this.loader.details.state(source.key));
+    return this.detailOf(this.source);
+  }
+  detailOf(source) {
+    return source === null ? null : shownValue(this.loader.details.state(source.key));
   }
   fetchedJob(id) {
     return this.fetchedDetail()?.jobs.find((job) => job.id === id) ?? null;
@@ -12307,13 +12611,40 @@ class Forge extends View {
       const runs = this.tab === "runs";
       forge.poll(this, config.config, { now, visible, force, runs });
       this.pollDetail(now, config.config.pollSeconds * 1000, visible, force);
+      sharedHistory().poll(this, this.wantedWorkflows(config.config), { now, visible });
     }
     if (this.drawnFrom() !== this.drawn || now - this.drawnAt >= REDRAW_MS)
       cx.notify();
   }
   drawnFrom() {
     const { details, logs } = this.loader;
-    return [sharedForge().version(), details.version, logs.version, spacesSignature()].join("\x00");
+    return [
+      sharedForge().version(),
+      sharedHistory().version(),
+      details.version,
+      logs.version,
+      spacesSignature()
+    ].join("\x00");
+  }
+  wantedWorkflows({ accounts }) {
+    const listed = this.tab === "prs" ? [] : accounts.flatMap((account) => {
+      const state = sharedForge().runs(account);
+      const runs = state === null ? null : shownValue(state);
+      return (runs ?? []).filter(pending2).map(({ workflowId }) => ({ account, workflowId }));
+    });
+    const opened = [this.source, this.hovered?.source ?? null].flatMap((source) => {
+      const fetched = this.detailOf(source);
+      if (source === null || fetched === null)
+        return [];
+      return pendingRuns(fetched).map(({ workflowId }) => ({
+        account: source.account,
+        workflowId
+      }));
+    });
+    return [...opened, ...listed];
+  }
+  pastOf(source) {
+    return source === null ? NO_HISTORY : sharedHistory().of(source.account);
   }
   pollDetail(now, maxAgeMs, visible, force) {
     const { loader, source, openLog } = this;
@@ -12356,6 +12687,7 @@ class Forge extends View {
     const from = [
       this.tab,
       sharedForge().version(),
+      sharedHistory().version(),
       spacesSignature(),
       this.filter,
       [...this.hidden].join(" "),
@@ -12364,7 +12696,7 @@ class Forge extends View {
     ].join("\x00");
     if (this.listed?.from !== from) {
       const input = this.listInput(config);
-      const view = this.tab === "prs" ? listView(input) : runsView(input, (account) => sharedForge().runs(account));
+      const view = this.tab === "prs" ? listView(input) : runsView(input, (account) => sharedForge().runs(account), (account) => sharedHistory().of(account));
       this.listed = { from, input, view };
     }
     return this.listed;
@@ -12642,9 +12974,10 @@ class Forge extends View {
       detail: this.fetchedDetail(),
       agent: config.agent !== null
     });
-    const shown = selected === null ? null : detailView(selected, prOf(target), this.fetchedDetail(), now);
+    const shown = selected === null ? null : detailView(selected, prOf(target), this.fetchedDetail(), this.pastOf(source), now);
     const cursorJob = this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
     const pane = () => detail3(shown, fetched, {
+      now,
       pickJob: (job, clickCx) => this.pickJob(job, clickCx),
       toggleThread: (id, clickCx) => this.toggleThread(id, clickCx),
       cursor: this.keyFocus === "detail" ? this.cursor : null
@@ -12699,8 +13032,7 @@ class Forge extends View {
     if (hovered === null || row === undefined)
       return null;
     const { source } = hovered;
-    const fetched = source === null ? null : shownValue(this.loader.details.state(source.key));
-    const shown = cardView(row, prOf(targetOf(input.accounts, row)), fetched);
+    const shown = cardView(row, prOf(targetOf(input.accounts, row)), this.detailOf(source), this.pastOf(source), Date.now());
     return shown === null ? null : { row: row.id, view: shown };
   }
   listPane(input, view, selected, handles, t) {

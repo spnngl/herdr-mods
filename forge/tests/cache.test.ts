@@ -36,6 +36,15 @@ const comment = { author: "me", body: "Hi", createdAt: "2026-12-01T12:00:00Z", u
 const DETAIL: Detail = {
   body: "Body",
   size: { additions: 5, deletions: 1, files: 2 },
+  runs: [
+    {
+      id: 1,
+      workflowId: "W1",
+      event: "push",
+      createdAt: "2026-12-01T10:00:00Z",
+      firstAttempt: true,
+    },
+  ],
   rules: { checks: ["build"], threads: true },
   discussions: [
     { kind: "comment", id: "c1", comment },
@@ -49,6 +58,7 @@ const DETAIL: Detail = {
       group: "CI",
       state: "failure",
       url: "u",
+      time: null,
       control: { kind: "run", repo: REPO, runId: 1, jobId: 2, playable: false },
     },
     {
@@ -57,6 +67,7 @@ const DETAIL: Detail = {
       group: null,
       state: "success",
       url: "u",
+      time: null,
       control: { kind: "external" },
     },
   ],

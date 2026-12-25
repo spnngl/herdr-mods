@@ -1,9 +1,10 @@
-import { mergeBlockers, mergeText, someNames } from "./blockers";
+import { mergeBlockers, someNames } from "./blockers";
 import type { Blocker } from "./blockers";
-import { runJobs } from "./detail";
 import { byCiRank } from "./model";
 import type { CiState, Detail, DiffSize, Job, PullRequest } from "./model";
 import { sorted } from "./sorted";
+import { ciText, mergeStatus, runJobs } from "./stats";
+import type { HistoryOf } from "./stats";
 import { REVIEW_TEXT } from "./view";
 import type { Row } from "./view";
 
@@ -52,13 +53,23 @@ const line = (text: string, tone: Tone = "plain"): CardLine => ({ text, tone });
 
 const LOADING = line("Loading…", "muted");
 
-function ciLines(jobs: readonly Job[], none = "No checks"): CardLine[] {
+/** The checks of `detail`, or of its run `run` alone, and what they took. */
+function ciLines(
+  detail: Detail | null,
+  run: number | null,
+  past: HistoryOf,
+  now: number,
+): CardLine[] {
+  if (detail === null) return [LOADING];
+  const jobs = runJobs(detail.jobs, run);
   const counts = jobCounts(jobs);
-  if (counts === null) return [line(none, "muted")];
+  if (counts === null) return [line(run === null ? "No checks" : "No job ran", "muted")];
+  const stats = ciText(detail, run, past, now);
   const failing = jobs.filter((job) => job.state === "failure").map((job) => job.name);
   return [
     line(`CI: ${counts}`),
     ...(failing.length === 0 ? [] : [line(`Failing: ${someNames(failing)}`, "bad")]),
+    ...(stats === null ? [] : [line(stats, "muted")]),
   ];
 }
 
@@ -70,15 +81,21 @@ const WAITS: ReadonlySet<Blocker["kind"]> = new Set([
   "other",
 ]);
 
-function mergeLine(pr: PullRequest, detail: Detail | null): CardLine {
+function mergeLine(pr: PullRequest, detail: Detail | null, past: HistoryOf, now: number): CardLine {
   const blockers = mergeBlockers(pr, detail);
-  const text = `Merge: ${mergeText(pr, detail)}`;
+  const text = `Merge: ${mergeStatus(pr, detail, past, now)}`;
   if (blockers.length > 0)
     return line(text, blockers.every(({ kind }) => WAITS.has(kind)) ? "wait" : "bad");
   return line(text, pr.mergeable === "clean" ? "good" : "muted");
 }
 
-function prLines(pr: PullRequest, detail: Detail | null, restack: string | null): CardLine[] {
+function prLines(
+  pr: PullRequest,
+  detail: Detail | null,
+  restack: string | null,
+  past: HistoryOf,
+  now: number,
+): CardLine[] {
   const comments = detail?.discussions.length ?? 0;
   const facts = [
     ...(pr.review === "none" ? [] : [REVIEW_TEXT[pr.review]]),
@@ -87,9 +104,9 @@ function prLines(pr: PullRequest, detail: Detail | null, restack: string | null)
   ];
   return [
     line(`${pr.head.branch} → ${pr.base}`, "muted"),
-    mergeLine(pr, detail),
+    mergeLine(pr, detail, past, now),
     ...(facts.length === 0 ? [] : [line(facts.join(" · "))]),
-    ...(detail === null ? [LOADING] : ciLines(detail.jobs)),
+    ...ciLines(detail, null, past, now),
     ...(restack === null ? [] : [line(`Restack: ${restack}`, "wait")]),
   ];
 }
@@ -98,7 +115,13 @@ function prLines(pr: PullRequest, detail: Detail | null, restack: string | null)
  * The card of `row`: `pr` is the PR it shows, `null` for another row or once
  * it left the listings; `detail` is `null` until fetched.
  */
-export function cardView(row: Row, pr: PullRequest | null, detail: Detail | null): CardView | null {
+export function cardView(
+  row: Row,
+  pr: PullRequest | null,
+  detail: Detail | null,
+  past: HistoryOf,
+  now: number,
+): CardView | null {
   switch (row.kind) {
     case "pr":
       return pr === null
@@ -106,13 +129,13 @@ export function cardView(row: Row, pr: PullRequest | null, detail: Detail | null
         : {
             ref: `${row.repo}${row.numberLabel}`,
             title: row.title,
-            lines: prLines(pr, detail, row.restack),
+            lines: prLines(pr, detail, row.restack, past, now),
           };
     case "branch":
       return {
         ref: row.repo,
         title: row.branch,
-        lines: detail === null ? [LOADING] : ciLines(detail.jobs),
+        lines: ciLines(detail, null, past, now),
       };
     case "run":
       return {
@@ -120,7 +143,7 @@ export function cardView(row: Row, pr: PullRequest | null, detail: Detail | null
         title: row.subject,
         lines: [
           line(`${row.workflow} · ${row.event.replaceAll("_", " ")}`, "muted"),
-          ...(detail === null ? [LOADING] : ciLines(runJobs(detail.jobs, row.run), "No job ran")),
+          ...ciLines(detail, row.run, past, now),
         ],
       };
     case "inbox":

@@ -598,12 +598,14 @@ export function createForgejo(now: () => number): Adapter {
         body: pull.value.body ?? "",
         discussions: sorted(discussions, (a, b) => byTime(openedAt(a), openedAt(b))),
         jobs: toJobs(combined.value, pr.url),
+        runs: [],
         size: toSize(pull.value),
         // Only a repo's admins can read its branch protection.
         rules: null,
       });
     },
     runs: null,
+    pastRuns: null,
     async branchDetail(account, http, ref) {
       const combined = await get(
         http,
@@ -618,6 +620,7 @@ export function createForgejo(now: () => number): Adapter {
         body: null,
         discussions: [],
         jobs: toJobs(combined.value, url),
+        runs: [],
         size: null,
         rules: null,
       });
@@ -744,6 +747,7 @@ function toJobs(combined: Combined, fallbackUrl: string): Job[] {
       state: STATUS[status.status] ?? "neutral",
       url: status.target_url === null || status.target_url === "" ? fallbackUrl : status.target_url,
       control: { kind: "external" },
+      time: null,
     };
   });
 }
