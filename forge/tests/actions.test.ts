@@ -665,6 +665,7 @@ describe("runActions", () => {
     event: "push",
     createdAt: "2026-12-01T12:00:00Z",
     firstAttempt: true,
+    state: "failure",
     url: "https://run/2",
   };
 

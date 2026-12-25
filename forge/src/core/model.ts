@@ -214,8 +214,11 @@ export type JobControl =
       /** A manual job you may start: GitLab's play. */
       readonly playable: boolean;
     }
-  /** A job that starts another run: it has no log, and is not driven alone. */
-  | { readonly kind: "trigger"; readonly runId: number }
+  /**
+   * A job of a run that ran nothing itself: it starts another run, or is a
+   * status another tool set. It has no log, and is not driven alone.
+   */
+  | { readonly kind: "logless"; readonly runId: number }
   /** A status or check from another CI: the browser only. */
   | { readonly kind: "external" };
 
@@ -251,7 +254,7 @@ export const controlled = (job: Job): job is ControlledJob => job.control.kind =
 export const runIdOf = ({ control }: Job): number | null =>
   control.kind === "external" ? null : control.runId;
 
-/** Where a workflow run comes from: what its duration is judged by. */
+/** A workflow run: where it comes from, what its duration is judged by, and its state. */
 export interface RunOrigin {
   /** The forge's id, which its jobs name as `runId`. */
   readonly id: number;
@@ -263,6 +266,8 @@ export interface RunOrigin {
   readonly createdAt: string;
   /** Nobody re-ran it, or started a manual job of it: its dates are its run time. */
   readonly firstAttempt: boolean;
+  /** As the forge says: only it knows which of the jobs left to start by hand are optional. */
+  readonly state: CiState;
   readonly url: string;
 }
 
@@ -278,7 +283,6 @@ export interface Run extends RunOrigin {
   /** The PR or branch whose head it ran on: a `PrKey`, or `host/path@branch`. */
   readonly head: string;
   readonly workflow: string;
-  readonly state: CiState;
   /** ISO 8601: when it ended, once it has. */
   readonly updatedAt: string;
 }
@@ -415,6 +419,13 @@ export interface Listing {
 
 /** Orders CI states worst first, as the rollup ranks them. */
 export const byCiRank = (a: CiState, b: CiState): number => CI_RANK[a] - CI_RANK[b];
+
+/** Between what passed and what never will run. */
+const UNSTARTED_RANK = CI_RANK.success + 0.5;
+const jobRank = (state: CiState): number => (state === "manual" ? UNSTARTED_RANK : CI_RANK[state]);
+
+/** Worst first, but the jobs nobody started after those that ran: most are optional. */
+export const byJobRank = (a: CiState, b: CiState): number => jobRank(a) - jobRank(b);
 
 /** The state CI shows for a set of jobs; `null` when there are none. */
 export function rollupCi(states: Iterable<CiState>): CiState | null {

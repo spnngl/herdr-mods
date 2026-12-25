@@ -28,7 +28,8 @@ secondary text 11–12 px in the muted foreground.
   here.`, `No space is focused.`).
 - **A PR row**, 30 px, its text 12 px, 13 once grown, left to right: CI glyph in a 12 px cell (`✓` green,
   `✗` destructive, `●` running amber, `○` queued amber, `⊘` canceled, `▷`
-  manual, `–` neutral or skipped), `owner/repo#12` (`!12` on GitLab) muted,
+  manual, `–` neutral or skipped), `repo#12` (`!12` on GitLab) muted, with the
+  groups of its path only where two listed repos share a name,
   stack position `2/4` when stacked, the title (`[draft] ` and muted for
   drafts), then tags: `approved` and `auto-merge` green, `changes` and
   `conflicts` destructive, `restack` amber, `+N` on a folded stack, `● N`
@@ -38,7 +39,7 @@ secondary text 11–12 px in the muted foreground.
   level behind `└`; a stack root has `▾`/`▸`.
 - **A pipeline row:** CI glyph, repo, branch, its state. **An inbox row:**
   repo, title, reason (`review requested`, `mention`, `pull`), age.
-- **Below 520 px** a PR row keeps the last part of the repo's path, one tag,
+- **Below 520 px** a PR row keeps one tag,
   and no diff or author: the grown row has them. A stacked child under its root
   keeps only its number, and indents 8 px per level.
 - **The Actions tab** has a row per PR or branch, on GitHub and GitLab, in the
@@ -46,8 +47,9 @@ secondary text 11–12 px in the muted foreground.
   destructive), Running and Waiting (amber), Canceled, Passed (green, folded
   to `Passed 12 ▸` until a click, `z` or a filter opens it). A row is 46 px, on
   two lines: a 16 px disc in the state's color with its glyph, the repo muted,
-  `#12 title` or the branch, the age; then a 4 px bar with a part per workflow
-  state, and `1 failed · 3 running · done in 16m–26m`. Only the latest run of
+  `#12 title` or the branch, the age; then a 4 px bar with a part per job
+  state, and `1 failed, 3 running · done in 16m–26m`; both count the workflows
+  until the jobs are read. Only the latest run of
   each workflow and event on the head of a listed PR or of a Pipelines branch
   counts. Lines over the sections say which accounts have no runs, and why.
 - **A row grows in place** once the pointer rests 80 ms on it, in 110 ms: its
@@ -78,7 +80,8 @@ secondary text 11–12 px in the muted foreground.
   `Mark read x`), a status line, then Checks (a block
   per workflow run or pipeline, worst first: glyph, name, count of its jobs by
   state; under it what started it and its times, `Re-run failed R` or
-  `Cancel C`, `Open run`, its jobs; one that passed is folded, a click or
+  `Cancel C`, `Open run`, its jobs, those nobody started under the ones that ran and
+  ending in `start`; one that passed is folded, a click or
   `enter` folds and unfolds), Description (markdown), Conversation (comment
   cards, review verdicts, file threads folded when resolved), and a comment
   box. From the Actions tab, the buttons and the checks come first, and the

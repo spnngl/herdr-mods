@@ -2,6 +2,7 @@ import type { Section } from "./config";
 import { matches } from "./filter";
 import type { Filter, Searched } from "./filter";
 import type { SpaceRepos } from "./git";
+import type { BarPart } from "./grown";
 import { onSpaceBranch, spaceTracks } from "./links";
 import { SECTION_ROLES } from "./listing";
 import { branchKey, ciState, numberLabel, sameRepoHead } from "./model";
@@ -135,7 +136,9 @@ export interface CiRow {
   readonly url: string;
   /** Since the last of its worst workflows ended, or was created while it has not. */
   readonly age: string;
-  /** `1 failed, 3 running · done in 12m–29m`. */
+  /** Its jobs by state, or its workflows until its jobs are read. */
+  readonly bar: readonly BarPart[];
+  /** The counts of `bar`, and the time: `1 failed, 3 running · done in 12m–29m`. */
   readonly summary: string;
   /** Worst first, never empty. */
   readonly workflows: readonly WorkflowView[];
@@ -173,6 +176,24 @@ export interface ListView {
   readonly sections: readonly SectionView[];
   /** The rows of every section, in order: what up and down move through. */
   readonly rows: readonly Row[];
+  /** What a row calls its repo, by path. */
+  readonly repoNames: ReadonlyMap<string, string>;
+}
+
+const tail = (path: readonly string[], parts: number): string => path.slice(-parts).join("/");
+
+/** Each path's last part, with as many of its groups as tell it from the others. */
+export function repoNames(rows: readonly Pick<Row, "repo">[]): ReadonlyMap<string, string> {
+  const paths = [...new Set(rows.map((row) => row.repo))].map((path) => path.split("/"));
+  return new Map(
+    paths.map((path) => {
+      let parts = 1;
+      const shared = (): boolean =>
+        paths.some((other) => other !== path && tail(other, parts) === tail(path, parts));
+      while (parts < path.length && shared()) parts += 1;
+      return [path.join("/"), tail(path, parts)];
+    }),
+  );
 }
 
 /** A Herdr space and what its git says, or why git did not run; `null` until it is read. */
@@ -407,11 +428,7 @@ function inboxRows(items: readonly InboxItem[], cx: Context): InboxRow[] {
   }));
 }
 
-export function chip(
-  { account, state, busy }: AccountInput,
-  hidden: boolean,
-  now: number,
-): AccountChip {
+function chip({ account, state, busy }: AccountInput, hidden: boolean, now: number): AccountChip {
   const { id } = account;
   switch (state.status) {
     case "loading":
@@ -462,6 +479,22 @@ function thisSpace(
   };
 }
 
+/** A tab's sections, with what the list derives from them. */
+export function viewOf(
+  { accounts, hidden, now }: Pick<ListInput, "accounts" | "hidden" | "now">,
+  notes: readonly string[],
+  sections: readonly SectionView[],
+): ListView {
+  const rows = sections.flatMap((section) => section.rows);
+  return {
+    accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
+    notes,
+    sections,
+    rows,
+    repoNames: repoNames(rows),
+  };
+}
+
 /** What the list screen shows. */
 export function listView(input: ListInput): ListView {
   const { accounts, sections, hidden, now } = input;
@@ -496,12 +529,7 @@ export function listView(input: ListInput): ListView {
     return { id, title, rows: prRows(id, mine, cx), note: null, fold: null };
   });
 
-  return {
-    accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
-    notes: [],
-    sections: views,
-    rows: views.flatMap((section) => section.rows),
-  };
+  return viewOf(input, [], views);
 }
 
 /** The detail pane, from the listing alone. */

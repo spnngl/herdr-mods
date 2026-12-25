@@ -141,6 +141,7 @@ const RunOriginFields = {
   event: z.string(),
   createdAt: z.string(),
   firstAttempt: z.boolean(),
+  state: z.enum(CI_STATES),
   url: z.string(),
 };
 
@@ -148,7 +149,6 @@ const RunSchema: z.ZodType<Run> = z.object({
   ...RunOriginFields,
   head: z.string(),
   workflow: z.string(),
-  state: z.enum(CI_STATES),
   updatedAt: z.string(),
 });
 
@@ -189,7 +189,7 @@ const DetailSchema: z.ZodType<Detail> = z.object({
           jobId: z.number(),
           playable: z.boolean(),
         }),
-        z.object({ kind: z.literal("trigger"), runId: z.number() }),
+        z.object({ kind: z.literal("logless"), runId: z.number() }),
         z.object({ kind: z.literal("external") }),
       ]),
       time: z.object({ startedAt: z.string(), endedAt: z.string().nullable() }).nullable(),

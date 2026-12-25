@@ -3,7 +3,7 @@ import * as fc from "fast-check";
 import { ALL } from "../src/core/filter";
 import { spaceRepos } from "../src/core/git";
 import { branchKey, prKey } from "../src/core/model";
-import type { CiState, ForgeError, Run } from "../src/core/model";
+import type { CiState, Detail, ForgeError, Job, Run } from "../src/core/model";
 import { ok } from "../src/core/result";
 import { latestRuns, runsView } from "../src/core/runs";
 import type { RunsState } from "../src/core/runs";
@@ -81,9 +81,10 @@ const INPUT: ListInput = {
 };
 
 const noPast = () => NO_HISTORY;
+const noDetail = () => null;
 
 const view = (runs: readonly Run[], input: Partial<ListInput> = {}) =>
-  runsView({ ...INPUT, ...input }, () => read(runs), noPast, true);
+  runsView({ ...INPUT, ...input }, () => read(runs), noPast, noDetail, true);
 const ids = (runs: readonly Run[], input: Partial<ListInput> = {}) =>
   view(runs, input).rows.map((row) => row.id);
 
@@ -136,7 +137,8 @@ const times = (createdAt: string, updatedAt: string) => ({
   updatedAt: `2026-12-02T${updatedAt}:00Z`,
 });
 
-const notes = (state: RunsState | null) => runsView(INPUT, () => state, noPast, true).notes;
+const notes = (state: RunsState | null) =>
+  runsView(INPUT, () => state, noPast, noDetail, true).notes;
 
 const ON_PR1 = `ci:gh:${PR1}`;
 const ON_BRANCH = `ci:gh:${ON_MAIN}`;
@@ -221,6 +223,7 @@ describe("runsView", () => {
         ci: "success",
         url: "https://github.com/org/repo/pull/1",
         age: "1h",
+        bar: [{ state: "success", count: 1 }],
         summary: "1 passed · took 1h",
         workflows: [{ run: 1, name: "w1", state: "success", time: "took 1h", progress: null }],
         spaces: [{ id: "s1", name: "space s1" }],
@@ -243,6 +246,7 @@ describe("runsView", () => {
         INPUT,
         () => read(states.map((state, i) => run(i + 1, { state }))),
         (of) => (id) => (of.id === gh.id && id === "W1" ? past : null),
+        noDetail,
         true,
       ).rows;
     expect(shown(["running", "success"])).toMatchObject([
@@ -263,7 +267,13 @@ describe("runsView", () => {
   test("folds what passed, until unfolded or filtered", () => {
     const runs = [run(1), run(2, { head: ON_MAIN, state: "failure" })];
     const shown = (unfolded: boolean, filter = "") =>
-      runsView({ ...INPUT, filter: filterOf(filter) }, () => read(runs), noPast, unfolded);
+      runsView(
+        { ...INPUT, filter: filterOf(filter) },
+        () => read(runs),
+        noPast,
+        noDetail,
+        unfolded,
+      );
     expect(shown(false).rows.map((row) => row.id)).toEqual([ON_BRANCH]);
     expect(shown(false).sections.map(({ id, fold }) => [id, fold])).toEqual([
       ["failed", null],
@@ -304,7 +314,7 @@ describe("runsView", () => {
   });
 
   test("keeps the last runs beside a failure", () => {
-    const shown = runsView(INPUT, () => failed([run(1)]), noPast, true);
+    const shown = runsView(INPUT, () => failed([run(1)]), noPast, noDetail, true);
     expect(shown.rows).toHaveLength(1);
     expect(shown.notes).toEqual(["gh: rate limited"]);
   });
@@ -316,7 +326,7 @@ describe("runsView", () => {
       busy: false,
     }));
     const hidden = new Set([account("b").id]);
-    const shown = runsView({ ...INPUT, accounts, hidden }, () => null, noPast, true);
+    const shown = runsView({ ...INPUT, accounts, hidden }, () => null, noPast, noDetail, true);
     expect(shown.notes).toEqual(["a, c: not on Forgejo yet."]);
     expect(shown.accounts.map((chip) => chip.hidden)).toEqual([false, true, false]);
   });
@@ -328,13 +338,25 @@ describe("runsView", () => {
 
   test("waits for the runs while the listing loads", () => {
     const accounts = [{ account: gh, state: { status: "loading" } as const, busy: false }];
-    const shown = runsView({ ...INPUT, accounts }, () => ({ status: "loading" }), noPast, true);
+    const shown = runsView(
+      { ...INPUT, accounts },
+      () => ({ status: "loading" }),
+      noPast,
+      noDetail,
+      true,
+    );
     expect(shown.notes).toEqual(["gh: reading runs…"]);
   });
 
   test("does not wait for the runs of an account whose listing failed", () => {
     const accounts = [{ account: gh, state: failed(null), busy: false }];
-    const shown = runsView({ ...INPUT, accounts }, () => ({ status: "loading" }), noPast, true);
+    const shown = runsView(
+      { ...INPUT, accounts },
+      () => ({ status: "loading" }),
+      noPast,
+      noDetail,
+      true,
+    );
     expect(shown.notes).toEqual([]);
   });
 });
@@ -364,5 +386,60 @@ describe("a row's target and detail", () => {
         { label: "Spaces", value: "none" },
       ],
     });
+  });
+});
+
+const jobIn = (id: string, runId: number, state: CiState): Job => ({
+  id,
+  name: id,
+  group: "CI",
+  stage: null,
+  state,
+  url: "u",
+  time: null,
+  control: { kind: "run", repo: REPO, runId, jobId: 1, playable: false },
+});
+const detailOf = (runs: readonly Run[], jobs: readonly Job[]): Detail => ({
+  body: null,
+  discussions: [],
+  jobs,
+  runs,
+  rules: null,
+  changes: [],
+});
+
+const shown = (listed: Run, read_: Detail | null) => {
+  const detail = (key: string) => (key === PR1 ? read_ : null);
+  const [row] = runsView(INPUT, () => read([listed]), noPast, detail, true).rows;
+  if (row?.kind !== "ci") throw new Error("no CI row");
+  return { bar: row.bar, counts: row.summary.split(" · ")[0] };
+};
+
+describe("what a row counts", () => {
+  const JOBS = [
+    jobIn("deploy", 1, "manual"),
+    jobIn("build", 1, "success"),
+    jobIn("test", 1, "success"),
+    jobIn("old", 9, "failure"),
+  ];
+  const WORKFLOWS = { bar: [{ state: "success", count: 1 }], counts: "1 passed" };
+
+  test("the jobs of its runs, once read", () => {
+    expect(shown(run(1), detailOf([run(1)], JOBS))).toEqual({
+      bar: [
+        { state: "success", count: 2 },
+        { state: "manual", count: 1 },
+      ],
+      counts: "2 passed, 1 manual",
+    });
+  });
+
+  test.each<[string, Detail | null]>([
+    ["they are not read", null],
+    ["they are of another run", detailOf([run(9)], JOBS)],
+    ["they are older than the list", detailOf([run(1, { state: "running" })], JOBS)],
+    ["it has none", detailOf([run(1)], [])],
+  ])("its workflows while %s", (_why, detail) => {
+    expect<unknown>(shown(run(1), detail)).toEqual(WORKFLOWS);
   });
 });

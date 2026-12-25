@@ -199,6 +199,7 @@ const ciRow = (states: readonly CiState[]): CiRow => ({
   ci: "failure",
   url: "u",
   age: "1h",
+  bar: [],
   summary: "",
   workflows: states.map((state, i) => ({
     run: i,
@@ -296,7 +297,7 @@ test("countsText puts the worst first, and names every state", () => {
   ];
   const all = states.map((state, i) => job(String(i), state));
   expect(countsText(all, ["7"])).toBe(
-    "1 failed (7), 1 canceled, 1 running, 1 queued, 1 manual, 2 passed, 1 neutral, 1 skipped",
+    "1 failed (7), 1 canceled, 1 running, 1 queued, 2 passed, 1 manual, 1 neutral, 1 skipped",
   );
   expect(countsText([job("a", "failure")])).toBe("1 failed");
   expect(countsText([])).toBe("");

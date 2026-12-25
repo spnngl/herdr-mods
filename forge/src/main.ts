@@ -13,7 +13,7 @@ import {
   watchFolder,
   window,
 } from "herdr";
-import { disarm, jobActions, runActions, unexpired } from "./core/actions";
+import { actionId, disarm, jobActions, runActions, unexpired } from "./core/actions";
 import { grownView } from "./core/grown";
 import { NO_HISTORY, pending, pendingRuns } from "./core/stats";
 import type { HistoryOf } from "./core/stats";
@@ -51,6 +51,7 @@ import type { WantedWorkflow } from "./host/history";
 import { spacesSignature } from "./host/spaces";
 import { composer } from "./ui/actions";
 import { detail } from "./ui/detail";
+import type { Start } from "./ui/detail";
 import { help } from "./ui/help";
 import { CI_HEIGHT, ROW_HEIGHT, sections } from "./ui/list";
 import type { ListHandlers } from "./ui/list";
@@ -291,6 +292,18 @@ export default class Forge extends View {
     return this.fetchedDetail()?.jobs.find((job) => job.id === id) ?? null;
   }
 
+  /** The write that starts `job`, one left to start by hand. */
+  private startOf({ id, state }: JobView): Start | null {
+    const job = state === "manual" ? this.fetchedJob(id) : null;
+    const play = job === null ? null : jobActions(job).play;
+    if (play === null) return null;
+    const { writes } = this;
+    return {
+      asking: writes.armed() === actionId(play),
+      press: (cx) => writes.press(play, cx),
+    };
+  }
+
   /** Ticks once the selection settled; a held key queues one tick, not one per repeat. */
   private tickSoon(cx: Context): void {
     if (this.tickQueued) return;
@@ -402,6 +415,8 @@ export default class Forge extends View {
       this.tab,
       sharedForge().version(),
       sharedHistory().version(),
+      // The Actions tab counts the jobs of the details.
+      this.tab === "runs" ? this.loader.details.version : "",
       spacesSignature(),
       this.filterText,
       this.passedShown,
@@ -418,6 +433,7 @@ export default class Forge extends View {
               input,
               (account) => sharedForge().runs(account),
               (account) => sharedHistory().of(account),
+              (key) => shownValue(this.loader.details.state(key)),
               this.passedShown,
             );
       this.listed = { from, input, view };
@@ -771,6 +787,7 @@ export default class Forge extends View {
               this.keyFocus === "detail" && this.cursor === group.id,
               t,
             ),
+          start: (job) => this.startOf(job),
           composer: writes.offered.comment
             ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t)
             : null,

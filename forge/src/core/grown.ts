@@ -1,6 +1,6 @@
 import { mergeBlockers, someNames } from "./blockers";
 import type { Blocker } from "./blockers";
-import { byCiRank } from "./model";
+import { byJobRank } from "./model";
 import type { CiState, Detail, DiffSize, Job, PullRequest } from "./model";
 import { sorted } from "./sorted";
 import { ciText, mergeStatus, runJobs } from "./stats";
@@ -63,7 +63,7 @@ const COUNTED: Readonly<Record<CiState, string>> = {
 export function barOf(items: readonly { readonly state: CiState }[]): BarPart[] {
   const counts = new Map<CiState, number>();
   for (const { state } of items) counts.set(state, (counts.get(state) ?? 0) + 1);
-  return sorted([...counts], ([a], [b]) => byCiRank(a, b)).map(([state, count]) => ({
+  return sorted([...counts], ([a], [b]) => byJobRank(a, b)).map(([state, count]) => ({
     state,
     count,
   }));

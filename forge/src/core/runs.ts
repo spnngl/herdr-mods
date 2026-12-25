@@ -1,8 +1,8 @@
-import { branchKey, byCiRank, numberLabel, workflowLabel } from "./model";
-import type { Account, CiState, ForgeError, Listing, Run } from "./model";
+import { branchKey, byCiRank, numberLabel, runIdOf, workflowLabel } from "./model";
+import type { Account, CiState, Detail, ForgeError, Listing, Run } from "./model";
 import { matches } from "./filter";
 import type { Searched } from "./filter";
-import { countsText } from "./grown";
+import { barOf, countsText } from "./grown";
 import { onSpaceBranch, spaceTracks } from "./links";
 import type { SpaceRepos } from "./git";
 import { byTime, sorted } from "./sorted";
@@ -10,7 +10,7 @@ import { runProgress, runsTime } from "./stats";
 import type { HistoryOf } from "./stats";
 import { shownValue } from "./store";
 import type { EntryState } from "./store";
-import { age, chip, chipsOf, describeError, knownSpaces, searchedPr } from "./view";
+import { age, chipsOf, describeError, knownSpaces, searchedPr, viewOf } from "./view";
 import type { CiRow, CiSection, ListInput, ListView, SectionView } from "./view";
 
 /** An account's runs, as its store has them. */
@@ -137,17 +137,35 @@ function byHead(runs: readonly Run[]): Map<string, readonly [worst: Run, ...rest
 }
 
 /**
+ * What a head's counts are of: the jobs of `runs`, or `runs` themselves until
+ * `detail` has them as they are now.
+ */
+function counted(
+  runs: readonly Run[],
+  detail: Detail | null,
+): readonly { readonly state: CiState }[] {
+  if (detail === null) return runs;
+  const states = new Map(detail.runs.map((run) => [run.id, run.state]));
+  if (runs.some((run) => states.get(run.id) !== run.state)) return runs;
+  const ids = new Set<number | null>(runs.map((run) => run.id));
+  const jobs = detail.jobs.filter((job) => ids.has(runIdOf(job)));
+  return jobs.length === 0 ? runs : jobs;
+}
+
+/**
  * What the Actions tab shows: a row per PR or branch, with its workflows.
  * `runsOf` is `null` for an account whose forge lists no runs yet; `pastOf`
- * has the past runs that say when one will be done. What passed is folded
- * until `unfolded`, or while the filter looks for something.
+ * has the past runs that say when one will be done, `detailOf` the detail
+ * under a PR's or a branch's key, once read. What passed is folded until `unfolded`, or while the filter looks for something.
  */
 export function runsView(
-  { accounts, hidden, spaces, filter, now }: ListInput,
+  input: ListInput,
   runsOf: (account: Account) => RunsState | null,
   pastOf: (account: Account) => HistoryOf,
+  detailOf: (key: string) => Detail | null,
   unfolded: boolean,
 ): ListView {
+  const { accounts, hidden, spaces, filter, now } = input;
   const known = knownSpaces(spaces);
   const notes: string[] = [];
   const unsupported: string[] = [];
@@ -176,6 +194,7 @@ export function runsView(
       const [worst] = members;
       const section = SECTION_OF[worst.state];
       const time = runsTime(members, past, now);
+      const checks = counted(members, detailOf(key));
       const moved = members
         .filter((run) => SECTION_OF[run.state] === section)
         .map(movedAt)
@@ -192,7 +211,8 @@ export function runsView(
           ci: worst.state,
           url,
           age: age(moved, now),
-          summary: [countsText(members), ...(time === null ? [] : [time])].join(" · "),
+          bar: barOf(checks),
+          summary: [countsText(checks), ...(time === null ? [] : [time])].join(" · "),
           workflows: members.map((run) => ({
             run: run.id,
             name: workflowLabel(run.workflow, run.event, names),
@@ -216,10 +236,5 @@ export function runsView(
     const fold = { folded: !unfolded, count: rows.length };
     return [{ id, title, rows: unfolded ? rows : [], note: null, fold }];
   });
-  return {
-    accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
-    notes,
-    sections,
-    rows: sections.flatMap((section) => section.rows),
-  };
+  return viewOf(input, notes, sections);
 }

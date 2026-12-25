@@ -144,6 +144,11 @@ Measured on a self-hosted GitLab CE 19.6, 2026-12-02.
 - Jobs of kind `BRIDGE` trigger another pipeline and have no trace. That
   pipeline is in `downstream`, may run in another project, and its
   `sourceJob` is the bridge.
+- A status another tool set (Renovate's `stability-days`) is listed among the
+  jobs, as `gid://gitlab/GenericCommitStatus/<id>`: its trace answers 404.
+- A passed pipeline can hold manual jobs, the optional ones: only the
+  pipeline's own status tells. One with the status `MANUAL` waits for you, and
+  the jobs behind are `CREATED`, not waiting for a runner.
 - Pipelines have no workflow: forge tells them apart by project, `source` and
   schedule or `sourceJob`, and names them by the schedule's description, that
   job, the pipeline's `name` (`workflow:name`), else `Pipeline`.

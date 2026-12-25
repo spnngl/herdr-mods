@@ -5,7 +5,13 @@ import type { Theme } from "gpui-base";
 import type { CommentView, DiscussionView, ExtraView, GroupView, JobView } from "../core/detail";
 import type { DetailView } from "../core/view";
 import { jobMs, span } from "../core/stats";
-import { button, ciMark } from "./style";
+import { AMBER, button, ciMark } from "./style";
+
+/** The write that starts a job; `asking` once it waits for its second press. */
+export interface Start {
+  readonly asking: boolean;
+  readonly press: (cx: Context) => void;
+}
 
 /** Parts the copy builds: they need its retained state. */
 export interface DetailSlots {
@@ -17,6 +23,8 @@ export interface DetailSlots {
   readonly jobs: Element | null;
   /** Re-run and cancel for a workflow run. */
   readonly run: (group: GroupView) => Element | null;
+  /** Starts a job left to start by hand; `null` when the forge does not let you. */
+  readonly start: (job: JobView) => Start | null;
   /** The comment box, on a PR. */
   readonly composer: Element | null;
 }
@@ -38,7 +46,31 @@ const heading = (text: string, t: Theme): Element =>
 const markdown = (id: string, text: string): Element =>
   TextView.markdown(id, text).selectable(true).text_size(12.5);
 
-function jobRow(job: JobView, handlers: DetailHandlers, t: Theme): Element {
+/** What a click on the end of a job's line does; elsewhere on the line, it shows its log or page. */
+function jobEnd(job: JobView, start: Start | null, t: Theme): Element {
+  const end = div().flex_none().text_size(11);
+  if (start === null) return end.text_color(t.muted_foreground).child(job.log ? "log" : "↗");
+  return end
+    .id("start")
+    .px(5)
+    .rounded(4)
+    .bg(t.background)
+    .border_1()
+    .border_color(start.asking ? AMBER : t.border)
+    .text_color(start.asking ? AMBER : t.foreground)
+    .on_click((_event, cx) => {
+      cx.stop_propagation();
+      start.press(cx);
+    })
+    .child(start.asking ? "start?" : "start");
+}
+
+function jobRow(
+  job: JobView,
+  handlers: DetailHandlers,
+  slots: Pick<DetailSlots, "start">,
+  t: Theme,
+): Element {
   const mark = ciMark(job.state, t);
   return h_flex()
     .id(`job:${job.id}`)
@@ -69,13 +101,7 @@ function jobRow(job: JobView, handlers: DetailHandlers, t: Theme): Element {
               .child(span(jobMs(job.time, handlers.now))),
           ],
     )
-    .child(
-      div()
-        .flex_none()
-        .text_size(11)
-        .text_color(t.muted_foreground)
-        .child(job.log ? "log" : "↗"),
-    );
+    .child(jobEnd(job, slots.start(job), t));
 }
 
 /** A workflow run: its state, what started it, its times, its writes, and its jobs. A click on its name folds it. */
@@ -137,7 +163,7 @@ function jobGroup(
     .child(
       v_flex()
         .pl(20)
-        .children(group.jobs.map((job) => jobRow(job, handlers, t))),
+        .children(group.jobs.map((job) => jobRow(job, handlers, slots, t))),
     );
 }
 
