@@ -123,6 +123,10 @@ export interface PullRequest {
   readonly roles: readonly Role[];
   /** What the repo allows. */
   readonly mergeMethods: readonly MergeMethod[];
+  /** The forge merges it by itself once nothing blocks it. */
+  readonly autoMerge: boolean;
+  /** `null` where the forge does not say. */
+  readonly size: DiffSize | null;
   /** ISO 8601. */
   readonly updatedAt: string;
   /** Unread inbox items about it. */
@@ -323,6 +327,21 @@ export interface MergeRules {
   readonly threads: boolean;
 }
 
+/** What a forge may let you change on a PR, beside merging it; in button order. */
+export const CHANGE_KINDS = [
+  "auto_merge",
+  "no_auto_merge",
+  "update_branch",
+  "ready",
+  "draft",
+] as const;
+export type ChangeKind = (typeof CHANGE_KINDS)[number];
+
+export type PrChange =
+  /** Have the forge merge it, with `method`, once nothing blocks it. */
+  | { readonly kind: "auto_merge"; readonly method: MergeMethod }
+  | { readonly kind: Exclude<ChangeKind, "auto_merge"> };
+
 /** What the list does not carry: fetched for the selected row. */
 export interface Detail {
   /** Markdown; `null` for a branch, which has none. */
@@ -333,9 +352,9 @@ export interface Detail {
   /** The runs the jobs belong to; empty where forge does not read them. */
   readonly runs: readonly RunOrigin[];
   /** `null` for a branch, or a forge that does not say. */
-  readonly size: DiffSize | null;
-  /** `null` for a branch, or a forge that does not say. */
   readonly rules: MergeRules | null;
+  /** What the forge lets you change now; empty for a branch, or where forge has none yet. */
+  readonly changes: readonly ChangeKind[];
 }
 
 /** A job's log, or why to read it in the browser. */

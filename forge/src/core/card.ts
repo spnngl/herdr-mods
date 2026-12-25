@@ -99,7 +99,7 @@ function prLines(
   const comments = detail?.discussions.length ?? 0;
   const facts = [
     ...(pr.review === "none" ? [] : [REVIEW_TEXT[pr.review]]),
-    ...(detail === null || detail.size === null ? [] : [sizeText(detail.size)]),
+    ...(pr.size === null ? [] : [sizeText(pr.size)]),
     ...(comments === 0 ? [] : [comments === 1 ? "1 comment" : `${comments} comments`]),
   ];
   return [

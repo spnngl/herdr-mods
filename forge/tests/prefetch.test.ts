@@ -129,9 +129,9 @@ const detailWith = (jobs: readonly Job[]): Detail => ({
   body: null,
   discussions: [],
   jobs,
-  size: null,
   runs: [],
   rules: null,
+  changes: [],
 });
 const logIds = (one: PullRequest, jobs: readonly Job[]): string[] =>
   logsAhead(prSource(gh, one), detailWith(jobs)).map((found) => found.id);

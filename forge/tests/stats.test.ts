@@ -65,8 +65,8 @@ const detail = (fields: Partial<Detail>): Detail => ({
   discussions: [],
   jobs: [],
   runs: [],
-  size: null,
   rules: { checks: ["ci"], threads: false },
+  changes: [],
   ...fields,
 });
 

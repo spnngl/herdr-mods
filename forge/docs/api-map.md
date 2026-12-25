@@ -87,8 +87,15 @@ Measured on github.com, 2026-12-02, with about 30 open PRs.
   lines; the error is in the last 100. Each line starts with an ISO
   timestamp, the first with a byte order mark; `##[group]`, `##[endgroup]`,
   `##[error]`, `##[warning]` mark lines.
-- Writes go over REST: one request each, and a refusal says why. A refusal
-  answers `{message, errors}`; `message` alone is often only the status text
+- Diff size (`additions deletions changedFiles`) is read with the list: about
+  18 ms more per PR.
+- Auto-merge, updating the branch and draft or ready go over GraphQL.
+  `viewerCanEnableAutoMerge`, `viewerCanDisableAutoMerge`,
+  `viewerCanUpdateBranch` and `viewerCanUpdate` in the detail say which ones
+  to offer. Names and inputs checked against the live schema; none sent to
+  github.com yet, only to a fake server.
+- The other writes go over REST: one request each, and a refusal says why. A
+  refusal answers `{message, errors}`; `message` alone is often only the status text
   (`Unprocessable Entity`), `errors` holds the reason (`Review Can not approve
   your own pull request`).
 - Merge with `sha` answers `409 Head branch was modified` when the head moved,
@@ -107,6 +114,7 @@ Measured on github.com, 2026-12-02, with about 30 open PRs.
 
 Measured on a self-hosted GitLab CE 19.6, 2026-12-02.
 
+- `diffStatsSummary` adds about 0.3 s to a list of 20 MRs (0.75 s without).
 - GraphQL is at `https://<host>/api/graphql`, beside REST `/api/v4`.
 - The schema introspection lists Enterprise fields that CE refuses at query
   time (`Field 'approvalsLeft' doesn't exist on type 'MergeRequest'`). Use

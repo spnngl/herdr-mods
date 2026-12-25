@@ -58,7 +58,7 @@ const MR_FIELDS = `id iid state title webUrl draft updatedAt author { username }
       sourceBranch targetBranch diffHeadSha squashReadOnly squashOnMerge
       detailedMergeStatus conflicts approvedBy { nodes { username } }
       reviewers { nodes { mergeRequestInteraction { reviewState } } }
-      headPipeline { status path }`;
+      headPipeline { status path } diffStatsSummary { additions deletions fileCount }`;
 
 /** The `currentUser` list of each role GitLab keeps; mentions come from todos. */
 const ROLE_LISTS: Readonly<Record<Role, string | null>> = {
@@ -96,7 +96,6 @@ const DETAIL_QUERY = `query($p: ID!, $i: String!) {
     onlyAllowMergeIfPipelineSucceeds onlyAllowMergeIfAllDiscussionsAreResolved
     mergeRequest(iid: $i) {
       description
-      diffStatsSummary { additions deletions fileCount }
       discussions(last: ${DISCUSSION_ITEMS}) {
         nodes {
           id resolvable resolved
@@ -152,6 +151,9 @@ const MrSchema = z.object({
     })
     .nullable(),
   headPipeline: PipelineSchema.nullable(),
+  diffStatsSummary: z
+    .object({ additions: z.number(), deletions: z.number(), fileCount: z.number() })
+    .nullable(),
 });
 type Mr = z.infer<typeof MrSchema>;
 
@@ -250,9 +252,6 @@ const DetailSchema = z.object({
       mergeRequest: z
         .object({
           description: z.string().nullable(),
-          diffStatsSummary: z
-            .object({ additions: z.number(), deletions: z.number(), fileCount: z.number() })
-            .nullable(),
           discussions: z.object({ nodes: z.array(DiscussionSchema) }),
           headPipeline: DetailPipelineSchema.nullable(),
         })
@@ -378,6 +377,7 @@ function mergeMethods(mr: Mr): MergeMethod[] {
 function toPullRequest(account: Account, mr: Mr, roles: ReadonlySet<Role>): PullRequest {
   const repo: RepoRef = { host: account.host, path: mr.project.fullPath.toLowerCase() };
   const number = Number(mr.iid);
+  const diff = mr.diffStatsSummary;
   return {
     key: prKey(account.id, repo, number),
     account: account.id,
@@ -405,6 +405,11 @@ function toPullRequest(account: Account, mr: Mr, roles: ReadonlySet<Role>): Pull
     ci: toCi(account, mr.headPipeline, `${mr.webUrl}/pipelines`),
     roles: ROLES.filter((role) => roles.has(role)),
     mergeMethods: mergeMethods(mr),
+    autoMerge: false,
+    size:
+      diff === null
+        ? null
+        : { additions: diff.additions, deletions: diff.deletions, files: diff.fileCount },
     updatedAt: mr.updatedAt,
     unread: 0,
   };
@@ -705,16 +710,12 @@ async function detail(
   const mr = project?.mergeRequest ?? null;
   if (project === null || mr === null)
     return err({ kind: "http", status: 404, message: "the PR is gone" });
-  const diff = mr.diffStatsSummary;
   return ok({
     body: mr.description ?? "",
     discussions: toDiscussions(mr.discussions.nodes, pr.url),
     jobs: toJobs(account, pr.repo, mr.headPipeline),
     runs: [],
-    size:
-      diff === null
-        ? null
-        : { additions: diff.additions, deletions: diff.deletions, files: diff.fileCount },
+    changes: [],
     rules: {
       checks: project.onlyAllowMergeIfPipelineSucceeds === true ? "all" : [],
       threads: project.onlyAllowMergeIfAllDiscussionsAreResolved === true,
@@ -742,8 +743,8 @@ async function branchDetail(
     discussions: [],
     jobs: toJobs(account, ref.repo, commit.latestPipeline),
     runs: [],
-    size: null,
     rules: null,
+    changes: [],
   });
 }
 
@@ -797,6 +798,7 @@ export const gitlab: Adapter = {
   branchDetail,
   runs: null,
   pastRuns: null,
+  change: null,
   log,
   async merge(account, http, pr, method, deleteBranch) {
     if (pr.head.sha === "") return NO_HEAD;

@@ -19,9 +19,9 @@ const detail = (fields: Partial<Detail> = {}): Detail => ({
   body: null,
   discussions: [],
   jobs: [],
-  size: null,
   runs: [],
   rules: null,
+  changes: [],
   ...fields,
 });
 
@@ -51,10 +51,10 @@ describe("cardView", () => {
     const read = detail({
       discussions: [said("a"), said("b")],
       jobs: [job("lint", "failure"), job("unit", "success"), job("e2e", "running")],
-      size: { additions: 51, deletions: 11, files: 4 },
       rules: { checks: ["lint"], threads: false },
     });
-    expect(lines({ mergeable: "blocked", review: "approved" }, read)).toEqual([
+    const size = { additions: 51, deletions: 11, files: 4 };
+    expect(lines({ mergeable: "blocked", review: "approved", size }, read)).toEqual([
       { text: "feature → main", tone: "muted" },
       { text: "Merge: failed: lint", tone: "bad" },
       { text: "approved · +51 −11, 4 files · 2 comments", tone: "plain" },

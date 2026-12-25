@@ -3,6 +3,7 @@ import type { Action, ActionState, Offers } from "./actions";
 import { prOf } from "./target";
 import type { Target } from "./target";
 import type { JobView } from "./detail";
+import { CHANGE_COMMAND } from "./keymap";
 import type { Command, Keys } from "./keymap";
 import type { Job, PrKey } from "./model";
 import type { PromptKind } from "./prompts";
@@ -177,7 +178,7 @@ const detailKey = (key: string, selected: Row, state: KeyState): KeyCommand | "u
   return job === undefined ? null : jobKey(key, job, state);
 };
 
-/** The writes on the selected row: approve, merge, check out, agent menu, delete branch, mark read, comment. */
+/** The writes on the selected row: approve, merge, change, check out, agent menu, delete branch, mark read, comment. */
 const actionKey = (key: string, state: KeyState): KeyCommand | null => {
   const { target, offered, actions } = state;
   if (target === null) return null;
@@ -197,6 +198,9 @@ const actionKey = (key: string, state: KeyState): KeyCommand | null => {
       action: mergeAction(pr, merge, armed ?? merge.method, state.deleteBranch),
     };
   }
+  const change = offered.changes.find(({ kind }) => is(state, CHANGE_COMMAND[kind], key));
+  if (pr !== null && change !== undefined)
+    return { kind: "press", action: { kind: "change", pr, change } };
   if (is(state, "checkout", key) && handoff !== null)
     return { kind: "handoff", prompt: null, at: null };
   if (is(state, "agent", key) && (handoff?.prompts.length ?? 0) > 0)

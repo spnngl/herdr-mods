@@ -273,9 +273,9 @@ describe("discussionViews", () => {
 
 const DETAIL: Detail = {
   body: "Body",
-  size: null,
   runs: [],
   rules: null,
+  changes: [],
   discussions: [{ kind: "comment", id: "c", comment: said("hi") }],
   jobs: [
     job("build", "CI", "failure"),

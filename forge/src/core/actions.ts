@@ -1,10 +1,12 @@
 import type { CheckoutError, HandoffSubject } from "./checkout";
 import { controlled, numberLabel, repoKey, sameRepoHead } from "./model";
 import type {
+  ChangeKind,
   ControlledJob,
   Detail,
   Job,
   MergeMethod,
+  PrChange,
   PullRequest,
   RetryScope,
   WriteError,
@@ -29,6 +31,7 @@ export type Action =
       readonly parent: string | null;
     }
   | { readonly kind: "approve"; readonly pr: PullRequest }
+  | { readonly kind: "change"; readonly pr: PullRequest; readonly change: PrChange }
   | { readonly kind: "comment"; readonly pr: PullRequest; readonly body: string }
   /** Notification threads, by the forge's id. */
   | { readonly kind: "read"; readonly threads: readonly string[] }
@@ -101,6 +104,8 @@ export function actionId(action: Action): string {
       return `merge:${action.method}:${action.deleteBranch}`;
     case "retry":
       return `retry:${action.scope}:${action.job.id}`;
+    case "change":
+      return `change:${action.change.kind}`;
     case "cancel":
     case "play":
       return `${action.kind}:${action.job.id}`;
@@ -208,6 +213,26 @@ const METHOD_VERB: Readonly<Record<MergeMethod, string>> = {
   rebase: "Rebase",
 };
 
+function changeLabel(pr: PullRequest, change: PrChange, asking: boolean): string {
+  switch (change.kind) {
+    case "auto_merge":
+      return asking
+        ? `${METHOD_VERB[change.method]} into ${pr.base} once nothing blocks it?`
+        : "Merge when ready";
+    case "no_auto_merge":
+      return asking ? "Stop the auto-merge?" : "Stop auto-merge";
+    case "update_branch":
+      return asking ? `Merge ${pr.base} into ${pr.head.branch}?` : "Update branch";
+    case "ready":
+      return asking ? `Mark ${numberLabel(pr)} ready for review?` : "Mark ready";
+    case "draft":
+      return asking ? `Turn ${numberLabel(pr)} back into a draft?` : "Back to draft";
+    default:
+      change satisfies never;
+      throw new Error("unknown change");
+  }
+}
+
 /** What a button shows: its name, or its question once armed. */
 export function actionLabel(action: Action, asking: boolean): string {
   switch (action.kind) {
@@ -220,6 +245,8 @@ export function actionLabel(action: Action, asking: boolean): string {
     }
     case "approve":
       return asking ? `Approve ${numberLabel(action.pr)}?` : "Approve";
+    case "change":
+      return changeLabel(action.pr, action.change, asking);
     case "retry":
       if (action.scope === "failed") return asking ? "Re-run failed jobs?" : "Re-run failed";
       return asking ? `Re-run ${action.job.name}?` : "Re-run";
@@ -244,6 +271,7 @@ export function actionLabel(action: Action, asking: boolean): string {
 const RUNNING: Readonly<Record<Action["kind"], string>> = {
   merge: "Merging…",
   approve: "Approving…",
+  change: "Changing…",
   comment: "Sending…",
   read: "Marking read…",
   retry: "Re-running…",
@@ -252,7 +280,15 @@ const RUNNING: Readonly<Record<Action["kind"], string>> = {
   handoff: "Preparing…",
 };
 
-const DONE: Readonly<Record<Action["kind"], string>> = {
+const CHANGED: Readonly<Record<ChangeKind, string>> = {
+  auto_merge: "Merges when ready ✓",
+  no_auto_merge: "Auto-merge stopped ✓",
+  update_branch: "Update sent ✓",
+  ready: "Ready for review ✓",
+  draft: "Back to draft ✓",
+};
+
+const DONE: Readonly<Record<Exclude<Action["kind"], "change">, string>> = {
   merge: "Merged ✓",
   approve: "Approved ✓",
   comment: "Commented ✓",
@@ -263,8 +299,10 @@ const DONE: Readonly<Record<Action["kind"], string>> = {
   handoff: "Agent started ✓",
 };
 
-const doneText = (action: Action): string =>
-  action.kind === "handoff" && action.prompt === null ? "Checked out ✓" : DONE[action.kind];
+function doneText(action: Action): string {
+  if (action.kind === "change") return CHANGED[action.change.kind];
+  return action.kind === "handoff" && action.prompt === null ? "Checked out ✓" : DONE[action.kind];
+}
 
 export interface ActionStatus {
   readonly tone: "prompt" | "busy" | "done" | "error";
@@ -325,6 +363,8 @@ export interface Offers {
   readonly merge: MergeOffer | null;
   /** Not on your own PR, which the forge refuses. */
   readonly approve: boolean;
+  /** What the detail says the forge lets you change, in button order. */
+  readonly changes: readonly PrChange[];
   readonly comment: boolean;
   readonly read: boolean;
   readonly handoff: HandoffOffer | null;
@@ -334,6 +374,7 @@ export interface Offers {
 export const NO_OFFERS: Offers = {
   merge: null,
   approve: false,
+  changes: [],
   comment: false,
   read: false,
   handoff: null,
@@ -383,6 +424,11 @@ export function offers(target: Target | null, input: OfferInput): Offers {
             parent: stack.parent === null ? null : numberLabel(stack.parent),
           },
     approve: !pr.roles.includes("author"),
+    changes: (input.detail?.changes ?? []).flatMap((kind): PrChange[] => {
+      if (kind === "auto_merge") return method === undefined ? [] : [{ kind, method }];
+      // The base does not merge into a branch it conflicts with.
+      return kind === "update_branch" && pr.mergeable === "conflicts" ? [] : [{ kind }];
+    }),
     comment: true,
     read,
     handoff: handoffOffer({ kind: "pr", pr }, stack, input),

@@ -1,6 +1,7 @@
 import type { Action, ActionError } from "../core/actions";
 import { adapterFor } from "../core/forges/adapter";
 import type { Account, MergeMethod, PrKey, RepoRef } from "../core/model";
+import { err } from "../core/result";
 import type { Result } from "../core/result";
 import { toggleFold, withMergeMethod } from "../core/state";
 import { sharedForge } from "./forge";
@@ -32,6 +33,10 @@ export async function runAction(
     }
     case "approve":
       return adapter.approve(account, http, action.pr);
+    case "change":
+      return adapter.change === null
+        ? err({ kind: "local", message: `forge cannot do this on ${account.forge} yet` })
+        : adapter.change(account, http, action.pr, action.change);
     case "comment":
       return adapter.comment(account, http, action.pr, action.body);
     case "read":

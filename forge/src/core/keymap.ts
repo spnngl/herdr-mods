@@ -1,4 +1,5 @@
 import { err, ok } from "./result";
+import type { ChangeKind } from "./model";
 import type { Result } from "./result";
 
 /** Every command a key runs, as `forge.json`'s `"keys"` names it. */
@@ -21,6 +22,9 @@ export const COMMANDS = [
   "fold",
   "merge",
   "approve",
+  "auto_merge",
+  "update_branch",
+  "draft",
   "delete_branch",
   "comment",
   "read",
@@ -66,6 +70,9 @@ const PLACES: Readonly<Record<Command, readonly Place[]>> = {
   fold: MAIN,
   merge: MAIN,
   approve: MAIN,
+  auto_merge: MAIN,
+  update_branch: MAIN,
+  draft: MAIN,
   delete_branch: MAIN,
   comment: MAIN,
   read: MAIN,
@@ -99,6 +106,9 @@ export const DEFAULT_KEYS: Keys = {
   fold: ["z"],
   merge: ["m"],
   approve: ["a"],
+  auto_merge: ["M"],
+  update_branch: ["u"],
+  draft: ["D"],
   delete_branch: ["d"],
   comment: ["c"],
   read: ["x"],
@@ -110,6 +120,15 @@ export const DEFAULT_KEYS: Keys = {
   copy: ["c"],
   back: ["escape"],
   help: ["?"],
+};
+
+/** The command that sends each change: one key does a change and takes it back. */
+export const CHANGE_COMMAND: Readonly<Record<ChangeKind, Command>> = {
+  auto_merge: "auto_merge",
+  no_auto_merge: "auto_merge",
+  update_branch: "update_branch",
+  ready: "draft",
+  draft: "draft",
 };
 
 /** The modifiers a key name carries, in the order it writes them. */

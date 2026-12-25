@@ -22,7 +22,7 @@ import type { Action, ActionState, OfferInput } from "../src/core/actions";
 import { prOf, targetOf } from "../src/core/target";
 import type { Target } from "../src/core/target";
 import { MERGE_METHODS } from "../src/core/model";
-import type { CiState, ControlledJob, InboxItem, Job } from "../src/core/model";
+import type { CiState, ControlledJob, Detail, InboxItem, Job, PrChange } from "../src/core/model";
 import { err, ok } from "../src/core/result";
 import { NO_STACK } from "../src/core/stacks";
 import { EMPTY_STATE } from "../src/core/state";
@@ -66,6 +66,9 @@ const MERGE: Extract<Action, { kind: "merge" }> = {
   parent: null,
 };
 const APPROVE: Action = { kind: "approve", pr: pr(1) };
+const change = (of: PrChange): Action => ({ kind: "change", pr: pr(1), change: of });
+const AUTO = change({ kind: "auto_merge", method: "squash" });
+const UPDATE = change({ kind: "update_branch" });
 const COMMENT: Action = { kind: "comment", pr: pr(1), body: "hi" };
 const READ: Action = { kind: "read", threads: ["9"] };
 const RETRY: Extract<Action, { kind: "retry" }> = { kind: "retry", job: JOB, scope: "failed" };
@@ -123,7 +126,7 @@ const running = (action: Action, at = NOW): ActionState => ({
 });
 
 describe("press", () => {
-  test.each([MERGE, APPROVE, RETRY, CANCEL])(
+  test.each([MERGE, APPROVE, AUTO, UPDATE, RETRY, CANCEL])(
     "arms $kind first, runs it on the second press",
     (action) => {
       const first = press(IDLE, KEY, action, NOW);
@@ -169,7 +172,7 @@ describe("press", () => {
   test("never runs a confirmed action on its first press", () => {
     fc.assert(
       fc.property(
-        fc.constantFrom(MERGE, APPROVE, RETRY, CANCEL),
+        fc.constantFrom(MERGE, APPROVE, AUTO, UPDATE, RETRY, CANCEL),
         fc.integer({ min: 0, max: 10 * CONFIRM_MS }),
         (action, gap) => {
           const after = press(press(IDLE, KEY, action, NOW), KEY, action, NOW + gap);
@@ -269,12 +272,33 @@ describe("disarm and settle", () => {
 });
 
 describe("labels and status", () => {
+  test.each([
+    [
+      { kind: "auto_merge", method: "squash" },
+      "Merge when ready",
+      "Squash into main once nothing blocks it?",
+      "Merges when ready ✓",
+    ],
+    [{ kind: "no_auto_merge" }, "Stop auto-merge", "Stop the auto-merge?", "Auto-merge stopped ✓"],
+    [{ kind: "update_branch" }, "Update branch", "Merge main into feature?", "Update sent ✓"],
+    [{ kind: "ready" }, "Mark ready", "Mark #1 ready for review?", "Ready for review ✓"],
+    [{ kind: "draft" }, "Back to draft", "Turn #1 back into a draft?", "Back to draft ✓"],
+  ] satisfies [PrChange, string, string, string][])("the change %j", (of, label, asking, done) => {
+    const action = change(of);
+    expect(actionLabel(action, false)).toBe(label);
+    expect(actionLabel(action, true)).toBe(asking);
+    expect(actionStatus(running(action), KEY, NOW)?.text).toBe("Changing…");
+    expect(actionStatus({ kind: "done", target: KEY, action }, KEY, NOW)?.text).toBe(done);
+  });
+
   test("ids tell presses apart", () => {
     const actions: Action[] = [
       MERGE,
       { ...MERGE, method: "rebase" },
       { ...MERGE, deleteBranch: true },
       APPROVE,
+      AUTO,
+      UPDATE,
       COMMENT,
       READ,
       RETRY,
@@ -291,6 +315,8 @@ describe("labels and status", () => {
       "merge:rebase:false",
       "merge:squash:true",
       "approve",
+      "change:auto_merge",
+      "change:update_branch",
       "comment",
       "read",
       "retry:failed:check:3",
@@ -464,11 +490,21 @@ describe("targetOf", () => {
   });
 });
 
+const detail = (changes: Detail["changes"]): Detail => ({
+  body: null,
+  discussions: [],
+  jobs: [],
+  runs: [],
+  rules: null,
+  changes,
+});
+
 describe("offers", () => {
   test("no row offers nothing", () => {
     expect(offers(null, INPUT)).toEqual({
       merge: null,
       approve: false,
+      changes: [],
       comment: false,
       read: false,
       handoff: null,
@@ -485,6 +521,7 @@ describe("offers", () => {
     expect(offers(inbox, INPUT)).toEqual({
       merge: null,
       approve: false,
+      changes: [],
       comment: false,
       read: true,
       handoff: null,
@@ -502,6 +539,7 @@ describe("offers", () => {
     expect(offers(branch, INPUT)).toEqual({
       merge: null,
       approve: false,
+      changes: [],
       comment: false,
       read: false,
       handoff: { subject: { kind: "branch", branch: red }, stack: NO_STACK, prompts: ["fix_ci"] },
@@ -518,6 +556,7 @@ describe("offers", () => {
         parent: null,
       },
       approve: false,
+      changes: [],
       comment: true,
       read: false,
       handoff: {
@@ -526,6 +565,19 @@ describe("offers", () => {
         prompts: ["review"],
       },
     });
+  });
+
+  test("offers the changes the detail allows, with the merge method last used", () => {
+    const read = (fields: Parameters<typeof pr>[1], changes: Detail["changes"]) =>
+      offers(target(fields), { ...INPUT, detail: detail(changes) }).changes;
+    const all = ["auto_merge", "update_branch", "draft"] as const;
+    expect(read({ mergeMethods: ["squash"] }, all)).toEqual([
+      { kind: "auto_merge", method: "squash" },
+      { kind: "update_branch" },
+      { kind: "draft" },
+    ]);
+    expect(read({ mergeMethods: [], mergeable: "conflicts" }, all)).toEqual([{ kind: "draft" }]);
+    expect(offers(target(), INPUT).changes).toEqual([]);
   });
 
   test("someone else's PR offers approve", () => {

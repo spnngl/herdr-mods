@@ -81,6 +81,7 @@ function mr(iid: number, fields: Record<string, unknown> = {}) {
     approvedBy: { nodes: [] },
     reviewers: { nodes: [] },
     headPipeline: { status: "SUCCESS", path: "/group/sub/repo/-/pipelines/5" },
+    diffStatsSummary: null,
     ...fields,
   };
 }
@@ -182,6 +183,8 @@ describe("gitlab.list", () => {
       },
       roles: ["author"],
       mergeMethods: ["merge", "squash"],
+      autoMerge: false,
+      size: null,
       updatedAt: "2026-12-01T10:00:00Z",
       unread: 0,
     });
@@ -572,6 +575,8 @@ const PR: PullRequest = {
   ci: { kind: "none" },
   roles: [],
   mergeMethods: [],
+  autoMerge: false,
+  size: null,
   updatedAt: "2026-12-01T10:00:00Z",
   unread: 0,
 };
@@ -627,7 +632,6 @@ async function detailOf(
           ...project,
           mergeRequest: {
             description: "Body",
-            diffStatsSummary: null,
             discussions: { nodes: [] },
             headPipeline: null,
             ...fields,
@@ -659,12 +663,12 @@ describe("gitlab.detail", () => {
 
   test("reads the size of the diff", async () => {
     const diffStatsSummary = { additions: 37, deletions: 25, fileCount: 1 };
-    expect((await detailOf({ diffStatsSummary })).size).toEqual({
+    expect((await mapped({ diffStatsSummary })).size).toEqual({
       additions: 37,
       deletions: 25,
       files: 1,
     });
-    expect((await detailOf({})).size).toBeNull();
+    expect((await mapped({})).size).toBeNull();
   });
 
   test.each([
@@ -897,7 +901,7 @@ describe("gitlab.branchDetail", () => {
       }),
     );
     expect(await gitlab.branchDetail(gl, http, MAIN)).toEqual(
-      ok({ body: null, discussions: [], jobs: [], runs: [], size: null, rules: null }),
+      ok({ body: null, discussions: [], jobs: [], runs: [], rules: null, changes: [] }),
     );
   });
 

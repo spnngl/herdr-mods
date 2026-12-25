@@ -19,6 +19,10 @@ export const HELP: readonly (readonly [commands: readonly Command[], does: strin
   [["refresh"], "Refresh now (in a log: read it again)"],
   [["fold"], "Fold or unfold a stack"],
   [["merge", "approve"], "Merge, approve: press twice within 4 s"],
+  [
+    ["auto_merge", "update_branch", "draft"],
+    "Merge when ready, update the branch, draft or ready (press twice)",
+  ],
   [["delete_branch"], "Delete the branch after the merge"],
   [["comment"], "Comment (⌘/ctrl-enter sends)"],
   [["copy"], "In a log, copy it"],

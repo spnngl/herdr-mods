@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AccountIdSchema,
+  CHANGE_KINDS,
   CI_STATES,
   FORGE_KINDS,
   MERGE_METHODS,
@@ -73,6 +74,10 @@ const ListingSchema: z.ZodType<Listing> = z.object({
       ci: CiSchema,
       roles: z.array(z.enum(ROLES)),
       mergeMethods: z.array(z.enum(MERGE_METHODS)),
+      autoMerge: z.boolean(),
+      size: z
+        .object({ additions: z.number(), deletions: z.number(), files: z.number() })
+        .nullable(),
       updatedAt: z.string(),
       unread: z.number(),
     }),
@@ -173,10 +178,10 @@ const DetailSchema: z.ZodType<Detail> = z.object({
       firstAttempt: z.boolean(),
     }),
   ),
-  size: z.object({ additions: z.number(), deletions: z.number(), files: z.number() }).nullable(),
   rules: z
     .object({ checks: z.union([z.literal("all"), z.array(z.string())]), threads: z.boolean() })
     .nullable(),
+  changes: z.array(z.enum(CHANGE_KINDS)),
 });
 
 const entry = <V>(value: z.ZodType<V>) =>
