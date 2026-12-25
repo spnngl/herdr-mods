@@ -81,6 +81,7 @@ const walk = (value: unknown, visit: (key: string, text: string) => string, key 
 };
 
 const KEPT = ["id", "reason", "updated_at", "subject", "repository"];
+const SUBJECT_KEPT = ["title", "type", "url"];
 const isNotification = (url: string): boolean => url.includes("/notifications");
 const bodies = exchanges.map(({ request, response }) => {
   if (!isNotification(request.url) || !Array.isArray(response.body)) return response.body;
@@ -97,7 +98,14 @@ const bodies = exchanges.map(({ request, response }) => {
                       Object.entries(v).filter(([rk]) => rk === "full_name" || rk === "html_url"),
                     ),
                   ]
-                : [k, v],
+                : k === "subject" && typeof v === "object" && v !== null
+                  ? [
+                      k,
+                      Object.fromEntries(
+                        Object.entries(v).filter(([sk]) => SUBJECT_KEPT.includes(sk)),
+                      ),
+                    ]
+                  : [k, v],
             ),
         )
       : item,
@@ -163,7 +171,10 @@ const fixture = exchanges.map(({ request }, i) => ({
   response: { status: exchanges[i]?.response.status, body: walk(bodies[i], scrub) },
 }));
 
-await Bun.write(OUT, `${JSON.stringify(fixture, null, 2)}\n`);
+const text = JSON.stringify(fixture, null, 2);
+const left = [...repos.keys()].filter((name) => text.toLowerCase().includes(name));
+if (left.length > 0) throw new Error(`not scrubbed, nothing written: ${left.join(", ")}`);
+await Bun.write(OUT, `${text}\n`);
 console.log(
   `${exchanges.length} exchanges, ${listing.value.prs.length} PRs, ${listing.value.inbox.length} inbox items → ${OUT.pathname}`,
 );

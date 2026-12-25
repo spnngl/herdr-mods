@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { MERGE_METHODS, ROLES, branchKey, openedAt, prKey } from "../model";
+import { CHANGE_KINDS, MERGE_METHODS, ROLES, branchKey, openedAt, prKey } from "../model";
 import type {
+  ChangeKind,
   PrRef,
   Account,
   BranchCi,
@@ -22,6 +23,7 @@ import type {
   PrKey,
   PrState,
   PastRun,
+  PrChange,
   PullRequest,
   RepoRef,
   Review,
@@ -88,7 +90,8 @@ const PR_FIELDS = `      id number title url isDraft updatedAt
       repository { nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }
       headRepository { nameWithOwner }
       headRefName headRefOid baseRefName
-      reviewDecision mergeable mergeStateStatus
+      reviewDecision mergeable mergeStateStatus autoMergeRequest { enabledAt }
+      additions deletions changedFiles
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
 
 const STATES_QUERY = `query($ids: [ID!]!) {
@@ -165,7 +168,8 @@ const RULE_FIELDS = `refUpdateRule { requiredStatusCheckContexts requiresConvers
 const DETAIL_QUERY = `query($id: ID!) {
   node(id: $id) {
     ... on PullRequest {
-      body additions deletions changedFiles
+      body isDraft
+      viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerCanUpdateBranch viewerCanUpdate
       baseRef {
         ${RULE_FIELDS}
       }
@@ -218,6 +222,10 @@ const PrNodeSchema = z.object({
   reviewDecision: z.string().nullable(),
   mergeable: z.string(),
   mergeStateStatus: z.string(),
+  autoMergeRequest: z.object({}).nullable(),
+  additions: z.number(),
+  deletions: z.number(),
+  changedFiles: z.number(),
   commits: z.object({
     nodes: z.array(
       z.object({
@@ -393,9 +401,11 @@ const DetailSchema = z.object({
   node: z
     .object({
       body: z.string(),
-      additions: z.number().int(),
-      deletions: z.number().int(),
-      changedFiles: z.number().int(),
+      isDraft: z.boolean(),
+      viewerCanEnableAutoMerge: z.boolean(),
+      viewerCanDisableAutoMerge: z.boolean(),
+      viewerCanUpdateBranch: z.boolean(),
+      viewerCanUpdate: z.boolean(),
       // A base branch deleted since.
       baseRef: BaseRefSchema.nullable(),
       comments: z.object({ nodes: z.array(CommentSchema.extend({ id: z.string() })) }),
@@ -564,6 +574,8 @@ function toPullRequest(account: Account, node: PrNode, roles: ReadonlySet<Role>)
     ci: toCi(node.commits.nodes[0]?.commit.statusCheckRollup, `${node.url}/checks`),
     roles: ROLES.filter((role) => roles.has(role)),
     mergeMethods: MERGE_METHODS.filter((method) => allowed[method]),
+    autoMerge: node.autoMergeRequest !== null,
+    size: { additions: node.additions, deletions: node.deletions, files: node.changedFiles },
     updatedAt: node.updatedAt,
     unread: 0,
   };
@@ -1038,6 +1050,17 @@ function toRules(base: z.infer<typeof BaseRefSchema> | null): MergeRules | null 
   };
 }
 
+function toChanges(node: NonNullable<z.infer<typeof DetailSchema>["node"]>): ChangeKind[] {
+  const allowed: Readonly<Record<ChangeKind, boolean>> = {
+    auto_merge: node.viewerCanEnableAutoMerge,
+    no_auto_merge: node.viewerCanDisableAutoMerge,
+    update_branch: node.viewerCanUpdateBranch,
+    ready: node.viewerCanUpdate && node.isDraft,
+    draft: node.viewerCanUpdate && !node.isDraft,
+  };
+  return CHANGE_KINDS.filter((kind) => allowed[kind]);
+}
+
 async function detail(
   account: Account,
   http: Http,
@@ -1053,8 +1076,8 @@ async function detail(
     discussions: toDiscussions(node),
     jobs: commit === undefined ? [] : toJobs(account, commit, `${pr.url}/checks`),
     runs: commit === undefined ? [] : originsOf(commit),
-    size: { additions: node.additions, deletions: node.deletions, files: node.changedFiles },
     rules: toRules(node.baseRef),
+    changes: toChanges(node),
   });
 }
 
@@ -1079,8 +1102,8 @@ async function branchDetail(
     discussions: [],
     jobs: toJobs(account, target, target.url),
     runs: originsOf(target),
-    size: null,
     rules: null,
+    changes: [],
   });
 }
 
@@ -1172,6 +1195,68 @@ async function merge(
   return err({ kind: "branch_kept", error: deleted.error });
 }
 
+const GRAPHQL_METHOD: Readonly<Record<MergeMethod, string>> = {
+  merge: "MERGE",
+  squash: "SQUASH",
+  rebase: "REBASE",
+};
+
+/** The mutation of `change`, at the head the mod saw where GitHub takes one. */
+function mutationOf(
+  { id, head }: PullRequest,
+  change: PrChange,
+): { readonly query: string; readonly variables: Readonly<Record<string, string>> } {
+  switch (change.kind) {
+    case "auto_merge":
+      return {
+        query: `mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!) {
+  enablePullRequestAutoMerge(
+    input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method }
+  ) { clientMutationId }
+}`,
+        variables: { id, sha: head.sha, method: GRAPHQL_METHOD[change.method] },
+      };
+    case "no_auto_merge":
+      return {
+        query: `mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId }
+}`,
+        variables: { id },
+      };
+    case "update_branch":
+      // A merge, not a rebase: it rewrites no commit that a clone may have.
+      return {
+        query: `mutation($id: ID!, $sha: GitObjectID!) {
+  updatePullRequestBranch(
+    input: { pullRequestId: $id, expectedHeadOid: $sha, updateMethod: MERGE }
+  ) { clientMutationId }
+}`,
+        variables: { id, sha: head.sha },
+      };
+    case "ready":
+      return {
+        query: `mutation($id: ID!) {
+  markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId }
+}`,
+        variables: { id },
+      };
+    case "draft":
+      return {
+        query: `mutation($id: ID!) {
+  convertPullRequestToDraft(input: { pullRequestId: $id }) { clientMutationId }
+}`,
+        variables: { id },
+      };
+    default:
+      change satisfies never;
+      throw new Error("unknown change");
+  }
+}
+
+// `null` when refused, or for a PR GitHub no longer finds, whose error
+// `graphqlCall` leaves out.
+const ChangedSchema = z.record(z.string(), z.object({}).nullable());
+
 const runApi = (account: Account, job: ControlledJob): string =>
   `${repoApi(account, job.control.repo)}/actions`;
 
@@ -1243,6 +1328,15 @@ export function createGithub(now: () => number): Adapter {
           body,
         },
       );
+    },
+    async change(account, http, pr, change) {
+      const { query, variables } = mutationOf(pr, change);
+      const sent = await graphql(account, http, query, variables, ChangedSchema);
+      if (!sent.ok) return sent;
+      if (Object.values(sent.value).includes(null))
+        return err({ kind: "http", status: 404, message: "the PR is gone" });
+      forgetRepo(account, pr.repo);
+      return ok(undefined);
     },
     markRead: async (account, http, threads) =>
       sendEach(

@@ -299,7 +299,14 @@ describe("a run's row", () => {
 
   test("has a card that counts its own jobs", () => {
     const jobs = [job(1, 1, "failure"), job(2, 1, "success"), job(3, 2, "failure")];
-    const detail = { body: null, discussions: [], jobs, runs: [], size: null, rules: null };
+    const detail = {
+      body: null,
+      discussions: [],
+      jobs,
+      runs: [],
+      rules: null,
+      changes: [],
+    };
     expect(cardView(rowOf({}), null, detail, NO_HISTORY, NOW)).toEqual({
       ref: "org/repo",
       title: "#1 Title 1",

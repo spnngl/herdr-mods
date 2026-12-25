@@ -3,7 +3,7 @@ import type { Context, Element } from "gpui-kit";
 import { Textarea, h_flex, v_flex } from "gpui-base";
 import type { TextareaState, Theme } from "gpui-base";
 import { JOB_ORDER, actionId, actionLabel, handoffId, mergeAction } from "../core/actions";
-import { keyHint } from "../core/keymap";
+import { CHANGE_COMMAND, keyHint } from "../core/keymap";
 import type { Keys } from "../core/keymap";
 import type { Action, ActionStatus, HandoffOffer, JobActions, Offers } from "../core/actions";
 import { PROMPT_LABEL } from "../core/prompts";
@@ -154,6 +154,17 @@ export function actionBar(
         ),
       );
   }
+  if (pr !== null)
+    for (const change of offers.changes)
+      buttons.push(
+        actionButton(
+          { kind: "change", pr, change },
+          keyHint(keys, CHANGE_COMMAND[change.kind]),
+          armed,
+          handlers,
+          t,
+        ),
+      );
   if (offers.read)
     buttons.push(
       actionButton(

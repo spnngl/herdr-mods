@@ -78,17 +78,14 @@ const PullSchema = z.object({
   }),
   base: z.object({ ref: z.string(), repo: MergeOptionsSchema }),
   requested_reviewers: z.array(UserSchema).nullable().catch(null),
-});
-type Pull = z.infer<typeof PullSchema>;
-
-/** One PR read alone; an older Forgejo does not count its lines. */
-const OnePullSchema = PullSchema.extend({
+  // Missing in a list of PRs, and from an older Forgejo.
   additions: z.number().nullish(),
   deletions: z.number().nullish(),
   changed_files: z.number().nullish(),
 });
+type Pull = z.infer<typeof PullSchema>;
 
-function toSize(pull: z.infer<typeof OnePullSchema>): DiffSize | null {
+function toSize(pull: Pull): DiffSize | null {
   const { additions, deletions, changed_files: files } = pull;
   if (typeof additions !== "number" || typeof deletions !== "number" || typeof files !== "number")
     return null;
@@ -268,6 +265,8 @@ function toPullRequest(
     ci: extra.ci,
     roles: ROLES.filter((role) => extra.roles.has(role)),
     mergeMethods: mergeMethods(pull),
+    autoMerge: false,
+    size: toSize(pull),
     updatedAt: pull.updated_at,
     unread: 0,
   };
@@ -549,7 +548,7 @@ export function createForgejo(now: () => number): Adapter {
     async detail(account, http, pr) {
       const api = `${repoApi(account, pr.repo.path)}/pulls/${pr.number}`;
       const [pull, comments, reviews, combined] = await Promise.all([
-        get(http, api, OnePullSchema),
+        get(http, api, PullSchema),
         get(
           http,
           `${repoApi(account, pr.repo.path)}/issues/${pr.number}/comments`,
@@ -599,13 +598,14 @@ export function createForgejo(now: () => number): Adapter {
         discussions: sorted(discussions, (a, b) => byTime(openedAt(a), openedAt(b))),
         jobs: toJobs(combined.value, pr.url),
         runs: [],
-        size: toSize(pull.value),
         // Only a repo's admins can read its branch protection.
         rules: null,
+        changes: [],
       });
     },
     runs: null,
     pastRuns: null,
+    change: null,
     async branchDetail(account, http, ref) {
       const combined = await get(
         http,
@@ -621,8 +621,8 @@ export function createForgejo(now: () => number): Adapter {
         discussions: [],
         jobs: toJobs(combined.value, url),
         runs: [],
-        size: null,
         rules: null,
+        changes: [],
       });
     },
     // Statuses are all forge knows of Forgejo CI: their pages show the logs.

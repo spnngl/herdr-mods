@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { github } from "../src/core/forges/github";
 import { prKey } from "../src/core/model";
-import type { ControlledJob, PullRequest } from "../src/core/model";
+import type { ControlledJob, PrChange, PullRequest } from "../src/core/model";
 import type { Http, HttpRequest, HttpResponse } from "../src/core/ports";
 import { err, ok } from "../src/core/result";
 import { account } from "./accounts";
@@ -29,6 +29,8 @@ const PR: PullRequest = {
   ci: { kind: "none" },
   roles: [],
   mergeMethods: ["squash"],
+  autoMerge: false,
+  size: null,
   updatedAt: "2026-12-01T10:00:00Z",
   unread: 0,
 };
@@ -115,6 +117,47 @@ describe("merge", () => {
         kind: "branch_kept",
         error: { kind: "http", status: 403, message: "Resource not accessible" },
       }),
+    );
+  });
+});
+
+describe("change", () => {
+  const done = { status: 200, text: JSON.stringify({ data: { m: { clientMutationId: null } } }) };
+
+  test.each([
+    [
+      { kind: "auto_merge", method: "squash" },
+      "enablePullRequestAutoMerge",
+      { id: "PR_7", sha: "abc", method: "SQUASH" },
+    ],
+    [{ kind: "no_auto_merge" }, "disablePullRequestAutoMerge", { id: "PR_7" }],
+    [{ kind: "update_branch" }, "updatePullRequestBranch", { id: "PR_7", sha: "abc" }],
+    [{ kind: "ready" }, "markPullRequestReadyForReview", { id: "PR_7" }],
+    [{ kind: "draft" }, "convertPullRequestToDraft", { id: "PR_7" }],
+  ] satisfies [PrChange, string, Record<string, string>][])(
+    "%j sends %s",
+    async (change, mutation, variables) => {
+      const { http, asked, bodies } = server(done);
+      expect(await github.change?.(gh, http, PR, change)).toEqual(ok(undefined));
+      expect(asked()).toEqual([`POST ${API}/graphql`]);
+      expect(bodies()).toEqual([{ query: expect.stringContaining(`${mutation}(`), variables }]);
+    },
+  );
+
+  test("a refusal carries GitHub's message", async () => {
+    const message = "Pull request is in clean status";
+    const refused = { data: { m: null }, errors: [{ type: "UNPROCESSABLE", message }] };
+    const { http } = server({ status: 200, text: JSON.stringify(refused) });
+    expect(await github.change?.(gh, http, PR, { kind: "ready" })).toEqual(
+      err({ kind: "http", status: 200, message }),
+    );
+  });
+
+  test("a PR GitHub no longer finds is no success", async () => {
+    const gone = { data: { m: null }, errors: [{ type: "NOT_FOUND", message: "no" }] };
+    const { http } = server({ status: 200, text: JSON.stringify(gone) });
+    expect(await github.change?.(gh, http, PR, { kind: "ready" })).toEqual(
+      err({ kind: "http", status: 404, message: "the PR is gone" }),
     );
   });
 });

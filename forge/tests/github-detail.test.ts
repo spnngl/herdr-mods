@@ -28,6 +28,8 @@ const PR: PullRequest = {
   ci: { kind: "none" },
   roles: [],
   mergeMethods: [],
+  autoMerge: false,
+  size: null,
   updatedAt: "2026-12-01T10:00:00Z",
   unread: 0,
 };
@@ -109,6 +111,7 @@ interface Node {
   readonly threads?: readonly unknown[];
   readonly commit?: unknown;
   readonly baseRef?: unknown;
+  readonly viewer?: Readonly<Record<string, boolean>>;
 }
 
 const detailAnswer = ({
@@ -118,14 +121,18 @@ const detailAnswer = ({
   threads = [],
   commit,
   baseRef = null,
+  viewer = {},
 }: Node) =>
   json({
     data: {
       node: {
         body,
-        additions: 5,
-        deletions: 1,
-        changedFiles: 2,
+        isDraft: false,
+        viewerCanEnableAutoMerge: false,
+        viewerCanDisableAutoMerge: false,
+        viewerCanUpdateBranch: false,
+        viewerCanUpdate: true,
+        ...viewer,
         baseRef,
         comments: { nodes: comments },
         reviews: { nodes: reviews },
@@ -198,6 +205,20 @@ describe("detail", () => {
     expect(detail).toMatchObject(ok({ rules }));
   });
 
+  test.each([
+    [{}, ["draft"]],
+    [{ isDraft: true }, ["ready"]],
+    [{ viewerCanUpdate: false }, []],
+    [
+      { viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true },
+      ["auto_merge", "update_branch", "draft"],
+    ],
+    [{ viewerCanDisableAutoMerge: true }, ["no_auto_merge", "draft"]],
+  ])("with %j it offers %j", async (viewer, changes) => {
+    const read = await github.detail(gh, server(detailAnswer({ viewer })).http, PR);
+    expect(read).toMatchObject(ok({ changes }));
+  });
+
   test("maps the body and the conversation, oldest first", async () => {
     const answer = detailAnswer({
       body: "Hello",
@@ -226,7 +247,7 @@ describe("detail", () => {
     expect(await github.detail(gh, server(answer).http, PR)).toEqual(
       ok({
         body: "Hello",
-        size: { additions: 5, deletions: 1, files: 2 },
+        changes: ["draft"],
         rules: null,
         jobs: [],
         runs: [],

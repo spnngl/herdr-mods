@@ -14,6 +14,7 @@ import type {
   PrKey,
   PrState,
   PastRun,
+  PrChange,
   PullRequest,
   RetryScope,
   Role,
@@ -114,6 +115,15 @@ export interface Adapter {
     pr: PullRequest,
     body: string,
   ): Promise<Result<void, ForgeError>>;
+  /** Sends a change the PR's detail offers. `null` where forge has none yet. */
+  readonly change:
+    | ((
+        account: Account,
+        http: Http,
+        pr: PullRequest,
+        change: PrChange,
+      ) => Promise<Result<void, ForgeError>>)
+    | null;
   /** Marks notification threads read, all at once; fails with the first error. */
   markRead(
     account: Account,

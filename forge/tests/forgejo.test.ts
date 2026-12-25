@@ -279,9 +279,22 @@ describe("list", () => {
       ci: { kind: "known", state: "success", url: `${WEB}/org/repo/pulls/1` },
       roles: ["author"],
       mergeMethods: ["merge", "squash", "rebase"],
+      autoMerge: false,
+      size: null,
       updatedAt: UPDATED,
       unread: 0,
     });
+  });
+
+  test("reads the size of the diff where Forgejo counts it", async () => {
+    const counted = { additions: 5, deletions: 1, changed_files: 2 };
+    expect((await onlyPr(withPull(counted))).size).toEqual({
+      additions: 5,
+      deletions: 1,
+      files: 2,
+    });
+    for (const missing of ["additions", "deletions", "changed_files"])
+      expect((await onlyPr(withPull({ ...counted, [missing]: null }))).size).toBeNull();
   });
 
   test("asks each role's search for open PRs, then the PR, its reviews and statuses", async () => {
@@ -801,9 +814,9 @@ describe("branches", () => {
     expect(await adapter.branchDetail(fj, http, { repo: REPO, branch: "main" })).toEqual(
       ok({
         body: null,
-        size: null,
         runs: [],
         rules: null,
+        changes: [],
         discussions: [],
         jobs: [
           {
@@ -825,7 +838,7 @@ describe("branches", () => {
     forge.status["org/repo@main"] = combined("", null, "cafe");
     const { adapter, http } = fake(forge);
     expect(await adapter.branchDetail(fj, http, { repo: REPO, branch: "main" })).toEqual(
-      ok({ body: null, discussions: [], jobs: [], runs: [], size: null, rules: null }),
+      ok({ body: null, discussions: [], jobs: [], runs: [], rules: null, changes: [] }),
     );
   });
 
@@ -914,9 +927,9 @@ describe("detail", () => {
     expect(await adapter.detail(fj, http, PR)).toEqual(
       ok({
         body: "Body 1",
-        size: null,
         runs: [],
         rules: null,
+        changes: [],
         discussions: [
           {
             kind: "review",

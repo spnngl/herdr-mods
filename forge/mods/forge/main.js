@@ -6257,6 +6257,13 @@ var prRef = ({ key, id, number, forge, repo, title }) => ({
 var numberLabel = (pr) => `${pr.forge === "gitlab" ? "!" : "#"}${pr.number}`;
 var controlled = (job) => job.control.kind !== "external";
 var openedAt = (item) => item.kind === "thread" ? item.comments[0].createdAt : item.comment.createdAt;
+var CHANGE_KINDS = [
+  "auto_merge",
+  "no_auto_merge",
+  "update_branch",
+  "ready",
+  "draft"
+];
 var byCiRank = (a, b) => CI_RANK[a] - CI_RANK[b];
 function rollupCi(states) {
   let worst = null;
@@ -6969,6 +6976,8 @@ function prRows(section, prs, cx) {
     ci: ciState(pr.ci),
     review: pr.review,
     conflicts: pr.mergeable === "conflicts",
+    autoMerge: pr.autoMerge,
+    lines: pr.size === null ? null : `+${pr.size.additions} −${pr.size.deletions}`,
     unread: pr.unread,
     age: age(pr.updatedAt, cx.now),
     url: pr.url,
@@ -7413,6 +7422,8 @@ function actionId(action) {
       return `merge:${action.method}:${action.deleteBranch}`;
     case "retry":
       return `retry:${action.scope}:${action.job.id}`;
+    case "change":
+      return `change:${action.change.kind}`;
     case "cancel":
     case "play":
       return `${action.kind}:${action.job.id}`;
@@ -7487,6 +7498,22 @@ var METHOD_VERB = {
   squash: "Squash",
   rebase: "Rebase"
 };
+function changeLabel(pr, change, asking) {
+  switch (change.kind) {
+    case "auto_merge":
+      return asking ? `${METHOD_VERB[change.method]} into ${pr.base} once nothing blocks it?` : "Merge when ready";
+    case "no_auto_merge":
+      return asking ? "Stop the auto-merge?" : "Stop auto-merge";
+    case "update_branch":
+      return asking ? `Merge ${pr.base} into ${pr.head.branch}?` : "Update branch";
+    case "ready":
+      return asking ? `Mark ${numberLabel(pr)} ready for review?` : "Mark ready";
+    case "draft":
+      return asking ? `Turn ${numberLabel(pr)} back into a draft?` : "Back to draft";
+    default:
+      throw new Error("unknown change");
+  }
+}
 function actionLabel(action, asking) {
   switch (action.kind) {
     case "merge": {
@@ -7499,6 +7526,8 @@ function actionLabel(action, asking) {
     }
     case "approve":
       return asking ? `Approve ${numberLabel(action.pr)}?` : "Approve";
+    case "change":
+      return changeLabel(action.pr, action.change, asking);
     case "retry":
       if (action.scope === "failed")
         return asking ? "Re-run failed jobs?" : "Re-run failed";
@@ -7522,12 +7551,20 @@ function actionLabel(action, asking) {
 var RUNNING = {
   merge: "Merging…",
   approve: "Approving…",
+  change: "Changing…",
   comment: "Sending…",
   read: "Marking read…",
   retry: "Re-running…",
   cancel: "Canceling…",
   play: "Starting…",
   handoff: "Preparing…"
+};
+var CHANGED = {
+  auto_merge: "Merges when ready ✓",
+  no_auto_merge: "Auto-merge stopped ✓",
+  update_branch: "Update sent ✓",
+  ready: "Ready for review ✓",
+  draft: "Back to draft ✓"
 };
 var DONE = {
   merge: "Merged ✓",
@@ -7539,7 +7576,11 @@ var DONE = {
   play: "Started ✓",
   handoff: "Agent started ✓"
 };
-var doneText = (action) => action.kind === "handoff" && action.prompt === null ? "Checked out ✓" : DONE[action.kind];
+function doneText(action) {
+  if (action.kind === "change")
+    return CHANGED[action.change.kind];
+  return action.kind === "handoff" && action.prompt === null ? "Checked out ✓" : DONE[action.kind];
+}
 function actionStatus(state, target, now) {
   if (state.kind === "running" && state.target !== target && now < state.until)
     return { tone: "busy", text: "Another write is running…" };
@@ -7562,6 +7603,7 @@ var mergeAction = (pr, offer, method, deleteBranch) => ({ kind: "merge", pr, met
 var NO_OFFERS = {
   merge: null,
   approve: false,
+  changes: [],
   comment: false,
   read: false,
   handoff: null
@@ -7595,6 +7637,11 @@ function offers(target, input) {
       parent: stack.parent === null ? null : numberLabel(stack.parent)
     },
     approve: !pr.roles.includes("author"),
+    changes: (input.detail?.changes ?? []).flatMap((kind) => {
+      if (kind === "auto_merge")
+        return method === undefined ? [] : [{ kind, method }];
+      return kind === "update_branch" && pr.mergeable === "conflicts" ? [] : [{ kind }];
+    }),
     comment: true,
     read,
     handoff: handoffOffer({ kind: "pr", pr }, stack, input)
@@ -7686,7 +7733,7 @@ function prLines(pr, detail, restack, past, now) {
   const comments = detail?.discussions.length ?? 0;
   const facts = [
     ...pr.review === "none" ? [] : [REVIEW_TEXT[pr.review]],
-    ...detail === null || detail.size === null ? [] : [sizeText(detail.size)],
+    ...pr.size === null ? [] : [sizeText(pr.size)],
     ...comments === 0 ? [] : [comments === 1 ? "1 comment" : `${comments} comments`]
   ];
   return [
@@ -8092,181 +8139,6 @@ function move(rows, selection, delta) {
   return to === undefined ? NO_SELECTION : { id: to.id, index };
 }
 
-// src/core/keys.ts
-var backStep = (state) => {
-  if (state.help)
-    return "close_help";
-  if (state.actions.kind === "armed")
-    return "disarm";
-  if (state.menu !== null)
-    return "close_menu";
-  if (state.composing)
-    return "blur_comment";
-  if (state.log !== null)
-    return "close_log";
-  if (state.focus === "detail")
-    return "leave_detail";
-  if (state.typing || state.filtered)
-    return "clear_filter";
-  return state.closes ? "close" : "show_list";
-};
-var is = (state, command, key) => state.keys[command].includes(key);
-var types = (key) => key.length === 1 || key === "space" || key === "backspace" || key === "delete";
-var moveBy = (key, state) => {
-  if (is(state, "up", key))
-    return -1;
-  if (is(state, "down", key))
-    return 1;
-  if (is(state, "half_up", key))
-    return -state.halfPage;
-  if (is(state, "half_down", key))
-    return state.halfPage;
-  if (is(state, "top", key))
-    return Number.NEGATIVE_INFINITY;
-  if (is(state, "bottom", key))
-    return Number.POSITIVE_INFINITY;
-  return null;
-};
-var digit = (key) => key.length === 1 ? Number(key) - 1 : -1;
-var clamp = (index, delta, size) => Math.min(Math.max(index + delta, 0), size - 1);
-var jobKey = (key, job, state) => {
-  const kind = JOB_ORDER.find((command) => is(state, command, key));
-  if (state.target === null || kind === undefined)
-    return null;
-  const action = jobActions(job)[kind];
-  return action === null ? "used" : { kind: "press", action };
-};
-var menuKey = (key, at, state) => {
-  const prompts = state.offered.handoff?.prompts ?? [];
-  if (prompts.length === 0)
-    return null;
-  const delta = moveBy(key, state);
-  if (delta !== null)
-    return { kind: "menu", at: clamp(at, delta, prompts.length) };
-  const index = is(state, "open", key) ? at : digit(key);
-  const prompt = prompts[index];
-  if (prompt !== undefined)
-    return { kind: "handoff", prompt, at: index };
-  return /^[0-9]$/.test(key) ? "used" : null;
-};
-var logKey = (key, log, state) => {
-  if (is(state, "copy", key) && log.copy !== null)
-    return { kind: "copy", text: log.copy };
-  if (is(state, "browser", key))
-    return { kind: "open", url: log.job.url };
-  if (is(state, "refresh", key))
-    return { kind: "reload_log" };
-  if (is(state, "left", key))
-    return { kind: "back", step: "close_log" };
-  return jobKey(key, log.job, state);
-};
-var detailKey = (key, selected, state) => {
-  const { jobs } = state;
-  const at = jobs.findIndex((job) => job.id === state.cursor);
-  const cursor = jobs[at] ?? null;
-  const delta = moveBy(key, state);
-  if (delta !== null)
-    return { kind: "cursor", id: jobs[clamp(at, delta, jobs.length)]?.id ?? null };
-  if (is(state, "open", key) && cursor !== null)
-    return { kind: "pick_job", job: cursor };
-  if (is(state, "browser", key))
-    return { kind: "open", url: cursor?.url ?? selected.url };
-  const job = state.fetched.find((fetched) => fetched.id === cursor?.id);
-  return job === undefined ? null : jobKey(key, job, state);
-};
-var actionKey = (key, state) => {
-  const { target, offered, actions } = state;
-  if (target === null)
-    return null;
-  const pr = prOf(target);
-  const { merge, handoff } = offered;
-  if (is(state, "approve", key) && pr !== null && offered.approve)
-    return { kind: "press", action: { kind: "approve", pr } };
-  if (is(state, "merge", key) && pr !== null && merge !== null) {
-    const armed = actions.kind === "armed" && actions.target === target.key && actions.action.kind === "merge" ? actions.action.method : null;
-    return {
-      kind: "press",
-      action: mergeAction(pr, merge, armed ?? merge.method, state.deleteBranch)
-    };
-  }
-  if (is(state, "checkout", key) && handoff !== null)
-    return { kind: "handoff", prompt: null, at: null };
-  if (is(state, "agent", key) && (handoff?.prompts.length ?? 0) > 0)
-    return { kind: "menu", at: state.menu === null ? 0 : null };
-  if (is(state, "delete_branch", key) && merge?.canDeleteBranch === true)
-    return { kind: "delete_branch" };
-  if (is(state, "read", key) && offered.read)
-    return { kind: "press", action: { kind: "read", threads: target.unread } };
-  if (is(state, "comment", key) && offered.comment)
-    return { kind: "comment" };
-  return null;
-};
-var listKey = (key, state) => {
-  if (state.composing)
-    return null;
-  if (state.typing) {
-    if (is(state, "up", key))
-      return { kind: "move", delta: -1 };
-    return is(state, "down", key) ? { kind: "move", delta: 1 } : null;
-  }
-  const delta = moveBy(key, state);
-  if (delta !== null)
-    return { kind: "move", delta };
-  const { selected } = state;
-  const leaving = is(state, "left", key) || is(state, "switch", key);
-  if (leaving && state.focus === "detail")
-    return { kind: "back", step: "leave_detail" };
-  if (is(state, "left", key))
-    return { kind: "back", step: "show_list" };
-  const entering = is(state, "right", key) || is(state, "switch", key);
-  if (entering && selected !== null && selected.kind !== "inbox")
-    return { kind: "enter_detail" };
-  if (is(state, "open", key))
-    return { kind: "open_detail" };
-  if (is(state, "browser", key) && selected !== null)
-    return { kind: "open", url: selected.url };
-  const space = selected === null || selected.kind === "inbox" ? undefined : selected.spaces[0];
-  if (is(state, "space", key) && space !== undefined)
-    return { kind: "space", id: space.id };
-  if (is(state, "refresh", key))
-    return { kind: "refresh" };
-  const stack = selected?.kind === "pr" ? selected.stack : null;
-  if (is(state, "fold", key) && stack !== null && stack.rootRow !== null)
-    return { kind: "fold", root: stack.root, row: stack.rootRow };
-  if (is(state, "filter", key))
-    return { kind: "filter" };
-  if (is(state, "view", key))
-    return { kind: "view" };
-  if (key === "0")
-    return { kind: "accounts", index: null };
-  const index = digit(key);
-  if (index >= 0 && index < state.accounts)
-    return { kind: "accounts", index };
-  return null;
-};
-var keyCommand = (key, state) => {
-  const typing = state.typing || state.composing;
-  const typed = typing && types(key);
-  if (!typed && is(state, "back", key))
-    return { kind: "back", step: backStep(state) };
-  if (state.help)
-    return is(state, "help", key) ? { kind: "help" } : "used";
-  if (typed)
-    return null;
-  if (is(state, "help", key) && !typing)
-    return { kind: "help" };
-  if (state.log !== null)
-    return typing ? null : logKey(key, state.log, state);
-  if (typing)
-    return listKey(key, state);
-  const menu = state.menu === null ? null : menuKey(key, state.menu, state);
-  if (menu !== null)
-    return menu;
-  const { selected } = state;
-  const inDetail = state.focus === "detail" && selected !== null ? detailKey(key, selected, state) : null;
-  return inDetail ?? actionKey(key, state) ?? listKey(key, state);
-};
-
 // src/core/keymap.ts
 var COMMANDS = [
   "up",
@@ -8287,6 +8159,9 @@ var COMMANDS = [
   "fold",
   "merge",
   "approve",
+  "auto_merge",
+  "update_branch",
+  "draft",
   "delete_branch",
   "comment",
   "read",
@@ -8320,6 +8195,9 @@ var PLACES = {
   fold: MAIN,
   merge: MAIN,
   approve: MAIN,
+  auto_merge: MAIN,
+  update_branch: MAIN,
+  draft: MAIN,
   delete_branch: MAIN,
   comment: MAIN,
   read: MAIN,
@@ -8351,6 +8229,9 @@ var DEFAULT_KEYS = {
   fold: ["z"],
   merge: ["m"],
   approve: ["a"],
+  auto_merge: ["M"],
+  update_branch: ["u"],
+  draft: ["D"],
   delete_branch: ["d"],
   comment: ["c"],
   read: ["x"],
@@ -8362,6 +8243,13 @@ var DEFAULT_KEYS = {
   copy: ["c"],
   back: ["escape"],
   help: ["?"]
+};
+var CHANGE_COMMAND = {
+  auto_merge: "auto_merge",
+  no_auto_merge: "auto_merge",
+  update_branch: "update_branch",
+  ready: "draft",
+  draft: "draft"
 };
 var MODIFIERS = ["ctrl", "alt", "shift", "cmd"];
 var NAMED = new Set([
@@ -8473,6 +8361,184 @@ function resolveKeys(overrides) {
   const unique = [...new Set(problems)];
   return unique.length === 0 ? ok(resolved) : err(unique);
 }
+
+// src/core/keys.ts
+var backStep = (state) => {
+  if (state.help)
+    return "close_help";
+  if (state.actions.kind === "armed")
+    return "disarm";
+  if (state.menu !== null)
+    return "close_menu";
+  if (state.composing)
+    return "blur_comment";
+  if (state.log !== null)
+    return "close_log";
+  if (state.focus === "detail")
+    return "leave_detail";
+  if (state.typing || state.filtered)
+    return "clear_filter";
+  return state.closes ? "close" : "show_list";
+};
+var is = (state, command, key) => state.keys[command].includes(key);
+var types = (key) => key.length === 1 || key === "space" || key === "backspace" || key === "delete";
+var moveBy = (key, state) => {
+  if (is(state, "up", key))
+    return -1;
+  if (is(state, "down", key))
+    return 1;
+  if (is(state, "half_up", key))
+    return -state.halfPage;
+  if (is(state, "half_down", key))
+    return state.halfPage;
+  if (is(state, "top", key))
+    return Number.NEGATIVE_INFINITY;
+  if (is(state, "bottom", key))
+    return Number.POSITIVE_INFINITY;
+  return null;
+};
+var digit = (key) => key.length === 1 ? Number(key) - 1 : -1;
+var clamp = (index, delta, size) => Math.min(Math.max(index + delta, 0), size - 1);
+var jobKey = (key, job, state) => {
+  const kind = JOB_ORDER.find((command) => is(state, command, key));
+  if (state.target === null || kind === undefined)
+    return null;
+  const action = jobActions(job)[kind];
+  return action === null ? "used" : { kind: "press", action };
+};
+var menuKey = (key, at, state) => {
+  const prompts = state.offered.handoff?.prompts ?? [];
+  if (prompts.length === 0)
+    return null;
+  const delta = moveBy(key, state);
+  if (delta !== null)
+    return { kind: "menu", at: clamp(at, delta, prompts.length) };
+  const index = is(state, "open", key) ? at : digit(key);
+  const prompt = prompts[index];
+  if (prompt !== undefined)
+    return { kind: "handoff", prompt, at: index };
+  return /^[0-9]$/.test(key) ? "used" : null;
+};
+var logKey = (key, log, state) => {
+  if (is(state, "copy", key) && log.copy !== null)
+    return { kind: "copy", text: log.copy };
+  if (is(state, "browser", key))
+    return { kind: "open", url: log.job.url };
+  if (is(state, "refresh", key))
+    return { kind: "reload_log" };
+  if (is(state, "left", key))
+    return { kind: "back", step: "close_log" };
+  return jobKey(key, log.job, state);
+};
+var detailKey = (key, selected, state) => {
+  const { jobs } = state;
+  const at = jobs.findIndex((job) => job.id === state.cursor);
+  const cursor = jobs[at] ?? null;
+  const delta = moveBy(key, state);
+  if (delta !== null)
+    return { kind: "cursor", id: jobs[clamp(at, delta, jobs.length)]?.id ?? null };
+  if (is(state, "open", key) && cursor !== null)
+    return { kind: "pick_job", job: cursor };
+  if (is(state, "browser", key))
+    return { kind: "open", url: cursor?.url ?? selected.url };
+  const job = state.fetched.find((fetched) => fetched.id === cursor?.id);
+  return job === undefined ? null : jobKey(key, job, state);
+};
+var actionKey = (key, state) => {
+  const { target, offered, actions } = state;
+  if (target === null)
+    return null;
+  const pr = prOf(target);
+  const { merge, handoff } = offered;
+  if (is(state, "approve", key) && pr !== null && offered.approve)
+    return { kind: "press", action: { kind: "approve", pr } };
+  if (is(state, "merge", key) && pr !== null && merge !== null) {
+    const armed = actions.kind === "armed" && actions.target === target.key && actions.action.kind === "merge" ? actions.action.method : null;
+    return {
+      kind: "press",
+      action: mergeAction(pr, merge, armed ?? merge.method, state.deleteBranch)
+    };
+  }
+  const change = offered.changes.find(({ kind }) => is(state, CHANGE_COMMAND[kind], key));
+  if (pr !== null && change !== undefined)
+    return { kind: "press", action: { kind: "change", pr, change } };
+  if (is(state, "checkout", key) && handoff !== null)
+    return { kind: "handoff", prompt: null, at: null };
+  if (is(state, "agent", key) && (handoff?.prompts.length ?? 0) > 0)
+    return { kind: "menu", at: state.menu === null ? 0 : null };
+  if (is(state, "delete_branch", key) && merge?.canDeleteBranch === true)
+    return { kind: "delete_branch" };
+  if (is(state, "read", key) && offered.read)
+    return { kind: "press", action: { kind: "read", threads: target.unread } };
+  if (is(state, "comment", key) && offered.comment)
+    return { kind: "comment" };
+  return null;
+};
+var listKey = (key, state) => {
+  if (state.composing)
+    return null;
+  if (state.typing) {
+    if (is(state, "up", key))
+      return { kind: "move", delta: -1 };
+    return is(state, "down", key) ? { kind: "move", delta: 1 } : null;
+  }
+  const delta = moveBy(key, state);
+  if (delta !== null)
+    return { kind: "move", delta };
+  const { selected } = state;
+  const leaving = is(state, "left", key) || is(state, "switch", key);
+  if (leaving && state.focus === "detail")
+    return { kind: "back", step: "leave_detail" };
+  if (is(state, "left", key))
+    return { kind: "back", step: "show_list" };
+  const entering = is(state, "right", key) || is(state, "switch", key);
+  if (entering && selected !== null && selected.kind !== "inbox")
+    return { kind: "enter_detail" };
+  if (is(state, "open", key))
+    return { kind: "open_detail" };
+  if (is(state, "browser", key) && selected !== null)
+    return { kind: "open", url: selected.url };
+  const space = selected === null || selected.kind === "inbox" ? undefined : selected.spaces[0];
+  if (is(state, "space", key) && space !== undefined)
+    return { kind: "space", id: space.id };
+  if (is(state, "refresh", key))
+    return { kind: "refresh" };
+  const stack = selected?.kind === "pr" ? selected.stack : null;
+  if (is(state, "fold", key) && stack !== null && stack.rootRow !== null)
+    return { kind: "fold", root: stack.root, row: stack.rootRow };
+  if (is(state, "filter", key))
+    return { kind: "filter" };
+  if (is(state, "view", key))
+    return { kind: "view" };
+  if (key === "0")
+    return { kind: "accounts", index: null };
+  const index = digit(key);
+  if (index >= 0 && index < state.accounts)
+    return { kind: "accounts", index };
+  return null;
+};
+var keyCommand = (key, state) => {
+  const typing = state.typing || state.composing;
+  const typed = typing && types(key);
+  if (!typed && is(state, "back", key))
+    return { kind: "back", step: backStep(state) };
+  if (state.help)
+    return is(state, "help", key) ? { kind: "help" } : "used";
+  if (typed)
+    return null;
+  if (is(state, "help", key) && !typing)
+    return { kind: "help" };
+  if (state.log !== null)
+    return typing ? null : logKey(key, state.log, state);
+  if (typing)
+    return listKey(key, state);
+  const menu = state.menu === null ? null : menuKey(key, state.menu, state);
+  if (menu !== null)
+    return menu;
+  const { selected } = state;
+  const inDetail = state.focus === "detail" && selected !== null ? detailKey(key, selected, state) : null;
+  return inDetail ?? actionKey(key, state) ?? listKey(key, state);
+};
 
 // src/core/hidden.ts
 function showOnly(all, hidden, id) {
@@ -8659,9 +8725,7 @@ var PullSchema = object({
     repo: object({ full_name: string2() }).nullable()
   }),
   base: object({ ref: string2(), repo: MergeOptionsSchema }),
-  requested_reviewers: array(UserSchema).nullable().catch(null)
-});
-var OnePullSchema = PullSchema.extend({
+  requested_reviewers: array(UserSchema).nullable().catch(null),
   additions: number2().nullish(),
   deletions: number2().nullish(),
   changed_files: number2().nullish()
@@ -8794,6 +8858,8 @@ function toPullRequest(account, pull, extra) {
     ci: extra.ci,
     roles: ROLES.filter((role) => extra.roles.has(role)),
     mergeMethods: mergeMethods(pull),
+    autoMerge: false,
+    size: toSize(pull),
     updatedAt: pull.updated_at,
     unread: 0
   };
@@ -8954,7 +9020,7 @@ function createForgejo(now) {
     async detail(account, http, pr) {
       const api = `${repoApi(account, pr.repo.path)}/pulls/${pr.number}`;
       const [pull, comments, reviews, combined] = await Promise.all([
-        get(http, api, OnePullSchema),
+        get(http, api, PullSchema),
         get(http, `${repoApi(account, pr.repo.path)}/issues/${pr.number}/comments`, array(CommentSchema)),
         everyPage(http, `${api}/reviews`, ReviewSchema),
         get(http, statusApi(account, pr.repo.path, pr.head.sha), CombinedSchema)
@@ -9002,12 +9068,13 @@ function createForgejo(now) {
         discussions: sorted(discussions, (a, b) => byTime(openedAt(a), openedAt(b))),
         jobs: toJobs(combined.value, pr.url),
         runs: [],
-        size: toSize(pull.value),
-        rules: null
+        rules: null,
+        changes: []
       });
     },
     runs: null,
     pastRuns: null,
+    change: null,
     async branchDetail(account, http, ref) {
       const combined = await get(http, statusApi(account, ref.repo.path, ref.branch), CombinedSchema);
       if (!combined.ok)
@@ -9020,8 +9087,8 @@ function createForgejo(now) {
         discussions: [],
         jobs: toJobs(combined.value, url),
         runs: [],
-        size: null,
-        rules: null
+        rules: null,
+        changes: []
       });
     },
     log: async (_account, _ports, job) => ({ kind: "browser", url: job.url, error: null }),
@@ -9131,7 +9198,8 @@ var PR_FIELDS = `      id number title url isDraft updatedAt
       repository { nameWithOwner mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }
       headRepository { nameWithOwner }
       headRefName headRefOid baseRefName
-      reviewDecision mergeable mergeStateStatus
+      reviewDecision mergeable mergeStateStatus autoMergeRequest { enabledAt }
+      additions deletions changedFiles
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
 var STATES_QUERY = `query($ids: [ID!]!) {
   nodes(ids: $ids) { ... on PullRequest { id state } }
@@ -9190,7 +9258,8 @@ var RULE_FIELDS = `refUpdateRule { requiredStatusCheckContexts requiresConversat
 var DETAIL_QUERY = `query($id: ID!) {
   node(id: $id) {
     ... on PullRequest {
-      body additions deletions changedFiles
+      body isDraft
+      viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerCanUpdateBranch viewerCanUpdate
       baseRef {
         ${RULE_FIELDS}
       }
@@ -9238,6 +9307,10 @@ var PrNodeSchema = object({
   reviewDecision: string2().nullable(),
   mergeable: string2(),
   mergeStateStatus: string2(),
+  autoMergeRequest: object({}).nullable(),
+  additions: number2(),
+  deletions: number2(),
+  changedFiles: number2(),
   commits: object({
     nodes: array(object({
       commit: object({ statusCheckRollup: object({ state: string2() }).nullable() })
@@ -9341,9 +9414,11 @@ var BaseRefSchema = object({
 var DetailSchema = object({
   node: object({
     body: string2(),
-    additions: number2().int(),
-    deletions: number2().int(),
-    changedFiles: number2().int(),
+    isDraft: boolean2(),
+    viewerCanEnableAutoMerge: boolean2(),
+    viewerCanDisableAutoMerge: boolean2(),
+    viewerCanUpdateBranch: boolean2(),
+    viewerCanUpdate: boolean2(),
     baseRef: BaseRefSchema.nullable(),
     comments: object({ nodes: array(CommentSchema2.extend({ id: string2() })) }),
     reviews: object({
@@ -9470,6 +9545,8 @@ function toPullRequest2(account, node, roles) {
     ci: toCi2(node.commits.nodes[0]?.commit.statusCheckRollup, `${node.url}/checks`),
     roles: ROLES.filter((role) => roles.has(role)),
     mergeMethods: MERGE_METHODS.filter((method) => allowed[method]),
+    autoMerge: node.autoMergeRequest !== null,
+    size: { additions: node.additions, deletions: node.deletions, files: node.changedFiles },
     updatedAt: node.updatedAt,
     unread: 0
   };
@@ -9786,6 +9863,16 @@ function toRules(base) {
     threads: classic?.requiresConversationResolution === true || rulesets.some((rule) => rule.requiredReviewThreadResolution === true)
   };
 }
+function toChanges(node) {
+  const allowed = {
+    auto_merge: node.viewerCanEnableAutoMerge,
+    no_auto_merge: node.viewerCanDisableAutoMerge,
+    update_branch: node.viewerCanUpdateBranch,
+    ready: node.viewerCanUpdate && node.isDraft,
+    draft: node.viewerCanUpdate && !node.isDraft
+  };
+  return CHANGE_KINDS.filter((kind) => allowed[kind]);
+}
 async function detail(account, http, pr) {
   const answer = await graphql(account, http, DETAIL_QUERY, { id: pr.id }, DetailSchema);
   if (!answer.ok)
@@ -9799,8 +9886,8 @@ async function detail(account, http, pr) {
     discussions: toDiscussions(node),
     jobs: commit === undefined ? [] : toJobs2(account, commit, `${pr.url}/checks`),
     runs: commit === undefined ? [] : originsOf(commit),
-    size: { additions: node.additions, deletions: node.deletions, files: node.changedFiles },
-    rules: toRules(node.baseRef)
+    rules: toRules(node.baseRef),
+    changes: toChanges(node)
   });
 }
 async function branchDetail(account, http, ref) {
@@ -9816,8 +9903,8 @@ async function branchDetail(account, http, ref) {
     discussions: [],
     jobs: toJobs2(account, target, target.url),
     runs: originsOf(target),
-    size: null,
-    rules: null
+    rules: null,
+    changes: []
   });
 }
 var REDIRECT_REFUSED = /^cross-origin redirect from \S+ to (\S+) refused because/;
@@ -9876,6 +9963,57 @@ async function merge2(account, http, pr, method, deleteBranch) {
     return ok(undefined);
   return err({ kind: "branch_kept", error: deleted.error });
 }
+var GRAPHQL_METHOD = {
+  merge: "MERGE",
+  squash: "SQUASH",
+  rebase: "REBASE"
+};
+function mutationOf({ id, head }, change) {
+  switch (change.kind) {
+    case "auto_merge":
+      return {
+        query: `mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!) {
+  enablePullRequestAutoMerge(
+    input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method }
+  ) { clientMutationId }
+}`,
+        variables: { id, sha: head.sha, method: GRAPHQL_METHOD[change.method] }
+      };
+    case "no_auto_merge":
+      return {
+        query: `mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId }
+}`,
+        variables: { id }
+      };
+    case "update_branch":
+      return {
+        query: `mutation($id: ID!, $sha: GitObjectID!) {
+  updatePullRequestBranch(
+    input: { pullRequestId: $id, expectedHeadOid: $sha, updateMethod: MERGE }
+  ) { clientMutationId }
+}`,
+        variables: { id, sha: head.sha }
+      };
+    case "ready":
+      return {
+        query: `mutation($id: ID!) {
+  markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId }
+}`,
+        variables: { id }
+      };
+    case "draft":
+      return {
+        query: `mutation($id: ID!) {
+  convertPullRequestToDraft(input: { pullRequestId: $id }) { clientMutationId }
+}`,
+        variables: { id }
+      };
+    default:
+      throw new Error("unknown change");
+  }
+}
+var ChangedSchema = record(string2(), object({}).nullable());
 var runApi = (account, job) => `${repoApi2(account, job.control.repo)}/actions`;
 function createGithub(now) {
   const kept = new Map;
@@ -9924,6 +10062,16 @@ function createGithub(now) {
         body
       });
     },
+    async change(account, http, pr, change) {
+      const { query, variables } = mutationOf(pr, change);
+      const sent = await graphql(account, http, query, variables, ChangedSchema);
+      if (!sent.ok)
+        return sent;
+      if (Object.values(sent.value).includes(null))
+        return err({ kind: "http", status: 404, message: "the PR is gone" });
+      forgetRepo(account, pr.repo);
+      return ok(undefined);
+    },
     markRead: async (account, http, threads) => sendEach(http, HEADERS2, "PATCH", threads.map((thread) => `${account.api}/notifications/threads/${thread}`)),
     async retry(account, http, job, scope) {
       const path = scope === "failed" ? `runs/${job.control.runId}/rerun-failed-jobs` : `jobs/${job.control.jobId}/rerun`;
@@ -9950,7 +10098,7 @@ var MR_FIELDS = `id iid state title webUrl draft updatedAt author { username }
       sourceBranch targetBranch diffHeadSha squashReadOnly squashOnMerge
       detailedMergeStatus conflicts approvedBy { nodes { username } }
       reviewers { nodes { mergeRequestInteraction { reviewState } } }
-      headPipeline { status path }`;
+      headPipeline { status path } diffStatsSummary { additions deletions fileCount }`;
 var ROLE_LISTS = {
   author: "authoredMergeRequests",
   reviewer: "reviewRequestedMergeRequests",
@@ -9982,7 +10130,6 @@ var DETAIL_QUERY2 = `query($p: ID!, $i: String!) {
     onlyAllowMergeIfPipelineSucceeds onlyAllowMergeIfAllDiscussionsAreResolved
     mergeRequest(iid: $i) {
       description
-      diffStatsSummary { additions deletions fileCount }
       discussions(last: ${DISCUSSION_ITEMS2}) {
         nodes {
           id resolvable resolved
@@ -10030,7 +10177,8 @@ var MrSchema = object({
       mergeRequestInteraction: object({ reviewState: string2().nullable() }).nullable()
     }))
   }).nullable(),
-  headPipeline: PipelineSchema.nullable()
+  headPipeline: PipelineSchema.nullable(),
+  diffStatsSummary: object({ additions: number2(), deletions: number2(), fileCount: number2() }).nullable()
 });
 var listOf = (node) => object({
   currentUser: object({ list: object({ pageInfo: PageInfoSchema, nodes: array(node) }) }).nullable()
@@ -10094,7 +10242,6 @@ var DetailSchema2 = object({
     onlyAllowMergeIfAllDiscussionsAreResolved: boolean2().nullable(),
     mergeRequest: object({
       description: string2().nullable(),
-      diffStatsSummary: object({ additions: number2(), deletions: number2(), fileCount: number2() }).nullable(),
       discussions: object({ nodes: array(DiscussionSchema) }),
       headPipeline: DetailPipelineSchema.nullable()
     }).nullable()
@@ -10172,6 +10319,7 @@ function mergeMethods2(mr) {
 function toPullRequest3(account, mr, roles) {
   const repo = { host: account.host, path: mr.project.fullPath.toLowerCase() };
   const number = Number(mr.iid);
+  const diff = mr.diffStatsSummary;
   return {
     key: prKey(account.id, repo, number),
     account: account.id,
@@ -10194,6 +10342,8 @@ function toPullRequest3(account, mr, roles) {
     ci: toCi3(account, mr.headPipeline, `${mr.webUrl}/pipelines`),
     roles: ROLES.filter((role) => roles.has(role)),
     mergeMethods: mergeMethods2(mr),
+    autoMerge: false,
+    size: diff === null ? null : { additions: diff.additions, deletions: diff.deletions, files: diff.fileCount },
     updatedAt: mr.updatedAt,
     unread: 0
   };
@@ -10383,13 +10533,12 @@ async function detail2(account, http, pr) {
   const mr = project?.mergeRequest ?? null;
   if (project === null || mr === null)
     return err({ kind: "http", status: 404, message: "the PR is gone" });
-  const diff = mr.diffStatsSummary;
   return ok({
     body: mr.description ?? "",
     discussions: toDiscussions2(mr.discussions.nodes, pr.url),
     jobs: toJobs3(account, pr.repo, mr.headPipeline),
     runs: [],
-    size: diff === null ? null : { additions: diff.additions, deletions: diff.deletions, files: diff.fileCount },
+    changes: [],
     rules: {
       checks: project.onlyAllowMergeIfPipelineSucceeds === true ? "all" : [],
       threads: project.onlyAllowMergeIfAllDiscussionsAreResolved === true
@@ -10408,8 +10557,8 @@ async function branchDetail2(account, http, ref) {
     discussions: [],
     jobs: toJobs3(account, ref.repo, commit.latestPipeline),
     runs: [],
-    size: null,
-    rules: null
+    rules: null,
+    changes: []
   });
 }
 async function log2(account, ports, job) {
@@ -10446,6 +10595,7 @@ var gitlab = {
   branchDetail: branchDetail2,
   runs: null,
   pastRuns: null,
+  change: null,
   log: log2,
   async merge(account, http, pr, method, deleteBranch) {
     if (pr.head.sha === "")
@@ -11626,6 +11776,8 @@ async function runAction(account, action) {
     }
     case "approve":
       return adapter.approve(account, http, action.pr);
+    case "change":
+      return adapter.change === null ? err({ kind: "local", message: `forge cannot do this on ${account.forge} yet` }) : adapter.change(account, http, action.pr, action.change);
     case "comment":
       return adapter.comment(account, http, action.pr, action.body);
     case "read":
@@ -11676,6 +11828,8 @@ var ListingSchema = object({
     ci: CiSchema,
     roles: array(_enum(ROLES)),
     mergeMethods: array(_enum(MERGE_METHODS)),
+    autoMerge: boolean2(),
+    size: object({ additions: number2(), deletions: number2(), files: number2() }).nullable(),
     updatedAt: string2(),
     unread: number2()
   })),
@@ -11761,8 +11915,8 @@ var DetailSchema3 = object({
     createdAt: string2(),
     firstAttempt: boolean2()
   })),
-  size: object({ additions: number2(), deletions: number2(), files: number2() }).nullable(),
-  rules: object({ checks: union([literal("all"), array(string2())]), threads: boolean2() }).nullable()
+  rules: object({ checks: union([literal("all"), array(string2())]), threads: boolean2() }).nullable(),
+  changes: array(_enum(CHANGE_KINDS))
 });
 var entry = (value) => object({ key: string2(), signature: string2(), at: number2(), value });
 var CacheSchema = object({
@@ -12004,6 +12158,9 @@ function actionBar(target, offers, { deleteBranch, armed, menu, keys }, handlers
     if (merge.canDeleteBranch)
       buttons.push(button("forge-delete-branch", withKey(`${deleteBranch ? "☑" : "☐"} delete branch`, keys, "delete_branch"), handlers.toggleDeleteBranch, t));
   }
+  if (pr !== null)
+    for (const change of offers.changes)
+      buttons.push(actionButton({ kind: "change", pr, change }, keyHint(keys, CHANGE_COMMAND[change.kind]), armed, handlers, t));
   if (offers.read)
     buttons.push(actionButton({ kind: "read", threads: target?.unread ?? [] }, keyHint(keys, "read"), armed, handlers, t));
   const bar = h_flex().flex_wrap().gap(6).children(buttons);
@@ -12113,6 +12270,10 @@ var HELP = [
   [["refresh"], "Refresh now (in a log: read it again)"],
   [["fold"], "Fold or unfold a stack"],
   [["merge", "approve"], "Merge, approve: press twice within 4 s"],
+  [
+    ["auto_merge", "update_branch", "draft"],
+    "Merge when ready, update the branch, draft or ready (press twice)"
+  ],
   [["delete_branch"], "Delete the branch after the merge"],
   [["comment"], "Comment (⌘/ctrl-enter sends)"],
   [["copy"], "In a log, copy it"],
@@ -12221,7 +12382,7 @@ function stackCell(stack, fold, t) {
 function prRow(row, { space: show, fold }, t) {
   const { stack } = row;
   const hidden = stack?.fold?.hidden ?? 0;
-  return h_flex4().gap(8).child(ciCell(row.ci, t)).children(stackCell(stack, fold, t)).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}${row.numberLabel}`)).children(stack === null ? [] : [tag(stack.position, t.muted_foreground)]).child(div6().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.restack !== null, (el) => el.child(tag("restack", AMBER))).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+  return h_flex4().gap(8).child(ciCell(row.ci, t)).children(stackCell(stack, fold, t)).child(h_flex4().min_w(0).text_size(12).text_color(t.muted_foreground).child(div6().min_w(0).truncate().child(row.repo)).child(div6().flex_none().child(row.numberLabel))).children(stack === null ? [] : [tag(stack.position, t.muted_foreground)]).child(div6().flex_1().min_w(140).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.autoMerge, (el) => el.child(tag("auto-merge", GREEN))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.restack !== null, (el) => el.child(tag("restack", AMBER))).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).children(row.lines === null ? [] : [tag(row.lines, t.muted_foreground)]).child(tag(row.author, t.muted_foreground)).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 function branchRow(row, show, t) {
   return h_flex4().gap(8).child(ciCell(row.ci, t)).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div6().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch)).children(spaceChips(row.spaces, show, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));

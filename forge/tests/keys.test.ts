@@ -8,7 +8,7 @@ import type { JobView } from "../src/core/detail";
 import { backStep, keyCommand } from "../src/core/keys";
 import { DEFAULT_KEYS } from "../src/core/keymap";
 import type { BackStep, KeyState, LogKeys } from "../src/core/keys";
-import type { ControlledJob, Job } from "../src/core/model";
+import type { ControlledJob, Job, PrChange } from "../src/core/model";
 import type { PrRow } from "../src/core/view";
 import { NOW, REPO, branchRow, gh, inboxRow, pr, prRow } from "./rows";
 
@@ -47,6 +47,7 @@ const TARGET: Target = {
 const OFFERED: Offers = {
   merge: { methods: ["merge", "squash"], method: "squash", canDeleteBranch: true, parent: null },
   approve: true,
+  changes: [{ kind: "auto_merge", method: "squash" }, { kind: "update_branch" }, { kind: "draft" }],
   comment: true,
   read: true,
   handoff: {
@@ -55,6 +56,11 @@ const OFFERED: Offers = {
     prompts: ["review", "fix_ci"],
   },
 };
+
+const changed = (change: PrChange) => ({
+  kind: "press",
+  action: { kind: "change", pr: pr(1), change },
+});
 
 const ROW: PrRow = { ...prRow(1), url: "https://row", spaces: [{ id: "s1", name: "one" }] };
 
@@ -324,6 +330,9 @@ describe("writes", () => {
   test.each([
     ["a", { kind: "press", action: { kind: "approve", pr: pr(1) } }],
     ["m", { kind: "press", action: MERGE }],
+    ["M", changed({ kind: "auto_merge", method: "squash" })],
+    ["u", changed({ kind: "update_branch" })],
+    ["D", changed({ kind: "draft" })],
     ["w", { kind: "handoff", prompt: null, at: null }],
     ["g", { kind: "menu", at: 0 }],
     ["d", { kind: "delete_branch" }],
@@ -333,7 +342,14 @@ describe("writes", () => {
     expect<unknown>(keyOf(key)).toEqual(command);
   });
 
-  test.each(["a", "m", "w", "g", "d", "x", "c"])("%s needs its offer", (key) => {
+  test("the same key takes a change back", () => {
+    const offered: Offers = { ...OFFERED, changes: [{ kind: "no_auto_merge" }, { kind: "ready" }] };
+    expect<unknown>(keyOf("M", { offered })).toEqual(changed({ kind: "no_auto_merge" }));
+    expect<unknown>(keyOf("D", { offered })).toEqual(changed({ kind: "ready" }));
+    expect<unknown>(keyOf("u", { offered })).toBeNull();
+  });
+
+  test.each(["a", "m", "M", "u", "D", "w", "g", "d", "x", "c"])("%s needs its offer", (key) => {
     expect<unknown>(keyOf(key, { offered: NO_OFFERS })).toBeNull();
   });
 

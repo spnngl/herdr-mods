@@ -64,6 +64,10 @@ function prNode(id: string, fields: Record<string, unknown> = {}) {
     reviewDecision: null,
     mergeable: "MERGEABLE",
     mergeStateStatus: "CLEAN",
+    autoMergeRequest: null,
+    additions: 5,
+    deletions: 1,
+    changedFiles: 2,
     commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
     ...fields,
   };
@@ -210,6 +214,11 @@ describe("list, from the recorded fixture", () => {
 });
 
 describe("list", () => {
+  test("tells a PR that merges by itself", async () => {
+    expect((await mapped({ autoMergeRequest: { enabledAt: "x" } })).autoMerge).toBe(true);
+    expect((await mapped({})).autoMerge).toBe(false);
+  });
+
   test("runs one search per role, then fetches each PR once with every role that found it", async () => {
     const { http, seen } = fakeGithub({
       searches: { author: [["a1", "b2"]], reviewer: [["b2"]], mentioned: [["b2"]] },
@@ -286,6 +295,8 @@ describe("list", () => {
       ci: { kind: "known", state: "success", url: "https://github.com/Org/Repo/pull/x7/checks" },
       roles: ["author"],
       mergeMethods: ["merge", "rebase"],
+      autoMerge: false,
+      size: { additions: 5, deletions: 1, files: 2 },
       updatedAt: "2026-12-01T10:00:00Z",
       unread: 0,
     });

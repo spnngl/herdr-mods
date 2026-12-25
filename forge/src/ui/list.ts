@@ -154,17 +154,19 @@ function prRow(row: PrRow, { space: show, fold }: ListHandlers, t: Theme): Eleme
     .child(ciCell(row.ci, t))
     .children(stackCell(stack, fold, t))
     .child(
-      div()
-        .flex_none()
+      // The repo is cut, never the number, once the title is at its least width.
+      h_flex()
+        .min_w(0)
         .text_size(12)
         .text_color(t.muted_foreground)
-        .child(`${row.repo}${row.numberLabel}`),
+        .child(div().min_w(0).truncate().child(row.repo))
+        .child(div().flex_none().child(row.numberLabel)),
     )
     .children(stack === null ? [] : [tag(stack.position, t.muted_foreground)])
     .child(
       div()
         .flex_1()
-        .min_w(0)
+        .min_w(140)
         .truncate()
         .text_color(row.draft ? t.muted_foreground : t.foreground)
         .when(row.actionable, (el) => el.font_semibold())
@@ -172,11 +174,13 @@ function prRow(row: PrRow, { space: show, fold }: ListHandlers, t: Theme): Eleme
     )
     .when(row.review === "approved", (el) => el.child(tag("approved", GREEN)))
     .when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive)))
+    .when(row.autoMerge, (el) => el.child(tag("auto-merge", GREEN)))
     .when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive)))
     .when(row.restack !== null, (el) => el.child(tag("restack", AMBER)))
     .when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground)))
     .when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary)))
     .children(spaceChips(row.spaces, show, t))
+    .children(row.lines === null ? [] : [tag(row.lines, t.muted_foreground)])
     .child(tag(row.author, t.muted_foreground))
     .child(div().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }

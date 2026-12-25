@@ -62,6 +62,9 @@ export interface PrRow {
   readonly ci: CiState | null;
   readonly review: Review;
   readonly conflicts: boolean;
+  readonly autoMerge: boolean;
+  /** Lines added and removed, `+51 −11`; `null` where the forge does not say. */
+  readonly lines: string | null;
   readonly unread: number;
   readonly age: string;
   readonly url: string;
@@ -337,6 +340,8 @@ function prRows(section: Section, prs: readonly PullRequest[], cx: Context): PrR
     ci: ciState(pr.ci),
     review: pr.review,
     conflicts: pr.mergeable === "conflicts",
+    autoMerge: pr.autoMerge,
+    lines: pr.size === null ? null : `+${pr.size.additions} −${pr.size.deletions}`,
     unread: pr.unread,
     age: age(pr.updatedAt, cx.now),
     url: pr.url,

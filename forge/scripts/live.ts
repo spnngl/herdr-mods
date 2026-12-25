@@ -62,9 +62,11 @@ else {
     );
     if (!detail.ok) failed("detail", detail.error);
     else {
-      const { body, discussions, jobs, size, rules } = detail.value;
+      const { body, discussions, jobs, rules, changes } = detail.value;
       console.log(`  merge: ${mergeText(first, detail.value)}`);
-      console.log(`  size ${JSON.stringify(size)}, rules ${JSON.stringify(rules)}`);
+      console.log(
+        `  size ${JSON.stringify(first.size)}, rules ${JSON.stringify(rules)}, changes ${changes.join(" ")}`,
+      );
       console.log(`  body ${body?.length ?? 0} chars, ${discussions.length} discussions`);
       for (const job of jobs.slice(0, SHOWN_JOBS))
         console.log(`  job ${job.group ?? "-"} / ${job.name}: ${job.state}`);

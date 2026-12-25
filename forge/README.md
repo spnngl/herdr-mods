@@ -1,8 +1,9 @@
 # forge
 
 Your pull requests, reviews, CI and notifications from GitHub, GitLab and
-Forgejo, in a Herdr window, tab or side panel. Merge, approve, comment, re-run
-jobs, check a PR out into a worktree, or hand it to your coding agent.
+Forgejo, in a Herdr window, tab or side panel. Merge now or when ready,
+approve, comment, re-run jobs, check a PR out into a worktree, or hand it to
+your coding agent.
 
 ![forge](preview.png)
 
@@ -150,31 +151,32 @@ Click an account chip to show only that account, again to show them all;
 ⌘-click (ctrl-click) hides or shows just that one. Hidden accounts still
 refresh, toast and count in the badge.
 
-| Keys                | Commands                  | Does                                                                             |
-| ------------------- | ------------------------- | -------------------------------------------------------------------------------- |
-| `k` `↑` / `j` `↓`   | `up`, `down`              | Move in the list; in the detail, move between checks                             |
-| `h` `←` / `l` `→`   | `left`, `right`           | Go to the list, to the detail; in a log, close it                                |
-| `home` / `G` `end`  | `top`, `bottom`           | Go to the first, the last row                                                    |
-| `ctrl-u` / `ctrl-d` | `half_up`, `half_down`    | Move half a page                                                                 |
-| `enter`             | `open`                    | Open the detail; on a check, its log                                             |
-| `tab`               | `switch`                  | Switch between the list and the detail                                           |
-| `/`                 | `filter`                  | Filter by repo, title, author, #N or !N                                          |
-| `p`                 | `view`                    | Switch between the PRs and the Actions runs                                      |
-| `o`                 | `browser`                 | Open in the browser                                                              |
-| `s`                 | `space`                   | Go to the space on this PR's branch                                              |
-| `r`                 | `refresh`                 | Refresh now (in a log: read it again)                                            |
-| `z`                 | `fold`                    | Fold or unfold a stack                                                           |
-| `m` / `a`           | `merge`, `approve`        | Merge, approve: press twice within 4 s                                           |
-| `d`                 | `delete_branch`           | Delete the branch after the merge                                                |
-| `c`                 | `comment`                 | Comment (⌘/ctrl-enter sends)                                                     |
-| `c`                 | `copy`                    | In a log, copy it                                                                |
-| `x`                 | `read`                    | Mark read                                                                        |
-| `w`                 | `checkout`                | Check out into a worktree and open its space                                     |
-| `g`                 | `agent`                   | Hand to your agent: review, fix CI, address comments, resolve conflicts, restack |
-| `R` / `C` / `P`     | `retry`, `cancel`, `play` | On a check: re-run, cancel, start a manual job (press twice)                     |
-| `esc`               | `back`                    | Step back; on the list, close the window                                         |
-| `?`                 | `help`                    | Show or hide these keys                                                          |
-| `1-9` / `0`         |                           | Show only one account (press again for all) / show all                           |
+| Keys                | Commands                               | Does                                                                             |
+| ------------------- | -------------------------------------- | -------------------------------------------------------------------------------- |
+| `k` `↑` / `j` `↓`   | `up`, `down`                           | Move in the list; in the detail, move between checks                             |
+| `h` `←` / `l` `→`   | `left`, `right`                        | Go to the list, to the detail; in a log, close it                                |
+| `home` / `G` `end`  | `top`, `bottom`                        | Go to the first, the last row                                                    |
+| `ctrl-u` / `ctrl-d` | `half_up`, `half_down`                 | Move half a page                                                                 |
+| `enter`             | `open`                                 | Open the detail; on a check, its log                                             |
+| `tab`               | `switch`                               | Switch between the list and the detail                                           |
+| `/`                 | `filter`                               | Filter by repo, title, author, #N or !N                                          |
+| `p`                 | `view`                                 | Switch between the PRs and the Actions runs                                      |
+| `o`                 | `browser`                              | Open in the browser                                                              |
+| `s`                 | `space`                                | Go to the space on this PR's branch                                              |
+| `r`                 | `refresh`                              | Refresh now (in a log: read it again)                                            |
+| `z`                 | `fold`                                 | Fold or unfold a stack                                                           |
+| `m` / `a`           | `merge`, `approve`                     | Merge, approve: press twice within 4 s                                           |
+| `M` / `u` / `D`     | `auto_merge`, `update_branch`, `draft` | Merge when ready, update the branch, draft or ready (press twice)                |
+| `d`                 | `delete_branch`                        | Delete the branch after the merge                                                |
+| `c`                 | `comment`                              | Comment (⌘/ctrl-enter sends)                                                     |
+| `c`                 | `copy`                                 | In a log, copy it                                                                |
+| `x`                 | `read`                                 | Mark read                                                                        |
+| `w`                 | `checkout`                             | Check out into a worktree and open its space                                     |
+| `g`                 | `agent`                                | Hand to your agent: review, fix CI, address comments, resolve conflicts, restack |
+| `R` / `C` / `P`     | `retry`, `cancel`, `play`              | On a check: re-run, cancel, start a manual job (press twice)                     |
+| `esc`               | `back`                                 | Step back; on the list, close the window                                         |
+| `?`                 | `help`                                 | Show or hide these keys                                                          |
+| `1-9` / `0`         |                                        | Show only one account (press again for all) / show all                           |
 
 Every key but the digits can change: add a `"keys"` object to `forge.json`
 that maps a command to a key or a list of keys. The commands you leave out

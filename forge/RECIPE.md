@@ -28,10 +28,11 @@ secondary text 11–12 px in the muted foreground.
   `✗` destructive, `●` running amber, `○` queued amber, `⊘` canceled, `▷`
   manual, `–` neutral or skipped), `owner/repo#12` (`!12` on GitLab) muted,
   stack position `2/4` when stacked, the title (`[draft] ` and muted for
-  drafts), then tags: `approved` green, `changes` and `conflicts`
-  destructive, `restack` amber, `+N` on a folded stack, `● N` unread in the
-  primary color, a chip per space on its branch, the author, the age (`5m`,
-  `3h`, `2w`). Stacked children indent 14 px per level behind `└`; a stack
+  drafts), then tags: `approved` and `auto-merge` green, `changes` and
+  `conflicts` destructive, `restack` amber, `+N` on a folded stack, `● N`
+  unread in the primary color, a chip per space on its branch, the diff
+  `+51 −11` muted, the author, the age (`5m`, `3h`, `2w`). A long repo name is
+  cut before the title gets under 140 px. Stacked children indent 14 px per level behind `└`; a stack
   root has `▾`/`▸`.
 - **A pipeline row:** CI glyph, repo, branch, its state. **An inbox row:**
   repo, title, reason (`review requested`, `mention`, `pull`), age.
@@ -58,7 +59,9 @@ secondary text 11–12 px in the muted foreground.
   are, Spaces, Stack, Restack, Updated, Unread), a row of bordered buttons
   with their key (`Open o`, `Open space s`, `Check out w`, `Agent ▸ g`,
   `Approve a`, one per allowed merge method with `m` on the default,
-  `☐ delete branch d`, `Mark read x`), a status line, then Checks (grouped by
+  `☐ delete branch d`; on GitHub, when it allows them, `Merge when ready M` or
+  `Stop auto-merge M`, `Update branch u`, `Mark ready D` or `Back to draft D`;
+  `Mark read x`), a status line, then Checks (grouped by
   workflow or stage, worst first; one line `All 14 checks passed` when nothing
   failed, `show` expands), Description (markdown), Conversation (comment
   cards, review verdicts, file threads folded when resolved), and a comment
