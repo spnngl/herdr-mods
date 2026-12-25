@@ -57,6 +57,7 @@ const DETAIL: Detail = {
       id: "j1",
       name: "build",
       group: "CI",
+      stage: null,
       state: "failure",
       url: "u",
       time: null,
@@ -66,6 +67,7 @@ const DETAIL: Detail = {
       id: "j2",
       name: "lint",
       group: null,
+      stage: null,
       state: "success",
       url: "u",
       time: null,
@@ -156,7 +158,17 @@ describe("parseCache", () => {
       "a PR's size",
       withListing({ prs: [pr(1, { size: { additions: 1, deletions: 2, files: 3 } })] }),
     ],
-    ["rules that ask for every check", withDetail({ rules: { checks: "all", threads: false } })],
+    ["rules that ask for a whole run", withDetail({ rules: { checks: 42, threads: false } })],
+    [
+      "a job of a stage that starts another run",
+      withDetail({
+        jobs: DETAIL.jobs.map((job) => ({
+          ...job,
+          stage: "deploy",
+          control: { kind: "trigger", runId: 1 },
+        })),
+      }),
+    ],
     [
       "when a job ran",
       withDetail({

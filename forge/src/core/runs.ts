@@ -205,7 +205,7 @@ export function runsView(
       });
     }
   }
-  if (unsupported.length > 0) notes.push(`${unsupported.join(", ")}: GitHub only for now.`);
+  if (unsupported.length > 0) notes.push(`${unsupported.join(", ")}: not on Forgejo yet.`);
 
   const newest = sorted(found, (a, b) => byTime(b.moved, a.moved));
   const sections = SECTIONS.flatMap(([id, title]): SectionView[] => {

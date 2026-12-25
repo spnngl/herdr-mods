@@ -1,4 +1,5 @@
 import { isCheck, mergeBlockers, mergeText } from "./blockers";
+import { controlled, runIdOf } from "./model";
 import type { CiState, Detail, Job, JobTime, PastRun, PullRequest, Run, RunOrigin } from "./model";
 import { sorted } from "./sorted";
 
@@ -94,9 +95,6 @@ export function leftText(left: TimeLeft): string {
 export const runJobs = (jobs: readonly Job[], run: number | null): readonly Job[] =>
   run === null ? jobs : jobs.filter((job) => runIdOf(job) === run);
 
-const runIdOf = (job: Job): number | null =>
-  job.control.kind === "run" ? job.control.runId : null;
-
 /** The runs of `detail` with a job still pending. */
 export function pendingRuns({ jobs, runs }: Pick<Detail, "jobs" | "runs">): readonly RunOrigin[] {
   const ids = new Set(jobs.filter(pending).map(runIdOf));
@@ -127,9 +125,10 @@ export function ciStats(
   past: HistoryOf,
   now: number,
 ): CiStats {
-  // Another CI's checks do not use the forge's runners.
-  const own = jobs.filter((job) => job.control.kind === "run");
-  const times = own.flatMap(({ time }) => (time === null ? [] : [time]));
+  const own = jobs.filter((job) => runIdOf(job) !== null);
+  // Another CI's checks, and what only starts another run, use no runner of the forge.
+  const onRunners = own.filter(controlled);
+  const times = onRunners.flatMap(({ time }) => (time === null ? [] : [time]));
   const waits: number[] = [];
   const took: number[] = [];
   for (const run of runs) {
@@ -145,7 +144,7 @@ export function ciStats(
     if (ends.length > 0) took.push(Math.max(...ends) - created);
   }
   return {
-    runners: own.filter((job) => job.state === "running").length,
+    runners: onRunners.filter((job) => job.state === "running").length,
     waitMs: longest(waits),
     runnerMs: times.length === 0 ? null : times.reduce((sum, time) => sum + jobMs(time, now), 0),
     tookMs: own.some(pending) ? null : longest(took),

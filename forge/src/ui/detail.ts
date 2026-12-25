@@ -54,6 +54,11 @@ function jobRow(job: JobView, handlers: DetailHandlers, t: Theme): Element {
     .child(div().w(12).flex_none().text_color(mark.color).child(mark.glyph))
     .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(job.name))
     .children(
+      job.stage === null
+        ? []
+        : [div().flex_none().text_size(11).text_color(t.muted_foreground).child(job.stage)],
+    )
+    .children(
       job.time === null
         ? []
         : [

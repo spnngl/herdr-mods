@@ -965,6 +965,7 @@ function toJobs(account: Account, checks: Checks, statusUrl: string): Job[] {
           id: `check:${run.databaseId}`,
           name: run.name,
           group,
+          stage: null,
           state: runState(run),
           url: run.detailsUrl ?? run.url,
           control:
@@ -986,6 +987,7 @@ function toJobs(account: Account, checks: Checks, statusUrl: string): Job[] {
     id: `status:${context.context}`,
     name: context.context,
     group: null,
+    stage: null,
     state: ROLLUP[context.state] ?? "neutral",
     url: context.targetUrl ?? statusUrl,
     control: { kind: "external" },

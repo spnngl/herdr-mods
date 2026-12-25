@@ -129,6 +129,7 @@ const job = (id: string, state: CiState, control: JobControl = run): Job => ({
   id,
   name: id,
   group: null,
+  stage: null,
   state,
   url: "",
   control,

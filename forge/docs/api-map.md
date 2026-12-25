@@ -141,7 +141,21 @@ Measured on a self-hosted GitLab CE 19.6, 2026-12-02.
   `<time> 00O ` (`E` for stderr, `+` instead of the space when it goes on
   from the line before); `section_start:<time>:<name>\r` opens a section,
   its header follows; `\r` rewrites a line, as a terminal shows it.
-- Jobs of kind `BRIDGE` trigger another pipeline and have no trace.
+- Jobs of kind `BRIDGE` trigger another pipeline and have no trace. That
+  pipeline is in `downstream`, may run in another project, and its
+  `sourceJob` is the bridge.
+- Pipelines have no workflow: forge tells them apart by project, `source` and
+  schedule or `sourceJob`, and names them by the schedule's description, that
+  job, the pipeline's `name` (`workflow:name`), else `Pipeline`.
+- A branch's head commit can hold many pipelines: each schedule adds its own.
+  `latestPipeline` is any of them, so forge reads the last 10 and keeps the
+  latest of each kind.
+- `finishedAt` moves when a manual job is started later, hours after the rest:
+  a 27 s pipeline read 53 min. `duration` leaves those gaps out, so past
+  pipelines are timed by `duration + queuedDuration`.
+- With `downstream(first: 5)`, one MR's pipelines score about 53 and a
+  branch's 10 about 65: four heads a query stay under the limit of 300. 29 MRs
+  and 4 branches take 0.6 s, 50 past pipelines 0.4 s (GitLab CE 19.7).
 
 ## Forgejo notes
 

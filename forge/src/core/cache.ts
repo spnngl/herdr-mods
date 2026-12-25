@@ -178,6 +178,7 @@ const DetailSchema: z.ZodType<Detail> = z.object({
       id: z.string(),
       name: z.string(),
       group: z.string().nullable(),
+      stage: z.string().nullable(),
       state: z.enum(CI_STATES),
       url: z.string(),
       control: z.discriminatedUnion("kind", [
@@ -188,6 +189,7 @@ const DetailSchema: z.ZodType<Detail> = z.object({
           jobId: z.number(),
           playable: z.boolean(),
         }),
+        z.object({ kind: z.literal("trigger"), runId: z.number() }),
         z.object({ kind: z.literal("external") }),
       ]),
       time: z.object({ startedAt: z.string(), endedAt: z.string().nullable() }).nullable(),
@@ -195,7 +197,7 @@ const DetailSchema: z.ZodType<Detail> = z.object({
   ),
   runs: z.array(z.object(RunOriginFields)),
   rules: z
-    .object({ checks: z.union([z.literal("all"), z.array(z.string())]), threads: z.boolean() })
+    .object({ checks: z.union([z.number(), z.array(z.string())]), threads: z.boolean() })
     .nullable(),
   changes: z.array(z.enum(CHANGE_KINDS)),
 });

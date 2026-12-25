@@ -48,6 +48,7 @@ const job = (name: string, runId: number | null, state: CiState, time: JobTime |
   id: name,
   name,
   group: null,
+  stage: null,
   state,
   url: "u",
   control:
@@ -198,6 +199,19 @@ describe("ciStats", () => {
       waitMs: 2 * MIN,
       runnerMs: 24 * MIN,
       tookMs: null,
+      left: range(10, 20),
+    });
+  });
+
+  test("a job that starts another run uses no runner, but its run is still timed", () => {
+    const trigger: Job = {
+      ...job("deploy", 1, "running", ran(5, null)),
+      control: { kind: "trigger", runId: 1 },
+    };
+    const history = past({ W1: minutes(30, 30, 30, 30, 40) });
+    expect(stats([trigger], [origin(1, 20)], history)).toMatchObject({
+      runners: 0,
+      runnerMs: null,
       left: range(10, 20),
     });
   });

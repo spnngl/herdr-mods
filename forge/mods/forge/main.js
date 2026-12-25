@@ -6255,7 +6255,8 @@ var prRef = ({ key, id, number, forge, repo, title }) => ({
   title
 });
 var numberLabel = (pr) => `${pr.forge === "gitlab" ? "!" : "#"}${pr.number}`;
-var controlled = (job) => job.control.kind !== "external";
+var controlled = (job) => job.control.kind === "run";
+var runIdOf = ({ control }) => control.kind === "external" ? null : control.runId;
 var workflowLabel = (name, event, names) => names.filter((other) => other === name).length > 1 ? `${name} (${event.replaceAll("_", " ")})` : name;
 var openedAt = (item) => item.kind === "thread" ? item.comments[0].createdAt : item.comment.createdAt;
 var CHANGE_KINDS = [
@@ -6704,8 +6705,8 @@ var pending = (job) => REQUIRED_STATE[job.state] === "running";
 var CUT = "...";
 var isCheck = (required, name) => required.endsWith(CUT) ? name.startsWith(required.slice(0, -CUT.length)) : name === required;
 function requiredChecks(required, jobs) {
-  if (required === "all")
-    return jobs.map((job) => ({ name: job.name, state: REQUIRED_STATE[job.state] })).filter(({ state }) => state !== "manual");
+  if (typeof required === "number")
+    return jobs.filter((job) => runIdOf(job) === required).map((job) => ({ name: job.name, state: REQUIRED_STATE[job.state] })).filter(({ state }) => state !== "manual");
   const unreported = jobs.some(pending) ? "running" : "missing";
   return required.map((name) => {
     const state = rollupCi(jobs.filter((job) => isCheck(name, job.name)).map((job) => job.state));
@@ -6846,15 +6847,15 @@ function leftText(left) {
   return low === high ? `in ${high}` : `in ${low}–${high}`;
 }
 var runJobs = (jobs, run) => run === null ? jobs : jobs.filter((job) => runIdOf(job) === run);
-var runIdOf = (job) => job.control.kind === "run" ? job.control.runId : null;
 function pendingRuns({ jobs, runs }) {
   const ids = new Set(jobs.filter(pending2).map(runIdOf));
   return runs.filter((run) => ids.has(run.id));
 }
 var longest = (times) => times.length === 0 ? null : Math.max(...times);
 function ciStats(jobs, runs, past, now) {
-  const own = jobs.filter((job) => job.control.kind === "run");
-  const times = own.flatMap(({ time }) => time === null ? [] : [time]);
+  const own = jobs.filter((job) => runIdOf(job) !== null);
+  const onRunners = own.filter(controlled);
+  const times = onRunners.flatMap(({ time }) => time === null ? [] : [time]);
   const waits = [];
   const took = [];
   for (const run of runs) {
@@ -6872,7 +6873,7 @@ function ciStats(jobs, runs, past, now) {
       took.push(Math.max(...ends) - created);
   }
   return {
-    runners: own.filter((job) => job.state === "running").length,
+    runners: onRunners.filter((job) => job.state === "running").length,
     waitMs: longest(waits),
     runnerMs: times.length === 0 ? null : times.reduce((sum, time) => sum + jobMs(time, now), 0),
     tookMs: own.some(pending2) ? null : longest(took),
@@ -8054,9 +8055,10 @@ var OTHER = "Other";
 var jobView = (job) => ({
   id: job.id,
   name: job.name,
+  stage: job.stage,
   state: job.state,
   url: job.url,
-  log: job.control.kind !== "external",
+  log: controlled(job),
   time: job.time
 });
 function jobGroup(name, members, run) {
@@ -8082,7 +8084,8 @@ function jobGroups({ jobs, runs }) {
       statuses.push(job);
       continue;
     }
-    const run = job.control.kind === "run" ? origins.get(job.control.runId) ?? null : null;
+    const runId = runIdOf(job);
+    const run = runId === null ? null : origins.get(runId) ?? null;
     const key = `${job.group}\x00${run?.id ?? ""}`;
     const group = byGroup.get(key);
     if (group === undefined)
@@ -8364,7 +8367,7 @@ function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf, unf
     }
   }
   if (unsupported.length > 0)
-    notes.push(`${unsupported.join(", ")}: GitHub only for now.`);
+    notes.push(`${unsupported.join(", ")}: not on Forgejo yet.`);
   const newest = sorted(found, (a, b) => byTime(b.moved, a.moved));
   const sections = SECTIONS.flatMap(([id, title]) => {
     const rows = newest.filter(({ section }) => section === id).map(({ row }) => row);
@@ -9443,6 +9446,7 @@ function toJobs(combined, fallbackUrl) {
       id: `status:${status.context}`,
       name: cut === -1 ? status.context : status.context.slice(cut + 3),
       group: cut === -1 ? null : status.context.slice(0, cut),
+      stage: null,
       state: STATUS[status.status] ?? "neutral",
       url: status.target_url === null || status.target_url === "" ? fallbackUrl : status.target_url,
       control: { kind: "external" },
@@ -10066,6 +10070,7 @@ function toJobs2(account, checks, statusUrl) {
           id: `check:${run.databaseId}`,
           name: run.name,
           group,
+          stage: null,
           state: runState(run),
           url: run.detailsUrl ?? run.url,
           control: workflow === null ? { kind: "external" } : {
@@ -10084,6 +10089,7 @@ function toJobs2(account, checks, statusUrl) {
     id: `status:${context.context}`,
     name: context.context,
     group: null,
+    stage: null,
     state: ROLLUP[context.state] ?? "neutral",
     url: context.targetUrl ?? statusUrl,
     control: { kind: "external" },
@@ -10372,6 +10378,10 @@ var CHUNK = 5;
 var BRANCH_MRS = 3;
 var DISCUSSION_ITEMS2 = 50;
 var PIPELINE_JOBS = 100;
+var RUNS_CHUNK = 4;
+var HEAD_PIPELINES = 10;
+var DOWNSTREAM = 5;
+var PAST_PIPELINES = 50;
 var MR_FIELDS = `id iid state title webUrl draft updatedAt author { username }
       project { fullPath mergeRequestsFfOnlyEnabled } sourceProject { fullPath }
       sourceBranch targetBranch diffHeadSha squashReadOnly squashOnMerge
@@ -10400,10 +10410,22 @@ var TODOS_QUERY = `query($after: String) {
     }
   }
 }`;
-var PIPELINE_FIELDS = `id status path
+var RUN_FIELDS2 = `id status source name createdAt updatedAt finishedAt path
+          project { fullPath } pipelineSchedule { id description } sourceJob { name }
+          retried: jobs(retried: true, first: 1) { nodes { id } }
+          started: jobs(whenExecuted: ["manual"], statuses: [RUNNING, SUCCESS, FAILED, CANCELED], first: 1) { nodes { id } }`;
+var withDownstream = (fields) => `${fields} downstream(first: ${DOWNSTREAM}) { nodes { ${fields} } }`;
+var PIPELINE_FIELDS = withDownstream(`${RUN_FIELDS2}
           jobs(first: ${PIPELINE_JOBS}, retried: false) {
-            nodes { id kind name status allowFailure playable webPath stage { name } }
-          }`;
+            nodes { id kind name status allowFailure playable webPath startedAt finishedAt stage { name } }
+          }`);
+var PAST_RUNS_QUERY2 = `query($p: ID!, $s: String!) {
+  project(fullPath: $p) {
+    pipelines(first: ${PAST_PIPELINES}, status: SUCCESS, source: $s) {
+      nodes { source duration queuedDuration pipelineSchedule { id } sourceJob { name } }
+    }
+  }
+}`;
 var DETAIL_QUERY2 = `query($p: ID!, $i: String!) {
   project(fullPath: $p) {
     onlyAllowMergeIfPipelineSucceeds onlyAllowMergeIfAllDiscussionsAreResolved
@@ -10425,8 +10447,7 @@ var BRANCH_DETAIL_QUERY2 = `query($p: ID!, $b: String!) {
   project(fullPath: $p) {
     repository {
       commit(ref: $b) {
-        webUrl
-        latestPipeline(ref: $b) { ${PIPELINE_FIELDS} }
+        pipelines(ref: $b, first: ${HEAD_PIPELINES}) { nodes { ${PIPELINE_FIELDS} } }
       }
     }
   }
@@ -10488,13 +10509,50 @@ var JobSchema = object({
   allowFailure: boolean2(),
   playable: boolean2(),
   webPath: string2().nullable(),
+  startedAt: string2().nullable(),
+  finishedAt: string2().nullable(),
   stage: object({ name: string2().nullable() }).nullable()
 });
-var DetailPipelineSchema = object({
+var PipelineKindSchema = object({
+  source: string2().nullable(),
+  pipelineSchedule: object({ id: string2() }).nullable(),
+  sourceJob: object({ name: string2().nullable() }).nullable()
+});
+var IdsSchema = object({ nodes: array(object({ id: string2().nullable() })) }).nullable();
+var RunPipelineSchema = PipelineKindSchema.extend({
   id: string2(),
   status: string2(),
+  name: string2().nullable(),
+  createdAt: string2(),
+  updatedAt: string2(),
+  finishedAt: string2().nullable(),
   path: string2().nullable(),
+  project: object({ fullPath: string2() }).nullable(),
+  pipelineSchedule: object({ id: string2(), description: string2().nullable() }).nullable(),
+  retried: IdsSchema,
+  started: IdsSchema
+});
+var DetailPipelineSchema = RunPipelineSchema.extend({
   jobs: object({ nodes: array(JobSchema) }).nullable()
+});
+var treeOf = (pipeline) => pipeline.extend({ downstream: object({ nodes: array(pipeline) }).nullable() });
+var RunTreeSchema = treeOf(RunPipelineSchema);
+var DetailTreeSchema = treeOf(DetailPipelineSchema);
+var MrRunsSchema = perProject(object({ mergeRequest: object({ headPipeline: RunTreeSchema.nullable() }).nullable() }));
+var BranchRunsSchema2 = perProject(object({
+  repository: object({
+    commit: object({ pipelines: object({ nodes: array(RunTreeSchema) }).nullable() }).nullable()
+  }).nullable()
+}));
+var PastRunsSchema2 = object({
+  project: object({
+    pipelines: object({
+      nodes: array(PipelineKindSchema.extend({
+        duration: number2().nullable(),
+        queuedDuration: number2().nullable()
+      }))
+    }).nullable()
+  }).nullable()
 });
 var NoteSchema = object({
   id: string2(),
@@ -10522,14 +10580,14 @@ var DetailSchema2 = object({
     mergeRequest: object({
       description: string2().nullable(),
       discussions: object({ nodes: array(DiscussionSchema) }),
-      headPipeline: DetailPipelineSchema.nullable()
+      headPipeline: DetailTreeSchema.nullable()
     }).nullable()
   }).nullable()
 });
 var BranchDetailSchema2 = object({
   project: object({
     repository: object({
-      commit: object({ webUrl: string2(), latestPipeline: DetailPipelineSchema.nullable() }).nullable()
+      commit: object({ pipelines: object({ nodes: array(DetailTreeSchema) }).nullable() }).nullable()
     }).nullable()
   }).nullable()
 });
@@ -10749,33 +10807,100 @@ async function branchCi2(account, http, refs) {
     return commit === null ? [] : [{ ref, url: commit.webUrl, ci: toCi3(account, commit.latestPipeline, commit.webUrl) }];
   }));
 }
+var repoOf2 = (account, pipeline, fallback) => pipeline.project === null ? fallback : { host: account.host, path: pipeline.project.fullPath.toLowerCase() };
+var workflowIdOf = (path, { source, pipelineSchedule, sourceJob }) => [path, source ?? "", pipelineSchedule?.id ?? sourceJob?.name ?? ""].join("\x00");
+var workflowOf = ({ pipelineSchedule, sourceJob, name }) => pipelineSchedule?.description ?? sourceJob?.name ?? name ?? "Pipeline";
+var pipelineUrl = (account, { path }) => path === null ? serverOf(account) : `${serverOf(account)}${path}`;
+var toOrigin2 = (account, pipeline, repo) => ({
+  id: idOf(pipeline.id),
+  workflowId: workflowIdOf(repoOf2(account, pipeline, repo).path, pipeline),
+  event: pipeline.source ?? "unknown",
+  createdAt: pipeline.createdAt,
+  firstAttempt: (pipeline.retried?.nodes ?? []).length === 0 && (pipeline.started?.nodes ?? []).length === 0,
+  url: pipelineUrl(account, pipeline)
+});
+function latest(trees) {
+  const kinds = new Map;
+  for (const tree of trees) {
+    const kind = workflowIdOf("", tree);
+    if (!kinds.has(kind))
+      kinds.set(kind, [tree, ...tree.downstream?.nodes ?? []]);
+  }
+  return [...kinds.values()].flat();
+}
+function toRuns2(account, repo, head, trees) {
+  return latest(trees).map((pipeline) => ({
+    ...toOrigin2(account, pipeline, repo),
+    head,
+    workflow: workflowOf(pipeline),
+    state: STATUS2[pipeline.status] ?? "neutral",
+    updatedAt: pipeline.finishedAt ?? pipeline.updatedAt
+  }));
+}
+function toTime2({ startedAt, finishedAt }, state) {
+  if (startedAt === null)
+    return null;
+  const time = { startedAt, endedAt: finishedAt };
+  return finishedAt !== null || state === "running" ? time : null;
+}
 function toJobs3(account, repo, pipeline) {
-  if (pipeline === null)
-    return [];
-  const origin = serverOf(account);
-  const pipelineUrl = pipeline.path === null ? origin : `${origin}${pipeline.path}`;
+  const runId = idOf(pipeline.id);
   return (pipeline.jobs?.nodes ?? []).flatMap((job) => {
     if (job.id === null)
       return [];
     const failedFreely = job.status === "FAILED" && job.allowFailure;
+    const state = failedFreely ? "neutral" : STATUS2[job.status ?? ""] ?? "neutral";
     return [
       {
         id: `job:${idOf(job.id)}`,
         name: job.name ?? "job",
-        group: job.stage?.name ?? null,
-        state: failedFreely ? "neutral" : STATUS2[job.status ?? ""] ?? "neutral",
-        url: job.webPath === null ? pipelineUrl : `${origin}${job.webPath}`,
-        control: job.kind === "BRIDGE" ? { kind: "external" } : {
+        group: workflowOf(pipeline),
+        stage: job.stage?.name ?? null,
+        state,
+        url: job.webPath === null ? pipelineUrl(account, pipeline) : `${serverOf(account)}${job.webPath}`,
+        control: job.kind === "BRIDGE" ? { kind: "trigger", runId } : {
           kind: "run",
-          repo,
-          runId: idOf(pipeline.id),
+          repo: repoOf2(account, pipeline, repo),
+          runId,
           jobId: idOf(job.id),
           playable: job.playable
         },
-        time: null
+        time: toTime2(job, state)
       }
     ];
   });
+}
+function checksOf(account, repo, trees) {
+  const pipelines = latest(trees);
+  return {
+    jobs: pipelines.flatMap((pipeline) => toJobs3(account, repo, pipeline)),
+    runs: pipelines.map((pipeline) => toOrigin2(account, pipeline, repo))
+  };
+}
+async function runs2(account, http, prs, refs) {
+  const [onPrs, onBranches] = await Promise.all([
+    inChunks(prs, RUNS_CHUNK, (chunk) => graphql2(account, http, perProjectQuery(chunk.length, "i", (i) => `mergeRequest(iid: $i${i}) { headPipeline { ${withDownstream(RUN_FIELDS2)} } }`), perProjectVariables("i", chunk.map((pr) => [pr.repo, String(pr.number)])), MrRunsSchema)),
+    inChunks(refs, RUNS_CHUNK, (chunk) => graphql2(account, http, perProjectQuery(chunk.length, "b", (i) => `repository { commit(ref: $b${i}) { pipelines(ref: $b${i}, first: ${HEAD_PIPELINES}) { nodes { ${withDownstream(RUN_FIELDS2)} } } } }`), perBranchVariables(chunk), BranchRunsSchema2))
+  ]);
+  if (!onPrs.ok)
+    return onPrs;
+  if (!onBranches.ok)
+    return onBranches;
+  return ok([
+    ...byAlias(onPrs.value).flatMap(([pr, project]) => {
+      const pipeline = project?.mergeRequest?.headPipeline ?? null;
+      return pipeline === null ? [] : toRuns2(account, pr.repo, pr.key, [pipeline]);
+    }),
+    ...byAlias(onBranches.value).flatMap(([ref, project]) => toRuns2(account, ref.repo, branchKey(ref), project?.repository?.commit?.pipelines?.nodes ?? []))
+  ]);
+}
+async function pastRuns2(account, http, workflowId) {
+  const [path = "", source = ""] = workflowId.split("\x00");
+  const variables = { p: path, s: source };
+  const answer = await graphql2(account, http, PAST_RUNS_QUERY2, variables, PastRunsSchema2);
+  if (!answer.ok)
+    return answer;
+  return ok((answer.value.project?.pipelines?.nodes ?? []).flatMap((pipeline) => pipeline.duration === null || workflowIdOf(path, pipeline) !== workflowId ? [] : [{ event: source, ms: (pipeline.duration + (pipeline.queuedDuration ?? 0)) * 1000 }]));
 }
 var toComment3 = (note, fallbackUrl) => ({
   author: note.author?.username ?? "ghost",
@@ -10812,14 +10937,15 @@ async function detail2(account, http, pr) {
   const mr = project?.mergeRequest ?? null;
   if (project === null || mr === null)
     return err({ kind: "http", status: 404, message: "the PR is gone" });
+  const { headPipeline } = mr;
+  const passes = project.onlyAllowMergeIfPipelineSucceeds === true && headPipeline !== null;
   return ok({
     body: mr.description ?? "",
     discussions: toDiscussions2(mr.discussions.nodes, pr.url),
-    jobs: toJobs3(account, pr.repo, mr.headPipeline),
-    runs: [],
+    ...checksOf(account, pr.repo, headPipeline === null ? [] : [headPipeline]),
     changes: [],
     rules: {
-      checks: project.onlyAllowMergeIfPipelineSucceeds === true ? "all" : [],
+      checks: passes ? idOf(headPipeline.id) : [],
       threads: project.onlyAllowMergeIfAllDiscussionsAreResolved === true
     }
   });
@@ -10834,8 +10960,7 @@ async function branchDetail2(account, http, ref) {
   return ok({
     body: null,
     discussions: [],
-    jobs: toJobs3(account, ref.repo, commit.latestPipeline),
-    runs: [],
+    ...checksOf(account, ref.repo, commit.pipelines?.nodes ?? []),
     rules: null,
     changes: []
   });
@@ -10872,8 +10997,8 @@ var gitlab = {
   branchCi: branchCi2,
   detail: detail2,
   branchDetail: branchDetail2,
-  runs: null,
-  pastRuns: null,
+  runs: runs2,
+  pastRuns: pastRuns2,
   change: null,
   log: log2,
   async merge(account, http, pr, method, deleteBranch) {
@@ -12204,6 +12329,7 @@ var DetailSchema3 = object({
     id: string2(),
     name: string2(),
     group: string2().nullable(),
+    stage: string2().nullable(),
     state: _enum(CI_STATES),
     url: string2(),
     control: discriminatedUnion("kind", [
@@ -12214,12 +12340,13 @@ var DetailSchema3 = object({
         jobId: number2(),
         playable: boolean2()
       }),
+      object({ kind: literal("trigger"), runId: number2() }),
       object({ kind: literal("external") })
     ]),
     time: object({ startedAt: string2(), endedAt: string2().nullable() }).nullable()
   })),
   runs: array(object(RunOriginFields)),
-  rules: object({ checks: union([literal("all"), array(string2())]), threads: boolean2() }).nullable(),
+  rules: object({ checks: union([number2(), array(string2())]), threads: boolean2() }).nullable(),
   changes: array(_enum(CHANGE_KINDS))
 });
 var entry = (value) => object({ key: string2(), signature: string2(), at: number2(), value });
@@ -12498,7 +12625,7 @@ var heading = (text, t) => div3().pt(6).text_size(11).font_semibold().text_color
 var markdown = (id, text) => TextView.markdown(id, text).selectable(true).text_size(12.5);
 function jobRow(job, handlers, t) {
   const mark = ciMark(job.state, t);
-  return h_flex2().id(`job:${job.id}`).gap(8).px(6).h(24).rounded(5).text_size(12).cursor_pointer().when(job.id === handlers.cursor, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => handlers.pickJob(job, cx)).child(div3().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div3().flex_1().min_w(0).truncate().text_color(t.foreground).child(job.name)).children(job.time === null ? [] : [
+  return h_flex2().id(`job:${job.id}`).gap(8).px(6).h(24).rounded(5).text_size(12).cursor_pointer().when(job.id === handlers.cursor, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => handlers.pickJob(job, cx)).child(div3().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div3().flex_1().min_w(0).truncate().text_color(t.foreground).child(job.name)).children(job.stage === null ? [] : [div3().flex_none().text_size(11).text_color(t.muted_foreground).child(job.stage)]).children(job.time === null ? [] : [
     div3().flex_none().text_size(11).text_color(t.muted_foreground).child(span(jobMs(job.time, handlers.now)))
   ]).child(div3().flex_none().text_size(11).text_color(t.muted_foreground).child(job.log ? "log" : "↗"));
 }

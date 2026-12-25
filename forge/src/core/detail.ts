@@ -1,5 +1,13 @@
 import { countsText } from "./grown";
-import { branchKey, byCiRank, ciState, rollupCi, workflowLabel } from "./model";
+import {
+  branchKey,
+  byCiRank,
+  ciState,
+  controlled,
+  rollupCi,
+  runIdOf,
+  workflowLabel,
+} from "./model";
 import type {
   Account,
   BranchCi,
@@ -68,6 +76,7 @@ export function detailSource({ account, subject }: Target): DetailSource | null 
 export interface JobView {
   readonly id: string;
   readonly name: string;
+  readonly stage: string | null;
   readonly state: CiState;
   readonly url: string;
   /** The forge serves its log; else it opens in the browser. */
@@ -96,9 +105,10 @@ const OTHER = "Other";
 const jobView = (job: Job): JobView => ({
   id: job.id,
   name: job.name,
+  stage: job.stage,
   state: job.state,
   url: job.url,
-  log: job.control.kind !== "external",
+  log: controlled(job),
   time: job.time,
 });
 
@@ -138,7 +148,8 @@ export function jobGroups({ jobs, runs }: Pick<Detail, "jobs" | "runs">): JobGro
       statuses.push(job);
       continue;
     }
-    const run = job.control.kind === "run" ? (origins.get(job.control.runId) ?? null) : null;
+    const runId = runIdOf(job);
+    const run = runId === null ? null : (origins.get(runId) ?? null);
     const key = `${job.group}\0${run?.id ?? ""}`;
     const group = byGroup.get(key);
     if (group === undefined) byGroup.set(key, { name: job.group, run, members: [job] });

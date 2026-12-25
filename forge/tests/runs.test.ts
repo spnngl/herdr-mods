@@ -300,7 +300,7 @@ describe("runsView", () => {
     expect(notes(read([]))).toEqual([]);
     expect(notes({ status: "loading" })).toEqual(["gh: reading runs…"]);
     expect(notes(failed(null))).toEqual(["gh: rate limited"]);
-    expect(notes(null)).toEqual(["gh: GitHub only for now."]);
+    expect(notes(null)).toEqual(["gh: not on Forgejo yet."]);
   });
 
   test("keeps the last runs beside a failure", () => {
@@ -317,7 +317,7 @@ describe("runsView", () => {
     }));
     const hidden = new Set([account("b").id]);
     const shown = runsView({ ...INPUT, accounts, hidden }, () => null, noPast, true);
-    expect(shown.notes).toEqual(["a, c: GitHub only for now."]);
+    expect(shown.notes).toEqual(["a, c: not on Forgejo yet."]);
     expect(shown.accounts.map((chip) => chip.hidden)).toEqual([false, true, false]);
   });
 

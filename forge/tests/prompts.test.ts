@@ -21,6 +21,7 @@ const job = (id: number, state: Job["state"] = "failure"): Job => ({
   id: `check:${id}`,
   name: `job ${id}`,
   group: "CI",
+  stage: null,
   state,
   url: `https://ci/${id}`,
   time: null,
