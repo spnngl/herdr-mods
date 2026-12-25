@@ -749,6 +749,7 @@ const toOrigin = (account: Account, pipeline: RunPipeline, repo: RepoRef): RunOr
   createdAt: pipeline.createdAt,
   firstAttempt:
     (pipeline.retried?.nodes ?? []).length === 0 && (pipeline.started?.nodes ?? []).length === 0,
+  state: STATUS[pipeline.status] ?? "neutral",
   url: pipelineUrl(account, pipeline),
 });
 
@@ -777,7 +778,6 @@ function toRuns(
     ...toOrigin(account, pipeline, repo),
     head,
     workflow: workflowOf(pipeline),
-    state: STATUS[pipeline.status] ?? "neutral",
     updatedAt: pipeline.finishedAt ?? pipeline.updatedAt,
   }));
 }
@@ -793,6 +793,8 @@ function toJobs(account: Account, repo: RepoRef, pipeline: DetailPipeline): Job[
   const runId = idOf(pipeline.id);
   return (pipeline.jobs?.nodes ?? []).flatMap((job): Job[] => {
     if (job.id === null) return [];
+    // A status another tool set on the pipeline, as Renovate's: it has no page either.
+    const status = job.id.includes("/GenericCommitStatus/");
     const failedFreely = job.status === "FAILED" && job.allowFailure;
     const state = failedFreely ? "neutral" : (STATUS[job.status ?? ""] ?? "neutral");
     return [
@@ -803,13 +805,13 @@ function toJobs(account: Account, repo: RepoRef, pipeline: DetailPipeline): Job[
         stage: job.stage?.name ?? null,
         state,
         url:
-          job.webPath === null
+          job.webPath === null || status
             ? pipelineUrl(account, pipeline)
             : `${serverOf(account)}${job.webPath}`,
         // A bridge triggers another pipeline: it has no trace of its own.
         control:
-          job.kind === "BRIDGE"
-            ? { kind: "trigger", runId }
+          job.kind === "BRIDGE" || status
+            ? { kind: "logless", runId }
             : {
                 kind: "run",
                 repo: repoOf(account, pipeline, repo),

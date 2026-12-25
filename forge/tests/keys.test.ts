@@ -55,6 +55,7 @@ const GROUP: GroupView = {
     event: "push",
     createdAt: "2026-12-02T11:00:00Z",
     firstAttempt: true,
+    state: "failure",
     url: "https://run/2",
   },
   folded: false,

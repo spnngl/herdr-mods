@@ -42,6 +42,7 @@ const DETAIL: Detail = {
       event: "push",
       createdAt: "2026-12-01T10:00:00Z",
       firstAttempt: true,
+      state: "failure",
       url: "https://run",
     },
   ],
@@ -165,7 +166,7 @@ describe("parseCache", () => {
         jobs: DETAIL.jobs.map((job) => ({
           ...job,
           stage: "deploy",
-          control: { kind: "trigger", runId: 1 },
+          control: { kind: "logless", runId: 1 },
         })),
       }),
     ],

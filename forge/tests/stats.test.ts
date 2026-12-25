@@ -40,6 +40,7 @@ const origin = (id: number, minutes: number, fields: Partial<RunOrigin> = {}): R
   event: "push",
   createdAt: ago(minutes),
   firstAttempt: true,
+  state: "success",
   url: "u",
   ...fields,
 });
@@ -206,7 +207,7 @@ describe("ciStats", () => {
   test("a job that starts another run uses no runner, but its run is still timed", () => {
     const trigger: Job = {
       ...job("deploy", 1, "running", ran(5, null)),
-      control: { kind: "trigger", runId: 1 },
+      control: { kind: "logless", runId: 1 },
     };
     const history = past({ W1: minutes(30, 30, 30, 30, 40) });
     expect(stats([trigger], [origin(1, 20)], history)).toMatchObject({
@@ -219,6 +220,10 @@ describe("ciStats", () => {
   test("a run with no job started still waits; one that waits for you does not", () => {
     expect(stats([job("a", 1, "queued", null)], [origin(1, 11)]).waitMs).toBe(11 * MIN);
     expect(stats([job("a", 1, "manual", null)], [origin(1, 11)]).waitMs).toBeNull();
+    // Its next jobs are queued behind the one you start.
+    const waiting = origin(1, 11, { state: "manual" });
+    const jobs = [job("a", 1, "manual", null), job("b", 1, "queued", null)];
+    expect(stats(jobs, [waiting], past({ W1: TEN }))).toEqual(none);
   });
 
   test("takes the longest wait and the longest run", () => {
@@ -308,6 +313,13 @@ describe("readyLeft", () => {
 
   test("cannot tell for another CI's check", () => {
     expect(ready([job("ci", null, "running", null), slow])).toBeNull();
+  });
+
+  test("cannot tell for a check behind a job you start", () => {
+    const jobs = [job("ci", 1, "queued", null), slow];
+    const waiting = [origin(1, 0, { state: "manual" }), origin(2, 0)];
+    const one = pr(1, { mergeable: "blocked" });
+    expect(readyLeft(one, detail({ jobs, runs: waiting }), history, NOW)).toBeNull();
   });
 
   test("is only for a PR that nothing else blocks", () => {

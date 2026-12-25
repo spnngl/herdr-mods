@@ -10,6 +10,7 @@ import {
   shutId,
   stopsOf,
 } from "../src/core/detail";
+import { rollupCi } from "../src/core/model";
 import type {
   CiState,
   Comment,
@@ -144,6 +145,7 @@ const origin = (id: number, event: string, firstAttempt = true): RunOrigin => ({
   event,
   createdAt: "2026-12-02T11:00:00Z",
   firstAttempt,
+  state: "success",
   url: `https://run/${id}`,
 });
 
@@ -228,7 +230,7 @@ describe("jobGroups", () => {
     const trigger: Job = {
       ...job("deploy", "CI", "success"),
       stage: "ship",
-      control: { kind: "trigger", runId: 1 },
+      control: { kind: "logless", runId: 1 },
     };
     const groups = grouped([job("build", "CI", "success"), trigger], [origin(1, "push")]);
     expect(
@@ -242,6 +244,25 @@ describe("jobGroups", () => {
         ],
       ],
     ]);
+  });
+
+  test("a run's state is the forge's, and the jobs nobody started come after those that ran", () => {
+    const jobs = [
+      job("deploy", "CI", "manual"),
+      job("skip", "CI", "skipped"),
+      job("build", "CI", "success"),
+    ];
+    const [passed] = grouped(jobs, [origin(1, "push")]);
+    expect(passed?.state).toBe("success");
+    expect(passed?.jobs.map(({ name, log }) => [name, log])).toEqual([
+      ["build", true],
+      ["deploy", false],
+      ["skip", true],
+    ]);
+    const next = [...jobs, job("after", "CI", "queued")];
+    const [waiting] = grouped(next, [{ ...origin(1, "push"), state: "manual" }]);
+    expect(waiting?.state).toBe("manual");
+    expect(waiting?.jobs.map(({ name }) => name)).toEqual(["deploy", "after", "build", "skip"]);
   });
 
   test("keeps every job once, and each group's state is its jobs' rollup", () => {
@@ -262,7 +283,7 @@ describe("jobGroups", () => {
         );
         for (const group of groups) {
           expect(group.jobs.length).toBeGreaterThan(0);
-          expect<unknown>(group.state).toBe(group.jobs[0]?.state);
+          expect<unknown>(group.state).toBe(rollupCi(group.members.map((one) => one.state)));
         }
         const other = groups.findIndex((group) => group.name === "Other");
         expect(other === -1 || other === groups.length - 1).toBe(true);

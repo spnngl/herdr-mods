@@ -95,10 +95,10 @@ export function leftText(left: TimeLeft): string {
 export const runJobs = (jobs: readonly Job[], run: number | null): readonly Job[] =>
   run === null ? jobs : jobs.filter((job) => runIdOf(job) === run);
 
-/** The runs of `detail` with a job still pending. */
+/** The runs of `detail` with a job still pending, but for those that wait for someone. */
 export function pendingRuns({ jobs, runs }: Pick<Detail, "jobs" | "runs">): readonly RunOrigin[] {
   const ids = new Set(jobs.filter(pending).map(runIdOf));
-  return runs.filter((run) => ids.has(run.id));
+  return runs.filter((run) => run.state !== "manual" && ids.has(run.id));
 }
 
 /** What the jobs of a head commit took, on the forge's runners. */
@@ -139,7 +139,8 @@ export function ciStats(
     // Only the first job: a later one may have waited for another job instead.
     if (ran.length > 0)
       waits.push(Math.max(Math.min(...ran.map((time) => Date.parse(time.startedAt))) - created, 0));
-    else if (members.some(pending)) waits.push(Math.max(now - created, 0));
+    else if (run.state !== "manual" && members.some(pending))
+      waits.push(Math.max(now - created, 0));
     const ends = ran.flatMap(({ endedAt }) => (endedAt === null ? [] : [Date.parse(endedAt)]));
     if (ends.length > 0) took.push(Math.max(...ends) - created);
   }
@@ -193,8 +194,8 @@ export function readyLeft(
     const reported = detail.jobs.filter((job) => isCheck(name, job.name));
     for (const job of reported.filter(pending)) {
       const id = runIdOf(job);
-      // Another CI's check: nothing says how long it takes.
-      if (id === null) return null;
+      // Another CI's check, or a run that waits for someone: nothing says how long it takes.
+      if (id === null || !runs.some((run) => run.id === id)) return null;
       awaited.add(id);
     }
     if (reported.length === 0) for (const run of runs) awaited.add(run.id);

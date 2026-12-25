@@ -2,6 +2,7 @@ import { countsText } from "./grown";
 import {
   branchKey,
   byCiRank,
+  byJobRank,
   ciState,
   controlled,
   rollupCi,
@@ -79,7 +80,7 @@ export interface JobView {
   readonly stage: string | null;
   readonly state: CiState;
   readonly url: string;
-  /** The forge serves its log; else it opens in the browser. */
+  /** The forge serves its log; else it opens in the browser, as one nobody started does. */
   readonly log: boolean;
   readonly time: JobTime | null;
 }
@@ -108,21 +109,25 @@ const jobView = (job: Job): JobView => ({
   stage: job.stage,
   state: job.state,
   url: job.url,
-  log: controlled(job),
+  log: controlled(job) && job.state !== "manual",
   time: job.time,
 });
 
 /** `members` is never empty: a group exists for its jobs. */
 function jobGroup(name: string, members: readonly Job[], run: RunOrigin | null): JobGroup {
+  const state = run?.state ?? rollupCi(members.map((job) => job.state)) ?? "neutral";
+  // What a run that waits for someone waits for comes first.
+  const first = state === "manual" ? "manual" : null;
+  const last = (job: JobView): number => (job.state === first ? 0 : 1);
   return {
     id: run === null ? `group:${name}` : runGroupId(run.id),
     name,
     run,
     members,
-    state: rollupCi(members.map((job) => job.state)) ?? "neutral",
+    state,
     jobs: sorted(
       members.map(jobView),
-      (a, b) => byCiRank(a.state, b.state) || a.name.localeCompare(b.name),
+      (a, b) => last(a) - last(b) || byJobRank(a.state, b.state) || a.name.localeCompare(b.name),
     ),
   };
 }

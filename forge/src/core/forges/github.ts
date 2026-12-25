@@ -117,6 +117,7 @@ const CHECK_FIELDS = `checkSuites(first: 50) {
   nodes {
     app { name }
     repository { nameWithOwner }
+    status conclusion
     workflowRun { databaseId event runAttempt url createdAt workflow { id name } }
     checkRuns(first: 100) {
       nodes { databaseId name status conclusion startedAt completedAt detailsUrl url }
@@ -296,6 +297,8 @@ const ChecksSchema = z.object({
         // An app since uninstalled.
         app: z.object({ name: z.string() }).nullable(),
         repository: z.object({ nameWithOwner: z.string() }),
+        status: z.string(),
+        conclusion: z.string().nullable(),
         workflowRun: RunOriginSchema.nullable(),
         checkRuns: z.object({ nodes: z.array(CheckRunSchema) }),
       }),
@@ -831,19 +834,20 @@ const branchRunsQuery = (count: number): string =>
     }`,
   );
 
-const toOrigin = (run: z.infer<typeof RunOriginSchema>): RunOrigin => ({
+const toOrigin = (run: z.infer<typeof RunOriginSchema>, suite: Ended): RunOrigin => ({
   id: run.databaseId,
   workflowId: run.workflow.id,
   event: run.event,
   createdAt: run.createdAt,
   firstAttempt: run.runAttempt === 1,
+  state: runState(suite),
   url: run.url,
 });
 
 /** The runs behind the jobs of `toJobs`. */
 const originsOf = (checks: Checks): RunOrigin[] =>
-  checks.checkSuites.nodes.flatMap(({ workflowRun }) =>
-    workflowRun === null ? [] : [toOrigin(workflowRun)],
+  checks.checkSuites.nodes.flatMap((suite) =>
+    suite.workflowRun === null ? [] : [toOrigin(suite.workflowRun, suite)],
   );
 
 const toRuns = (head: string, suites: z.infer<typeof RunSuitesSchema>): Run[] =>
@@ -852,10 +856,9 @@ const toRuns = (head: string, suites: z.infer<typeof RunSuitesSchema>): Run[] =>
       ? []
       : [
           {
-            ...toOrigin(run),
+            ...toOrigin(run, suite),
             head,
             workflow: run.workflow.name,
-            state: runState(suite),
             updatedAt: run.updatedAt,
           },
         ],
@@ -936,7 +939,10 @@ function toTime({
   return RAN.has(state) && completedAt !== null ? { startedAt, endedAt: completedAt } : null;
 }
 
-function runState(run: Pick<z.infer<typeof CheckRunSchema>, "status" | "conclusion">): CiState {
+/** How far a check run, or the suite of a workflow run, is. */
+type Ended = Pick<z.infer<typeof CheckRunSchema>, "status" | "conclusion">;
+
+function runState(run: Ended): CiState {
   if (run.status !== "COMPLETED") return RUN_STATUS[run.status] ?? "queued";
   return CONCLUSION[run.conclusion ?? ""] ?? "neutral";
 }

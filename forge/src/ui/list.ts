@@ -14,7 +14,6 @@ import type {
   SpaceChip,
   StackCell,
 } from "../core/view";
-import { barOf } from "../core/grown";
 import type { GrownView } from "../core/grown";
 import type { AccountId, CiState } from "../core/model";
 import { GROWN_PART, grownPart, stateBar } from "./grown";
@@ -58,6 +57,9 @@ export interface ListHandlers {
   /** A side panel: a row keeps its state, its title and one tag. */
   readonly narrow: boolean;
 }
+
+/** What a row is drawn with. */
+type RowHandlers = ListHandlers & Pick<ListView, "repoNames">;
 
 /** Picks an account: alone, or with ⌘ or ctrl, hides or shows just it. */
 export type PickAccount = (id: AccountId, one: boolean, cx: Context) => void;
@@ -185,14 +187,13 @@ function title(text: string, color: Color, grown: boolean): Element {
     : cell.truncate();
 }
 
-const repoCell = (path: string, narrow: boolean, t: Theme): Element =>
+const repoCell = (path: string, { repoNames }: RowHandlers, t: Theme): Element =>
   div()
     .min_w(0)
     .truncate()
     .text_size(12)
     .text_color(t.muted_foreground)
-    // A side panel has no room for the groups a repo is in.
-    .child(narrow ? path.slice(path.lastIndexOf("/") + 1) : path);
+    .child(repoNames.get(path) ?? path);
 
 /** What to know of a PR beside its title, what needs you first. */
 const prTags = (row: PrRow, t: Theme): Element[] => [
@@ -203,7 +204,7 @@ const prTags = (row: PrRow, t: Theme): Element[] => [
   ...(row.autoMerge ? [tag("auto-merge", GREEN)] : []),
 ];
 
-function prRow(row: PrRow, grown: boolean, handlers: ListHandlers, t: Theme): Element {
+function prRow(row: PrRow, grown: boolean, handlers: RowHandlers, t: Theme): Element {
   const { space: show, narrow } = handlers;
   const { stack } = row;
   const hidden = stack?.fold?.hidden ?? 0;
@@ -220,7 +221,7 @@ function prRow(row: PrRow, grown: boolean, handlers: ListHandlers, t: Theme): El
       // The repo is cut, never the number, once the title is at its least width.
       h_flex()
         .min_w(0)
-        .children(under ? [] : [repoCell(row.repo, narrow, t)])
+        .children(under ? [] : [repoCell(row.repo, handlers, t)])
         .child(
           div().flex_none().text_size(12).text_color(t.muted_foreground).child(row.numberLabel),
         ),
@@ -244,23 +245,23 @@ function prRow(row: PrRow, grown: boolean, handlers: ListHandlers, t: Theme): El
     .child(ageCell(row.age, t));
 }
 
-const branchRow = (row: BranchRow, grown: boolean, handlers: ListHandlers, t: Theme): Element =>
+const branchRow = (row: BranchRow, grown: boolean, handlers: RowHandlers, t: Theme): Element =>
   h_flex()
     .items_start()
     .gap(GAP)
     .child(ciCell(row.ci, t))
-    .child(repoCell(row.repo, handlers.narrow, t))
+    .child(repoCell(row.repo, handlers, t))
     .child(title(row.branch, t.foreground, grown))
     .children(spaceChips(row.spaces, handlers.space, t))
     .child(tag(row.ci ?? "no CI", t.muted_foreground));
 
-const inboxRow = (row: InboxRow, grown: boolean, { narrow }: ListHandlers, t: Theme): Element =>
+const inboxRow = (row: InboxRow, grown: boolean, handlers: RowHandlers, t: Theme): Element =>
   h_flex()
     .items_start()
     .gap(GAP)
-    .child(repoCell(row.repo, narrow, t))
+    .child(repoCell(row.repo, handlers, t))
     .child(title(row.title, t.foreground, grown).min_w(140))
-    .children(narrow ? [] : [tag(row.reason.replaceAll("_", " "), t.muted_foreground)])
+    .children(handlers.narrow ? [] : [tag(row.reason.replaceAll("_", " "), t.muted_foreground)])
     .child(ageCell(row.age, t));
 
 /** A CI state as a filled disc: seen before it is read. */
@@ -283,7 +284,7 @@ function badge(state: CiState, t: Theme): Element {
 }
 
 /** The PR or branch, over its workflows by state: a bar and a count. */
-const ciRow = (row: CiRow, grown: boolean, handlers: ListHandlers, t: Theme): Element =>
+const ciRow = (row: CiRow, grown: boolean, handlers: RowHandlers, t: Theme): Element =>
   h_flex()
     .items_start()
     .gap(GAP)
@@ -296,7 +297,7 @@ const ciRow = (row: CiRow, grown: boolean, handlers: ListHandlers, t: Theme): El
           h_flex()
             .items_start()
             .gap(GAP)
-            .child(repoCell(row.repo, handlers.narrow, t))
+            .child(repoCell(row.repo, handlers, t))
             .child(title(row.subject, t.foreground, grown).min_w(140))
             .children(spaceChips(row.spaces, handlers.space, t))
             .child(ageCell(row.age, t)),
@@ -305,12 +306,7 @@ const ciRow = (row: CiRow, grown: boolean, handlers: ListHandlers, t: Theme): El
           h_flex()
             .items_center()
             .gap(GAP)
-            .child(
-              div()
-                .flex_1()
-                .min_w(40)
-                .child(stateBar(barOf(row.workflows), t)),
-            )
+            .child(div().flex_1().min_w(40).child(stateBar(row.bar, t)))
             .child(
               div()
                 .min_w(0)
@@ -322,7 +318,7 @@ const ciRow = (row: CiRow, grown: boolean, handlers: ListHandlers, t: Theme): El
         ),
     );
 
-function content(item: Row, grown: boolean, handlers: ListHandlers, t: Theme): Element {
+function content(item: Row, grown: boolean, handlers: RowHandlers, t: Theme): Element {
   switch (item.kind) {
     case "pr":
       return prRow(item, grown, handlers, t);
@@ -342,7 +338,7 @@ function content(item: Row, grown: boolean, handlers: ListHandlers, t: Theme): E
  * A row. All the rows of a list grow by the same height, at the same speed:
  * as one shrinks and the next grows, that one stays under the pointer.
  */
-function rowElement(item: Row, handlers: ListHandlers, t: Theme): Element {
+function rowElement(item: Row, handlers: RowHandlers, t: Theme): Element {
   const { selected, click, over, workflow } = handlers;
   const view = handlers.grown?.row === item.id ? handlers.grown.view : null;
   const rest = item.kind === "ci" ? CI_HEIGHT : ROW_HEIGHT;
@@ -426,6 +422,7 @@ export function sections(
   const children: Element[] = view.notes.map((note) =>
     div().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(note),
   );
+  const drawn = { ...handlers, repoNames: view.repoNames };
   let selectedChild = -1;
   for (const section of view.sections) {
     children.push(sectionHeader(section, handlers.foldSection, t));
@@ -436,7 +433,7 @@ export function sections(
     }
     for (const item of section.rows) {
       if (item.id === handlers.selected?.id) selectedChild = children.length;
-      children.push(rowElement(item, handlers, t));
+      children.push(rowElement(item, drawn, t));
     }
   }
   const folded = view.sections.some((section) => section.fold !== null);

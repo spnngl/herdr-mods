@@ -8,7 +8,7 @@ import { prKey } from "../src/core/model";
 import type { BranchCi, ForgeError, InboxItem, Listing, PullRequest } from "../src/core/model";
 import { err, ok } from "../src/core/result";
 import type { EntryState } from "../src/core/store";
-import { actionable, age, describeError, listView, readRepos } from "../src/core/view";
+import { actionable, age, describeError, listView, readRepos, repoNames } from "../src/core/view";
 import type { ListInput, SpaceInput } from "../src/core/view";
 import { account } from "./accounts";
 import { detailIn, filterOf } from "./rows";
@@ -725,5 +725,28 @@ describe("detailView of the new rows", () => {
       { label: "You are", value: "not involved; a space has its branch" },
       { label: "Spaces", value: "space s1" },
     ]);
+  });
+});
+
+const named = (...paths: string[]) => [...repoNames(paths.map((repo) => ({ repo }))).values()];
+
+describe("repoNames", () => {
+  test("keeps a repo's last part, and the groups that tell it from another", () => {
+    expect(named("a/b/api", "a/web", "a/web")).toEqual(["api", "web"]);
+    expect(named("a/b/api", "a/c/api", "web")).toEqual(["b/api", "c/api", "web"]);
+    expect(named("api", "x/api")).toEqual(["api", "x/api"]);
+  });
+
+  test("never gives two repos one name", () => {
+    const path = fc
+      .array(fc.constantFrom("a", "b", "c"), { minLength: 1, maxLength: 4 })
+      .map((parts) => parts.join("/"));
+    fc.assert(
+      fc.property(fc.uniqueArray(path), (paths) => {
+        const names = named(...paths);
+        expect(new Set(names).size).toBe(paths.length);
+        names.forEach((name, i) => expect(paths[i]?.endsWith(name)).toBe(true));
+      }),
+    );
   });
 });

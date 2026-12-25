@@ -13,7 +13,7 @@ const job = (name: string, state: CiState, runId: number | null = null): Job => 
   state,
   url: "u",
   time: null,
-  control: runId === null ? { kind: "external" } : { kind: "trigger", runId },
+  control: runId === null ? { kind: "external" } : { kind: "logless", runId },
 });
 
 const thread = (id: string, resolved: boolean): Discussion => ({

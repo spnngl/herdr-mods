@@ -728,7 +728,7 @@ describe("gitlab.detail", () => {
     };
     const { jobs, runs } = await detailOf({ headPipeline: pipeline([trigger], { downstream }) });
     expect(jobs.map(({ group, control: driven }) => [group, driven])).toEqual([
-      ["Pipeline", { kind: "trigger", runId: 42 }],
+      ["Pipeline", { kind: "logless", runId: 42 }],
       ["deploy", { ...control(2), runId: 43 }],
       ["deploy", { ...control(3), runId: 44, repo: { ...REPO, path: "other/repo" } }],
     ]);
@@ -854,7 +854,7 @@ describe("gitlab.detail", () => {
         state: "manual",
         url: jobUrl(4),
         time: null,
-        control: { kind: "trigger", runId: 42 },
+        control: { kind: "logless", runId: 42 },
       },
       {
         id: "job:6",
@@ -875,6 +875,19 @@ describe("gitlab.detail", () => {
         url: jobUrl(7),
         time: null,
         control: control(7),
+      },
+    ]);
+  });
+
+  test("a status another tool set has no log, and only the pipeline's page", async () => {
+    const status = job(1, { id: "gid://gitlab/GenericCommitStatus/1", status: "PENDING" });
+    const { jobs } = await detailOf({ headPipeline: pipeline([status]) });
+    expect(jobs).toMatchObject([
+      {
+        id: "job:1",
+        state: "queued",
+        url: "https://gitlab.example.io/group/sub/repo/-/pipelines/42",
+        control: { kind: "logless", runId: 42 },
       },
     ]);
   });

@@ -6267,6 +6267,9 @@ var CHANGE_KINDS = [
   "draft"
 ];
 var byCiRank = (a, b) => CI_RANK[a] - CI_RANK[b];
+var UNSTARTED_RANK = CI_RANK.success + 0.5;
+var jobRank = (state) => state === "manual" ? UNSTARTED_RANK : CI_RANK[state];
+var byJobRank = (a, b) => jobRank(a) - jobRank(b);
 function rollupCi(states) {
   let worst = null;
   for (const state of states) {
@@ -6849,7 +6852,7 @@ function leftText(left) {
 var runJobs = (jobs, run) => run === null ? jobs : jobs.filter((job) => runIdOf(job) === run);
 function pendingRuns({ jobs, runs }) {
   const ids = new Set(jobs.filter(pending2).map(runIdOf));
-  return runs.filter((run) => ids.has(run.id));
+  return runs.filter((run) => run.state !== "manual" && ids.has(run.id));
 }
 var longest = (times) => times.length === 0 ? null : Math.max(...times);
 function ciStats(jobs, runs, past, now) {
@@ -6866,7 +6869,7 @@ function ciStats(jobs, runs, past, now) {
     const created = Date.parse(run.createdAt);
     if (ran.length > 0)
       waits.push(Math.max(Math.min(...ran.map((time) => Date.parse(time.startedAt))) - created, 0));
-    else if (members.some(pending2))
+    else if (run.state !== "manual" && members.some(pending2))
       waits.push(Math.max(now - created, 0));
     const ends = ran.flatMap(({ endedAt }) => endedAt === null ? [] : [Date.parse(endedAt)]);
     if (ends.length > 0)
@@ -6903,7 +6906,7 @@ function readyLeft(pr, detail, past, now) {
     const reported = detail.jobs.filter((job) => isCheck(name, job.name));
     for (const job of reported.filter(pending2)) {
       const id = runIdOf(job);
-      if (id === null)
+      if (id === null || !runs.some((run) => run.id === id))
         return null;
       awaited.add(id);
     }
@@ -7068,6 +7071,17 @@ function createStore(now) {
 }
 
 // src/core/view.ts
+var tail = (path, parts) => path.slice(-parts).join("/");
+function repoNames(rows) {
+  const paths = [...new Set(rows.map((row) => row.repo))].map((path) => path.split("/"));
+  return new Map(paths.map((path) => {
+    let parts = 1;
+    const shared = () => paths.some((other) => other !== path && tail(other, parts) === tail(path, parts));
+    while (parts < path.length && shared())
+      parts += 1;
+    return [path.join("/"), tail(path, parts)];
+  }));
+}
 var readRepos = (spaces) => spaces.flatMap(({ repos }) => repos?.ok === true ? [repos.value] : []);
 var TITLES = {
   this_space: "This space",
@@ -7251,6 +7265,16 @@ function thisSpace(focused, listed, cx) {
     note: `No open PR for ${branch.name}.`
   };
 }
+function viewOf({ accounts, hidden, now }, notes, sections) {
+  const rows = sections.flatMap((section) => section.rows);
+  return {
+    accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
+    notes,
+    sections,
+    rows,
+    repoNames: repoNames(rows)
+  };
+}
 function listView(input) {
   const { accounts, sections, hidden, now } = input;
   const listed = listings(accounts.filter(({ account }) => !hidden.has(account.id)));
@@ -7282,12 +7306,7 @@ function listView(input) {
     const mine = role === undefined ? [] : prs.filter((pr) => pr.roles.includes(role));
     return { id, title, rows: prRows(id, mine, cx), note: null, fold: null };
   });
-  return {
-    accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
-    notes: [],
-    sections: views,
-    rows: views.flatMap((section) => section.rows)
-  };
+  return viewOf(input, [], views);
 }
 var REVIEW_TEXT = {
   approved: "approved",
@@ -7898,7 +7917,7 @@ function barOf(items) {
   const counts = new Map;
   for (const { state } of items)
     counts.set(state, (counts.get(state) ?? 0) + 1);
-  return sorted([...counts], ([a], [b]) => byCiRank(a, b)).map(([state, count]) => ({
+  return sorted([...counts], ([a], [b]) => byJobRank(a, b)).map(([state, count]) => ({
     state,
     count
   }));
@@ -8058,17 +8077,20 @@ var jobView = (job) => ({
   stage: job.stage,
   state: job.state,
   url: job.url,
-  log: controlled(job),
+  log: controlled(job) && job.state !== "manual",
   time: job.time
 });
 function jobGroup(name, members, run) {
+  const state = run?.state ?? rollupCi(members.map((job) => job.state)) ?? "neutral";
+  const first = state === "manual" ? "manual" : null;
+  const last = (job) => job.state === first ? 0 : 1;
   return {
     id: run === null ? `group:${name}` : runGroupId(run.id),
     name,
     run,
     members,
-    state: rollupCi(members.map((job) => job.state)) ?? "neutral",
-    jobs: sorted(members.map(jobView), (a, b) => byCiRank(a.state, b.state) || a.name.localeCompare(b.name))
+    state,
+    jobs: sorted(members.map(jobView), (a, b) => last(a) - last(b) || byJobRank(a.state, b.state) || a.name.localeCompare(b.name))
   };
 }
 var grouped = new WeakMap;
@@ -8308,7 +8330,18 @@ function byHead(runs) {
   }
   return heads;
 }
-function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf, unfolded) {
+function counted(runs, detail) {
+  if (detail === null)
+    return runs;
+  const states = new Map(detail.runs.map((run) => [run.id, run.state]));
+  if (runs.some((run) => states.get(run.id) !== run.state))
+    return runs;
+  const ids = new Set(runs.map((run) => run.id));
+  const jobs = detail.jobs.filter((job) => ids.has(runIdOf(job)));
+  return jobs.length === 0 ? runs : jobs;
+}
+function runsView(input, runsOf, pastOf, detailOf, unfolded) {
+  const { accounts, hidden, spaces, filter, now } = input;
   const known = knownSpaces(spaces);
   const notes = [];
   const unsupported = [];
@@ -8340,6 +8373,7 @@ function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf, unf
       const [worst] = members;
       const section = SECTION_OF[worst.state];
       const time = runsTime(members, past, now);
+      const checks = counted(members, detailOf(key));
       const moved = members.filter((run) => SECTION_OF[run.state] === section).map(movedAt).reduce((a, b) => byTime(a, b) < 0 ? b : a);
       found.push({
         section,
@@ -8353,7 +8387,8 @@ function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf, unf
           ci: worst.state,
           url,
           age: age(moved, now),
-          summary: [countsText(members), ...time === null ? [] : [time]].join(" · "),
+          bar: barOf(checks),
+          summary: [countsText(checks), ...time === null ? [] : [time]].join(" · "),
           workflows: members.map((run) => ({
             run: run.id,
             name: workflowLabel(run.workflow, run.event, names),
@@ -8378,12 +8413,7 @@ function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf, unf
     const fold = { folded: !unfolded, count: rows.length };
     return [{ id, title, rows: unfolded ? rows : [], note: null, fold }];
   });
-  return {
-    accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
-    notes,
-    sections,
-    rows: sections.flatMap((section) => section.rows)
-  };
+  return viewOf(input, notes, sections);
 }
 
 // src/core/selection.ts
@@ -9499,6 +9529,7 @@ var CHECK_FIELDS = `checkSuites(first: 50) {
   nodes {
     app { name }
     repository { nameWithOwner }
+    status conclusion
     workflowRun { databaseId event runAttempt url createdAt workflow { id name } }
     checkRuns(first: 100) {
       nodes { databaseId name status conclusion startedAt completedAt detailsUrl url }
@@ -9635,6 +9666,8 @@ var ChecksSchema = object({
     nodes: array(object({
       app: object({ name: string2() }).nullable(),
       repository: object({ nameWithOwner: string2() }),
+      status: string2(),
+      conclusion: string2().nullable(),
       workflowRun: RunOriginSchema.nullable(),
       checkRuns: object({ nodes: array(CheckRunSchema) })
     }))
@@ -9986,21 +10019,21 @@ async function branchCi(account, http, refs) {
 var branchRunsQuery = (count) => perRepoQuery(count, (i) => `    ref(qualifiedName: $b${i}) {
       target { ... on Commit { ${RUN_FIELDS} } }
     }`);
-var toOrigin = (run) => ({
+var toOrigin = (run, suite) => ({
   id: run.databaseId,
   workflowId: run.workflow.id,
   event: run.event,
   createdAt: run.createdAt,
   firstAttempt: run.runAttempt === 1,
+  state: runState(suite),
   url: run.url
 });
-var originsOf = (checks) => checks.checkSuites.nodes.flatMap(({ workflowRun }) => workflowRun === null ? [] : [toOrigin(workflowRun)]);
+var originsOf = (checks) => checks.checkSuites.nodes.flatMap((suite) => suite.workflowRun === null ? [] : [toOrigin(suite.workflowRun, suite)]);
 var toRuns = (head, suites) => suites.nodes.flatMap(({ workflowRun: run, ...suite }) => run === null ? [] : [
   {
-    ...toOrigin(run),
+    ...toOrigin(run, suite),
     head,
     workflow: run.workflow.name,
-    state: runState(suite),
     updatedAt: run.updatedAt
   }
 ]);
@@ -10817,6 +10850,7 @@ var toOrigin2 = (account, pipeline, repo) => ({
   event: pipeline.source ?? "unknown",
   createdAt: pipeline.createdAt,
   firstAttempt: (pipeline.retried?.nodes ?? []).length === 0 && (pipeline.started?.nodes ?? []).length === 0,
+  state: STATUS2[pipeline.status] ?? "neutral",
   url: pipelineUrl(account, pipeline)
 });
 function latest(trees) {
@@ -10833,7 +10867,6 @@ function toRuns2(account, repo, head, trees) {
     ...toOrigin2(account, pipeline, repo),
     head,
     workflow: workflowOf(pipeline),
-    state: STATUS2[pipeline.status] ?? "neutral",
     updatedAt: pipeline.finishedAt ?? pipeline.updatedAt
   }));
 }
@@ -10848,6 +10881,7 @@ function toJobs3(account, repo, pipeline) {
   return (pipeline.jobs?.nodes ?? []).flatMap((job) => {
     if (job.id === null)
       return [];
+    const status = job.id.includes("/GenericCommitStatus/");
     const failedFreely = job.status === "FAILED" && job.allowFailure;
     const state = failedFreely ? "neutral" : STATUS2[job.status ?? ""] ?? "neutral";
     return [
@@ -10857,8 +10891,8 @@ function toJobs3(account, repo, pipeline) {
         group: workflowOf(pipeline),
         stage: job.stage?.name ?? null,
         state,
-        url: job.webPath === null ? pipelineUrl(account, pipeline) : `${serverOf(account)}${job.webPath}`,
-        control: job.kind === "BRIDGE" ? { kind: "trigger", runId } : {
+        url: job.webPath === null || status ? pipelineUrl(account, pipeline) : `${serverOf(account)}${job.webPath}`,
+        control: job.kind === "BRIDGE" || status ? { kind: "logless", runId } : {
           kind: "run",
           repo: repoOf2(account, pipeline, repo),
           runId,
@@ -12297,13 +12331,13 @@ var RunOriginFields = {
   event: string2(),
   createdAt: string2(),
   firstAttempt: boolean2(),
+  state: _enum(CI_STATES),
   url: string2()
 };
 var RunSchema = object({
   ...RunOriginFields,
   head: string2(),
   workflow: string2(),
-  state: _enum(CI_STATES),
   updatedAt: string2()
 });
 var DetailSchema3 = object({
@@ -12340,7 +12374,7 @@ var DetailSchema3 = object({
         jobId: number2(),
         playable: boolean2()
       }),
-      object({ kind: literal("trigger"), runId: number2() }),
+      object({ kind: literal("logless"), runId: number2() }),
       object({ kind: literal("external") })
     ]),
     time: object({ startedAt: string2(), endedAt: string2().nullable() }).nullable()
@@ -12623,11 +12657,20 @@ import { div as div3 } from "gpui-kit";
 import { TextView, h_flex as h_flex2, v_flex as v_flex2 } from "gpui-base";
 var heading = (text, t) => div3().pt(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(text);
 var markdown = (id, text) => TextView.markdown(id, text).selectable(true).text_size(12.5);
-function jobRow(job, handlers, t) {
+function jobEnd(job, start, t) {
+  const end = div3().flex_none().text_size(11);
+  if (start === null)
+    return end.text_color(t.muted_foreground).child(job.log ? "log" : "↗");
+  return end.id("start").px(5).rounded(4).bg(t.background).border_1().border_color(start.asking ? AMBER : t.border).text_color(start.asking ? AMBER : t.foreground).on_click((_event, cx) => {
+    cx.stop_propagation();
+    start.press(cx);
+  }).child(start.asking ? "start?" : "start");
+}
+function jobRow(job, handlers, slots, t) {
   const mark = ciMark(job.state, t);
   return h_flex2().id(`job:${job.id}`).gap(8).px(6).h(24).rounded(5).text_size(12).cursor_pointer().when(job.id === handlers.cursor, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => handlers.pickJob(job, cx)).child(div3().w(12).flex_none().text_color(mark.color).child(mark.glyph)).child(div3().flex_1().min_w(0).truncate().text_color(t.foreground).child(job.name)).children(job.stage === null ? [] : [div3().flex_none().text_size(11).text_color(t.muted_foreground).child(job.stage)]).children(job.time === null ? [] : [
     div3().flex_none().text_size(11).text_color(t.muted_foreground).child(span(jobMs(job.time, handlers.now)))
-  ]).child(div3().flex_none().text_size(11).text_color(t.muted_foreground).child(job.log ? "log" : "↗"));
+  ]).child(jobEnd(job, slots.start(job), t));
 }
 function jobGroup2(group, handlers, slots, t) {
   const { id, name, run, folded, facts } = group;
@@ -12638,7 +12681,7 @@ function jobGroup2(group, handlers, slots, t) {
   const writes = slots.run(group);
   return block.children(facts === null ? [] : [div3().pl(26).pr(6).text_size(11).text_color(t.muted_foreground).child(facts)]).children(run === null ? [] : [
     h_flex2().pl(26).py(4).gap(6).children(writes === null ? [] : [writes]).child(button("open", "Open run", (cx) => cx.open_url(run.url), t))
-  ]).child(v_flex2().pl(20).children(group.jobs.map((job) => jobRow(job, handlers, t))));
+  ]).child(v_flex2().pl(20).children(group.jobs.map((job) => jobRow(job, handlers, slots, t))));
 }
 function comment(id, item, action, t) {
   return v_flex2().gap(4).child(h_flex2().gap(6).text_size(11.5).child(div3().font_semibold().text_color(t.foreground).child(item.author)).child(div3().text_color(t.muted_foreground).child(`${action} · ${item.age}`))).child(markdown(id, item.body));
@@ -12858,7 +12901,7 @@ function title(text, color, grown) {
   const cell = div6().flex_1().min_w(0).text_color(color).child(text);
   return grown ? cell.whitespace_normal().max_h(LINE * 2).overflow_hidden() : cell.truncate();
 }
-var repoCell = (path, narrow, t) => div6().min_w(0).truncate().text_size(12).text_color(t.muted_foreground).child(narrow ? path.slice(path.lastIndexOf("/") + 1) : path);
+var repoCell = (path, { repoNames }, t) => div6().min_w(0).truncate().text_size(12).text_color(t.muted_foreground).child(repoNames.get(path) ?? path);
 var prTags = (row, t) => [
   ...row.conflicts ? [tag("conflicts", t.destructive)] : [],
   ...row.review === "changes_requested" ? [tag("changes", t.destructive)] : [],
@@ -12872,15 +12915,15 @@ function prRow(row, grown, handlers, t) {
   const hidden = stack?.fold?.hidden ?? 0;
   const under = narrow && stack !== null && stack.fold === null && stack.rootRow !== null;
   const tags = prTags(row, t).slice(0, narrow ? grown ? 0 : 1 : undefined);
-  return h_flex5().items_start().gap(GAP2).child(ciCell(row.ci, t)).children(stackCell(stack, handlers, t)).child(h_flex5().min_w(0).children(under ? [] : [repoCell(row.repo, narrow, t)]).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.numberLabel))).children(stack === null || under ? [] : [tag(stack.position, t.muted_foreground)]).child(title(row.draft ? `[draft] ${row.title}` : row.title, row.draft ? t.muted_foreground : t.foreground, grown).min_w(TITLE_WIDTH[narrow ? "narrow" : "wide"]).when(row.actionable, (el) => el.font_semibold())).children(tags).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).children(row.lines === null || narrow ? [] : [tag(row.lines, t.muted_foreground)]).children(narrow ? [] : [tag(row.author, t.muted_foreground)]).child(ageCell(row.age, t));
+  return h_flex5().items_start().gap(GAP2).child(ciCell(row.ci, t)).children(stackCell(stack, handlers, t)).child(h_flex5().min_w(0).children(under ? [] : [repoCell(row.repo, handlers, t)]).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.numberLabel))).children(stack === null || under ? [] : [tag(stack.position, t.muted_foreground)]).child(title(row.draft ? `[draft] ${row.title}` : row.title, row.draft ? t.muted_foreground : t.foreground, grown).min_w(TITLE_WIDTH[narrow ? "narrow" : "wide"]).when(row.actionable, (el) => el.font_semibold())).children(tags).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).children(row.lines === null || narrow ? [] : [tag(row.lines, t.muted_foreground)]).children(narrow ? [] : [tag(row.author, t.muted_foreground)]).child(ageCell(row.age, t));
 }
-var branchRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(ciCell(row.ci, t)).child(repoCell(row.repo, handlers.narrow, t)).child(title(row.branch, t.foreground, grown)).children(spaceChips(row.spaces, handlers.space, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
-var inboxRow = (row, grown, { narrow }, t) => h_flex5().items_start().gap(GAP2).child(repoCell(row.repo, narrow, t)).child(title(row.title, t.foreground, grown).min_w(140)).children(narrow ? [] : [tag(row.reason.replaceAll("_", " "), t.muted_foreground)]).child(ageCell(row.age, t));
+var branchRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(ciCell(row.ci, t)).child(repoCell(row.repo, handlers, t)).child(title(row.branch, t.foreground, grown)).children(spaceChips(row.spaces, handlers.space, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
+var inboxRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(repoCell(row.repo, handlers, t)).child(title(row.title, t.foreground, grown).min_w(140)).children(handlers.narrow ? [] : [tag(row.reason.replaceAll("_", " "), t.muted_foreground)]).child(ageCell(row.age, t));
 function badge(state, t) {
   const { glyph, color } = ciMark(state, t);
   return div6().flex_none().w(BADGE).h(BADGE).mt(1).flex().items_center().justify_center().rounded_full().bg(color).text_size(10).font_semibold().text_color(t.background).child(glyph);
 }
-var ciRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(badge(row.ci, t)).child(v_flex5().flex_1().min_w(0).child(h_flex5().items_start().gap(GAP2).child(repoCell(row.repo, handlers.narrow, t)).child(title(row.subject, t.foreground, grown).min_w(140)).children(spaceChips(row.spaces, handlers.space, t)).child(ageCell(row.age, t))).child(h_flex5().items_center().gap(GAP2).child(div6().flex_1().min_w(40).child(stateBar(barOf(row.workflows), t))).child(div6().min_w(0).truncate().text_size(11).text_color(t.muted_foreground).child(row.summary))));
+var ciRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(badge(row.ci, t)).child(v_flex5().flex_1().min_w(0).child(h_flex5().items_start().gap(GAP2).child(repoCell(row.repo, handlers, t)).child(title(row.subject, t.foreground, grown).min_w(140)).children(spaceChips(row.spaces, handlers.space, t)).child(ageCell(row.age, t))).child(h_flex5().items_center().gap(GAP2).child(div6().flex_1().min_w(40).child(stateBar(row.bar, t))).child(div6().min_w(0).truncate().text_size(11).text_color(t.muted_foreground).child(row.summary))));
 function content(item, grown, handlers, t) {
   switch (item.kind) {
     case "pr":
@@ -12919,6 +12962,7 @@ function sectionHeader(section, fold, t) {
 }
 function sections(view, handlers, t) {
   const children = view.notes.map((note) => div6().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(note));
+  const drawn = { ...handlers, repoNames: view.repoNames };
   let selectedChild = -1;
   for (const section of view.sections) {
     children.push(sectionHeader(section, handlers.foldSection, t));
@@ -12928,7 +12972,7 @@ function sections(view, handlers, t) {
     for (const item of section.rows) {
       if (item.id === handlers.selected?.id)
         selectedChild = children.length;
-      children.push(rowElement(item, handlers, t));
+      children.push(rowElement(item, drawn, t));
     }
   }
   const folded = view.sections.some((section) => section.fold !== null);
@@ -13275,6 +13319,17 @@ class Forge extends View {
   fetchedJob(id) {
     return this.fetchedDetail()?.jobs.find((job) => job.id === id) ?? null;
   }
+  startOf({ id, state }) {
+    const job = state === "manual" ? this.fetchedJob(id) : null;
+    const play = job === null ? null : jobActions(job).play;
+    if (play === null)
+      return null;
+    const { writes } = this;
+    return {
+      asking: writes.armed() === actionId(play),
+      press: (cx) => writes.press(play, cx)
+    };
+  }
   tickSoon(cx) {
     if (this.tickQueued)
       return;
@@ -13372,6 +13427,7 @@ class Forge extends View {
       this.tab,
       sharedForge().version(),
       sharedHistory().version(),
+      this.tab === "runs" ? this.loader.details.version : "",
       spacesSignature(),
       this.filterText,
       this.passedShown,
@@ -13381,7 +13437,7 @@ class Forge extends View {
     ].join("\x00");
     if (this.listed?.from !== from) {
       const input = this.listInput(config);
-      const view = this.tab === "prs" ? listView(input) : runsView(input, (account) => sharedForge().runs(account), (account) => sharedHistory().of(account), this.passedShown);
+      const view = this.tab === "prs" ? listView(input) : runsView(input, (account) => sharedForge().runs(account), (account) => sharedHistory().of(account), (key) => shownValue(this.loader.details.state(key)), this.passedShown);
       this.listed = { from, input, view };
     }
     return this.listed;
@@ -13686,6 +13742,7 @@ class Forge extends View {
       status: writes.status(t),
       jobs: cursorJob === null ? null : writes.jobButtons(jobActions(cursorJob), true, t),
       run: (group) => writes.jobButtons(runActions(group), this.keyFocus === "detail" && this.cursor === group.id, t),
+      start: (job) => this.startOf(job),
       composer: writes.offered.comment ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t) : null
     }, t);
     const layout = this.layout(input, view, selected, pane, handles, t);

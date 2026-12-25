@@ -78,6 +78,7 @@ interface Suite {
     readonly name: string;
     readonly event?: string;
     readonly attempt?: number;
+    readonly conclusion?: string | null;
   } | null;
   readonly runs: readonly unknown[];
   readonly repo?: string;
@@ -86,6 +87,8 @@ interface Suite {
 const suite = ({ app = "GitHub Actions", workflow = null, runs, repo = "Org/Repo" }: Suite) => ({
   app: app === null ? null : { name: app },
   repository: { nameWithOwner: repo },
+  status: workflow?.conclusion === null ? "IN_PROGRESS" : "COMPLETED",
+  conclusion: workflow?.conclusion === undefined ? "SUCCESS" : workflow.conclusion,
   workflowRun:
     workflow === null
       ? null
@@ -359,7 +362,10 @@ describe("detail", () => {
   test("names the runs behind the jobs, and tells a re-run", async () => {
     const commit = checks([
       suite({ workflow: CI, runs: [] }),
-      suite({ workflow: { id: 12, name: "Lint", event: "push", attempt: 2 }, runs: [] }),
+      suite({
+        workflow: { id: 12, name: "Lint", event: "push", attempt: 2, conclusion: null },
+        runs: [],
+      }),
       suite({ app: "Netlify", runs: [run(2, "deploy")] }),
     ]);
     const detail = await github.detail(gh, server(detailAnswer({ commit })).http, PR);
@@ -371,6 +377,7 @@ describe("detail", () => {
         event: "pull_request",
         createdAt,
         firstAttempt: true,
+        state: "success",
         url: "https://run/11",
       },
       {
@@ -379,6 +386,7 @@ describe("detail", () => {
         event: "push",
         createdAt,
         firstAttempt: false,
+        state: "running",
         url: "https://run/12",
       },
     ]);
