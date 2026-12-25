@@ -9,7 +9,7 @@ import {
   REVIEWS,
   ROLES,
 } from "./model";
-import type { AccountId, Detail, Listing } from "./model";
+import type { AccountId, Detail, Listing, Run } from "./model";
 import { sorted } from "./sorted";
 
 /**
@@ -19,6 +19,8 @@ import { sorted } from "./sorted";
  */
 export interface AccountCache {
   readonly listing: Entry<Listing> | null;
+  /** What the Actions tab lists; `null` where the forge has none yet. */
+  readonly runs: Entry<readonly Run[]> | null;
   readonly details: readonly Entry<Detail>[];
   /** Job logs, their last lines. */
   readonly logs: readonly Entry<string>[];
@@ -32,7 +34,12 @@ export interface Entry<V> {
   readonly value: V;
 }
 
-export const EMPTY_CACHE: AccountCache = { listing: null, details: [], logs: [] };
+export const EMPTY_CACHE: AccountCache = {
+  listing: null,
+  runs: null,
+  details: [],
+  logs: [],
+};
 
 export const CACHE_PREFIX = "forge.cache.";
 
@@ -128,6 +135,23 @@ const CommentSchema = z.object({
   url: z.string(),
 });
 
+const RunOriginFields = {
+  id: z.number(),
+  workflowId: z.string(),
+  event: z.string(),
+  createdAt: z.string(),
+  firstAttempt: z.boolean(),
+  url: z.string(),
+};
+
+const RunSchema: z.ZodType<Run> = z.object({
+  ...RunOriginFields,
+  head: z.string(),
+  workflow: z.string(),
+  state: z.enum(CI_STATES),
+  updatedAt: z.string(),
+});
+
 const DetailSchema: z.ZodType<Detail> = z.object({
   body: z.string().nullable(),
   discussions: z.array(
@@ -169,16 +193,7 @@ const DetailSchema: z.ZodType<Detail> = z.object({
       time: z.object({ startedAt: z.string(), endedAt: z.string().nullable() }).nullable(),
     }),
   ),
-  runs: z.array(
-    z.object({
-      id: z.number(),
-      workflowId: z.string(),
-      event: z.string(),
-      createdAt: z.string(),
-      firstAttempt: z.boolean(),
-      url: z.string(),
-    }),
-  ),
+  runs: z.array(z.object(RunOriginFields)),
   rules: z
     .object({ checks: z.union([z.literal("all"), z.array(z.string())]), threads: z.boolean() })
     .nullable(),
@@ -191,6 +206,7 @@ const entry = <V>(value: z.ZodType<V>) =>
 const CacheSchema = z.object({
   format: z.literal(FORMAT),
   listing: entry(ListingSchema).nullable(),
+  runs: entry(z.array(RunSchema)).nullable(),
   details: z.array(entry(DetailSchema)),
   logs: z.array(entry(z.string())),
 });
@@ -206,8 +222,8 @@ export function parseCache(text: string | null): AccountCache {
   }
   const parsed = CacheSchema.safeParse(value);
   if (!parsed.success) return EMPTY_CACHE;
-  const { listing, details, logs } = parsed.data;
-  return { listing, details, logs };
+  const { listing, runs, details, logs } = parsed.data;
+  return { listing, runs, details, logs };
 }
 
 /** How many bytes `text` takes in UTF-8, as Herdr counts its limit. */
@@ -232,11 +248,11 @@ export const stored = (value: unknown): number =>
 
 /**
  * `cache` as stored, within `max` bytes: details, then logs, are kept newest
- * first while they fit. `null` when the listing alone does not fit.
+ * first while they fit. `null` when the listing and runs alone do not fit.
  */
 export function cacheText(cache: AccountCache, max: number = CACHE_MAX_BYTES): string | null {
-  const { listing } = cache;
-  let room = max - stored({ format: FORMAT, listing, details: [], logs: [] });
+  const { listing, runs } = cache;
+  let room = max - stored({ format: FORMAT, listing, runs, details: [], logs: [] });
   if (room < 0) return null;
   const fitting = <V>(entries: readonly Entry<V>[]): Entry<V>[] => {
     const kept: Entry<V>[] = [];
@@ -251,5 +267,5 @@ export function cacheText(cache: AccountCache, max: number = CACHE_MAX_BYTES): s
   };
   const details = fitting(cache.details);
   const logs = fitting(cache.logs);
-  return JSON.stringify({ format: FORMAT, listing, details, logs });
+  return JSON.stringify({ format: FORMAT, listing, runs, details, logs });
 }

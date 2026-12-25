@@ -329,16 +329,13 @@ export default class Forge extends View {
     ].join("\0");
   }
 
-  /** The workflows of the pending runs on screen: their past runs say when those will be done. */
+  /** The workflows of the pending runs, on screen first: their past runs say when those will be done. */
   private wantedWorkflows({ accounts }: Config): WantedWorkflow[] {
-    const listed =
-      this.tab === "prs"
-        ? []
-        : accounts.flatMap((account) => {
-            const state = sharedForge().runs(account);
-            const runs = state === null ? null : shownValue(state);
-            return (runs ?? []).filter(pending).map(({ workflowId }) => ({ account, workflowId }));
-          });
+    const listed = accounts.flatMap((account) => {
+      const state = sharedForge().runs(account);
+      const runs = state === null ? null : shownValue(state);
+      return (runs ?? []).filter(pending).map(({ workflowId }) => ({ account, workflowId }));
+    });
     const opened = [this.source, this.grown?.source ?? null].flatMap((source) => {
       const fetched = this.detailOf(source);
       if (source === null || fetched === null) return [];

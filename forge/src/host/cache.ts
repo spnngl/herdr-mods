@@ -1,5 +1,4 @@
 import { CACHE_PREFIX, cacheKey, cacheText, parseCache } from "../core/cache";
-import { cachedSources } from "../core/prefetch";
 import type { AccountCache, Entry } from "../core/cache";
 import type { Account, AccountId } from "../core/model";
 import type { EntryState } from "../core/store";
@@ -18,13 +17,15 @@ const entryOf = <V, E>(key: string, state: EntryState<V, E>): Entry<V>[] =>
     ? [{ key, signature: state.signature, at: state.at, value: state.value }]
     : [];
 
-/** What `account` shows now: its listing, and the details and logs the loader keeps. */
+/** What `account` shows now: its listing and runs, and the details and logs the loader keeps. */
 function cacheOf(account: Account): AccountCache {
   const loader = sharedDetails();
   const held = loader.held();
+  const runs = sharedForge().runs(account);
   const mine = (one: { readonly account: Account }): boolean => one.account.id === account.id;
   return {
     listing: entryOf(account.id, sharedForge().accounts.state(account.id))[0] ?? null,
+    runs: runs === null ? null : (entryOf(account.id, runs)[0] ?? null),
     details: held.details
       .filter((source) => mine(source))
       .flatMap((source) => entryOf(source.key, loader.details.state(source.key))),
@@ -41,22 +42,18 @@ function cacheOf(account: Account): AccountCache {
 }
 
 /** Changes when anything in `cache` was loaded again. */
-const stamp = ({ listing, details, logs }: AccountCache): string =>
-  [listing, ...details, ...logs].map((one) => `${one?.key}@${one?.at}`).join("\n");
+const stamp = ({ listing, runs, details, logs }: AccountCache): string =>
+  [listing, runs, ...details, ...logs].map((one) => `${one?.key}@${one?.at}`).join("\n");
 
 function restore(account: Account, now: number): void {
   const cache = parseCache(localStorage.getItem(cacheKey(account.id)));
-  const loader = sharedDetails();
-  const { details, logs } = loader;
-  const { listing } = cache;
+  const { details, logs } = sharedDetails();
+  const { listing, runs } = cache;
   // Signed by no query: shown at once, and loaded again at once.
   if (listing !== null) sharedForge().accounts.seed(account.id, listing.value, listing.at, "");
+  if (runs !== null) sharedForge().seedRuns(account.id, runs.value, runs.at);
+  // The loader keeps those the listing still has, and forgets the others.
   for (const one of cache.details) details.seed(one.key, one.value, one.at, one.signature);
-  // Else the loader's first poll forgets what it was not asked for.
-  if (listing !== null) {
-    const keys = new Set(cache.details.map((one) => one.key));
-    loader.keep(cachedSources(account, listing.value, keys));
-  }
   for (const one of cache.logs)
     logs.seed(one.key, { kind: "text", text: one.value }, one.at, one.signature);
   written.set(account.id, { at: now, stamp: stamp(cache) });

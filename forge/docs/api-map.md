@@ -57,8 +57,8 @@ Measured on github.com, 2026-12-02, with about 30 open PRs.
   `NOT_FOUND` error beside `null`; we read that as "nothing there".
 - The detail is one `node(id:)` query: body, the last 50 comments, reviews
   and review threads, and the head commit checks (`checkSuites(first: 50)`,
-  `checkRuns(first: 100)`, `status.contexts`). About 1 s, 3 to 30 KB. A
-  branch row asks the same checks of `ref(qualifiedName:).target`.
+  `checkRuns(first: 100)`, `status.contexts`). About 1 s however
+  many run at once, 3 to 30 KB, and 1 point of the 5,000 an hour. A branch row asks the same checks of `ref(qualifiedName:).target`.
 - The Actions tab reads `checkSuites(first: 50) { workflowRun }` of each
   head, without `checkRuns`: 27 PRs take 1.8 s and cost 1 point, where 20 PRs
   with one check run each took 4.7 s and cost 10.

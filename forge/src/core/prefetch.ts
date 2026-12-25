@@ -1,14 +1,15 @@
 import { branchSource, detailSource, prSource } from "./detail";
 import type { DetailSource } from "./detail";
-import { branchKey, controlled } from "./model";
+import { ciState, controlled } from "./model";
 import type { Account, Detail, Job, Listing, PullRequest } from "./model";
 import { byTime, sorted } from "./sorted";
+import { pending } from "./stats";
 import { targetOf } from "./target";
 import { actionable } from "./view";
 import type { AccountInput, Row } from "./view";
 
 /** Details each account fetches before they are opened. */
-export const PREFETCH_PER_ACCOUNT = 15;
+export const PREFETCH_PER_ACCOUNT = 60;
 /** Rows above and below the selection whose details are fetched ahead. */
 export const NEARBY = 2;
 /** Failing job logs read ahead per PR of yours. */
@@ -17,31 +18,24 @@ export const PREFETCH_LOGS = 3;
 const wanted = (pr: PullRequest): boolean => actionable(pr) || pr.roles.includes("assignee");
 
 /**
- * The details worth having before they are opened: PRs that wait on you, or
- * are assigned to you, the most recently updated first.
+ * The details to have before they are opened, in the order to fetch them: PRs
+ * that wait on you or are assigned to you, the other PRs, then the branches.
+ * The most recently updated PRs come first.
  */
 export const prefetchSources = (account: Account, listing: Listing): DetailSource[] =>
-  sorted(
-    listing.prs.filter((pr) => wanted(pr)),
-    (a, b) => byTime(b.updatedAt, a.updatedAt),
-  )
-    .slice(0, PREFETCH_PER_ACCOUNT)
-    .map((pr) => prSource(account, pr));
+  [
+    ...sorted(
+      [...listing.prs],
+      (a, b) => Number(wanted(b)) - Number(wanted(a)) || byTime(b.updatedAt, a.updatedAt),
+    ).map((pr) => prSource(account, pr)),
+    ...listing.branches.map((branch) => branchSource(account, branch)),
+  ].slice(0, PREFETCH_PER_ACCOUNT);
 
-/**
- * The details cached under `keys` of PRs and branches `listing` still lists:
- * kept after a restart.
- */
-export const cachedSources = (
-  account: Account,
-  listing: Listing,
-  keys: ReadonlySet<string>,
-): DetailSource[] => [
-  ...listing.prs.filter((pr) => keys.has(pr.key)).map((pr) => prSource(account, pr)),
-  ...listing.branches
-    .filter((branch) => keys.has(branchKey(branch.ref)))
-    .map((branch) => branchSource(account, branch)),
-];
+/** Whether `source`'s CI has yet to end: its jobs move without its signature changing. */
+export function moving({ target }: DetailSource): boolean {
+  const state = target.kind === "pr" ? ciState(target.pr.ci) : null;
+  return state !== null && pending({ state });
+}
 
 /** The details of the rows up to `NEARBY` places from `selected`, nearest first. */
 export function nearbySources(

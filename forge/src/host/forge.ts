@@ -26,11 +26,14 @@ import { readState } from "./state";
 /** A space's git is read again this often, and when its branch changes. */
 const SPACE_MAX_AGE = 5 * 60_000;
 
+/** The runs are read again this often while no copy shows the Actions tab. */
+const RUNS_AHEAD_MAX_AGE = 5 * 60_000;
+
 export interface PollRequest {
   readonly now: number;
   readonly visible: boolean;
   readonly force: boolean;
-  /** The copy shows the Actions tab: keep the runs fresh too. */
+  /** The copy shows the Actions tab: keep the runs as fresh as the listings. */
   readonly runs: boolean;
 }
 
@@ -41,6 +44,8 @@ export interface Forge {
   readonly accounts: Store<Listing, ForgeError>;
   /** `account`'s workflow runs; `null` where its forge lists none yet. */
   runs(account: Account): RunsState | null;
+  /** Shows the runs `account` had before a restart, until they load. */
+  seedRuns(account: AccountId, runs: readonly Run[], at: number): void;
   config(): ConfigState;
   /** Bumps when anything a copy shows changed. */
   version(): number;
@@ -101,12 +106,12 @@ function createForge(): Forge {
     });
 
   /**
-   * Loads the runs of what each account lists. A copy that does not show them
-   * asks for none, but stays alive for the loads it started.
+   * Loads the runs of what each account lists, ahead of the Actions tab too.
+   * A hidden copy asks for none, but stays alive for the loads it started.
    */
   const pollRuns = (copy: Copy, current: Config, request: PollRequest): void => {
     const { now, visible, force } = request;
-    if (!visible || !request.runs) {
+    if (!visible) {
       runs.tick(copy, now);
       return;
     }
@@ -131,13 +136,16 @@ function createForge(): Forge {
         },
       ];
     });
-    runs.poll(copy, jobs, { now, maxAgeMs: current.pollSeconds * 1000, force });
+    const maxAgeMs = request.runs ? current.pollSeconds * 1000 : RUNS_AHEAD_MAX_AGE;
+    runs.poll(copy, jobs, { now, maxAgeMs, force: force && request.runs });
   };
 
   return {
     configPath,
     accounts,
     runs: (account) => (adapterFor(account.forge).runs === null ? null : runs.state(account.id)),
+    // Signed by no query: loaded again at once.
+    seedRuns: (account, before, at) => runs.seed(account, before, at, ""),
     config: () => config,
     version: () => accounts.version + runs.version + gits.version + configVersion,
     async reloadConfig() {
