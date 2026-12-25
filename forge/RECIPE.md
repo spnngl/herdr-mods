@@ -94,7 +94,8 @@ secondary text 11–12 px in the muted foreground.
 - `herdr`: `fetch` (each account's API), `exec` (`token_command`, `git
   remote -v` and `git for-each-ref` per space, `ssh -G`, `git fetch`/`clone`/
   `worktree list`, `gh api`), `readTextFile` + `watchFolder` on `forge.json`,
-  `spaces`, `focused`, `shared`/`setShared("forge.state")`, `notify`,
+  `spaces`, `panes` (a space's live folder: `folder` is only where it was
+  made), `focused`, `shared`/`setShared("forge.state")`, `notify`,
   `setBadge`, `openOverlay` (the shipped `worktree` mod), `run` (`space.new`,
   `space.select`, `tab.new`), `nextCommand`, `window().visible`.
 - APIs: GitHub GraphQL search + `nodes`, REST notifications and writes;

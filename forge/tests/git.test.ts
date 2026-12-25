@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
 import {
+  DIRS_ARGS,
   NO_GIT,
   REFS_ARGS,
   createGitReader,
@@ -34,6 +35,12 @@ describe("parseRemotes", () => {
       { name: "origin", url: "git@github.com:me/repo.git" },
       { name: "upstream", url: "https://github.com/org/repo" },
     ]);
+  });
+
+  test("reads a partial clone's remote, listed with its filter", () => {
+    const text = "origin\thttps://github.com/org/repo (fetch) [blob:none]";
+    expect(parseRemotes(text)).toEqual([{ name: "origin", url: "https://github.com/org/repo" }]);
+    expect(parseRemotes(`${text} odd`)).toEqual([]);
   });
 
   test("keeps the first fetch URL of a remote listed twice", () => {
@@ -107,8 +114,26 @@ describe("parseRefs", () => {
     expect(parseRefs(line(" ", ref, "", symref), remotes).defaults).toEqual([]);
   });
 
+  test("a detached HEAD in a rebase is on the branch being rebased", () => {
+    const text = [
+      line(" ", "refs/heads/fix", "refs/remotes/origin/fix", ""),
+      line(" ", "refs/heads/main", "", ""),
+    ].join("\n");
+    expect(parseRefs(text, remotes, "refs/heads/fix").head).toEqual({
+      branch: "fix",
+      upstream: { remote: "origin", branch: "fix" },
+    });
+    expect(parseRefs(text, remotes, "detached HEAD").head).toBeNull();
+  });
+
   test("never throws", () => {
-    fc.assert(fc.property(fc.string(), (text) => typeof parseRefs(text, remotes) === "object"));
+    fc.assert(
+      fc.property(
+        fc.string(),
+        fc.option(fc.string()),
+        (text, rebasing) => typeof parseRefs(text, remotes, rebasing) === "object",
+      ),
+    );
   });
 });
 
@@ -220,6 +245,7 @@ describe("createGitReader", () => {
     const read = createGitReader(exec);
     const space = { folder: "/src/repo", machine: "box" };
     const expected = ok({
+      top: null,
       remotes: [
         { name: "origin", url: "git@work:org/repo.git" },
         { name: "fork", url: "git@github.com:me/repo.git" },
@@ -233,9 +259,10 @@ describe("createGitReader", () => {
     expect(calls.filter((call) => call.command === "ssh")).toEqual([
       { command: "ssh", args: ["-G", "work"], on: "box", timeout: 5000 },
     ]);
-    expect(calls.slice(0, 2)).toEqual([
+    expect(calls.slice(0, 3)).toEqual([
       { command: "git", args: ["-C", "/src/repo", "remote", "-v"], on: "box", timeout: 5000 },
       { command: "git", args: ["-C", "/src/repo", ...REFS_ARGS], on: "box", timeout: 5000 },
+      { command: "git", args: ["-C", "/src/repo", ...DIRS_ARGS], on: "box", timeout: 5000 },
     ]);
   });
 
@@ -288,6 +315,69 @@ describe("createGitReader", () => {
     );
   });
 
+  describe("the checkout", () => {
+    const DETACHED = " \trefs/heads/fix\trefs/remotes/origin/fix\t";
+    const space = { folder: "/w/fix/src", machine: "box" };
+    /** A clone whose git folder is `/r/.git/worktrees/fix`, and `cat` answers `headName`. */
+    const clone = (refs: string, dirs: string, headName: Result<ExecOutput, string>) =>
+      fake((command, args) => {
+        if (command === "cat") return headName;
+        if (args.includes("rev-parse")) return out(dirs);
+        return args.includes("remote") ? out("origin\tgit@github.com:org/repo (fetch)") : out(refs);
+      });
+    const DIRS = "/r/.git/worktrees/fix\n/w/fix\n";
+
+    test("has its top folder, and asks for no rebase while on a branch", async () => {
+      const { exec, calls } = clone(REFS, DIRS, out("refs/heads/other\n"));
+      const read = await createGitReader(exec)(space, [gh]);
+      expect(read).toMatchObject(ok({ top: "/w/fix", head: { branch: "fix" } }));
+      expect(calls.some((call) => call.command === "cat")).toBe(false);
+    });
+
+    test("is on the branch being rebased", async () => {
+      // `cat` fails for the one of the two files that is not there.
+      const { exec, calls } = clone(DETACHED, DIRS, out("refs/heads/fix\n", 1));
+      const read = await createGitReader(exec)(space, [gh]);
+      expect(read.ok && read.value.head).toEqual({
+        branch: "fix",
+        upstream: { remote: "origin", branch: "fix" },
+      });
+      expect(calls.filter((call) => call.command === "cat")).toEqual([
+        {
+          command: "cat",
+          args: [
+            "/r/.git/worktrees/fix/rebase-merge/head-name",
+            "/r/.git/worktrees/fix/rebase-apply/head-name",
+          ],
+          on: "box",
+          timeout: 5000,
+        },
+      ]);
+    });
+
+    test.each([
+      ["no rebase runs", out("", 1)],
+      ["cat does not run", err("cannot run cat")],
+    ])("is on no branch when %s", async (_label, headName) => {
+      const { exec } = clone(DETACHED, DIRS, headName);
+      const read = await createGitReader(exec)(space, [gh]);
+      expect(read).toMatchObject(ok({ top: "/w/fix", head: null }));
+    });
+
+    test("looks for no rebase when git does not name its folder", async () => {
+      const { exec, calls } = clone(DETACHED, "", out("refs/heads/fix\n"));
+      const read = await createGitReader(exec)(space, [gh]);
+      expect(read).toMatchObject(ok({ top: null, head: null }));
+      expect(calls.some((call) => call.command === "cat")).toBe(false);
+    });
+
+    test("has no top folder in a bare repo", async () => {
+      const { exec } = clone(REFS, "/r.git\n", out("", 1));
+      const read = await createGitReader(exec)(space, [gh]);
+      expect(read).toMatchObject(ok({ top: null, head: { branch: "fix" } }));
+    });
+  });
+
   test("a clone whose refs fail has remotes but no branch", async () => {
     const { exec } = fake((_command, args) =>
       args.includes("remote") ? out(REMOTES) : out(REFS, 1),
@@ -301,6 +391,7 @@ describe("createGitReader", () => {
   test.each([
     ["git remote", "remote"],
     ["git for-each-ref", "for-each-ref"],
+    ["git rev-parse", "rev-parse"],
   ])("fails when %s does not run", async (_label, failing) => {
     const { exec } = fake((_command, args) =>
       args.includes(failing) ? err("git took longer than 5 s and was stopped") : out(""),

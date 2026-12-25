@@ -31,7 +31,7 @@ import type { BackStep, KeyCommand, KeyFocus, KeyState, LogKeys } from "./core/k
 import { logView } from "./core/log";
 import { showOnly, toggleHidden } from "./core/hidden";
 import type { AccountId, Detail, Job, PrKey } from "./core/model";
-import { detailView, listView } from "./core/view";
+import { detailView, listView, readRepos } from "./core/view";
 import type { ListInput, ListView, Row } from "./core/view";
 import { foldStack } from "./host/actions";
 import { readState } from "./host/state";
@@ -40,6 +40,7 @@ import { logKey, sharedDetails } from "./host/detail";
 import type { OpenLog } from "./host/detail";
 import { sharedForge } from "./host/forge";
 import { fetchCount } from "./host/herdr";
+import { spacesSignature } from "./host/spaces";
 import { composer } from "./ui/actions";
 import { detail } from "./ui/detail";
 import { help } from "./ui/help";
@@ -281,7 +282,7 @@ export default class Forge extends View {
   /** Everything a render shows that can change without this copy knowing. */
   private drawnFrom(): string {
     const { details, logs } = this.loader;
-    return [sharedForge().version(), details.version, logs.version, focused()?.space].join("\0");
+    return [sharedForge().version(), details.version, logs.version, spacesSignature()].join("\0");
   }
 
   /** Keeps the selected detail and the open log loaded, and marks this copy alive in both stores. */
@@ -327,7 +328,7 @@ export default class Forge extends View {
   private list(config: Config, now: number): { input: ListInput; view: ListView } {
     const from = [
       sharedForge().version(),
-      focused()?.space,
+      spacesSignature(),
       this.filter,
       [...this.hidden].join(" "),
       readState().folds.join(" "),
@@ -343,7 +344,6 @@ export default class Forge extends View {
   private listInput(config: Config): ListInput {
     const forge = sharedForge();
     const spaces = forge.spaces();
-    const repos = spaces.flatMap((space) => (space.repos === null ? [] : [space.repos]));
     return {
       accounts: config.accounts.map((account) => ({
         account,
@@ -354,7 +354,7 @@ export default class Forge extends View {
       hidden: this.hidden,
       spaces,
       focusedSpace: focused()?.space ?? null,
-      pipelines: pipelineRefs(config, repos),
+      pipelines: pipelineRefs(config, readRepos(spaces)),
       filter: this.filter,
       folds: readState().folds,
       now: Date.now(),

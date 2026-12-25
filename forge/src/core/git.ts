@@ -19,8 +19,10 @@ export interface RemoteBranch {
 
 /** What git says of a space's folder. */
 export interface SpaceGit {
+  /** The checkout's top folder, a worktree's own; `null` outside one. */
+  readonly top: string | null;
   readonly remotes: readonly GitRemote[];
-  /** The checked-out branch; `null` when HEAD is detached. */
+  /** The checked-out branch, or the one being rebased; `null` when HEAD is detached. */
   readonly head: { readonly branch: string; readonly upstream: RemoteBranch | null } | null;
   /** Each remote's default branch, from `refs/remotes/<remote>/HEAD`. */
   readonly defaults: readonly RemoteBranch[];
@@ -40,8 +42,20 @@ export interface SpaceRepos {
   readonly defaults: readonly BranchRef[];
 }
 
-/** A folder that is no clone, or whose git failed. */
-export const NO_GIT: SpaceGit = { remotes: [], head: null, defaults: [], sshHosts: {} };
+/** A folder that is no clone. */
+export const NO_GIT: SpaceGit = {
+  top: null,
+  remotes: [],
+  head: null,
+  defaults: [],
+  sshHosts: {},
+};
+
+/**
+ * Arguments for `git -C <folder> …` that print its git folder, then its
+ * checkout's top folder. A bare repo has only the first, and fails after it.
+ */
+export const DIRS_ARGS = ["rev-parse", "--absolute-git-dir", "--show-toplevel"] as const;
 
 /** Arguments for `git -C <folder> …` that list what `parseRefs` reads. */
 export const REFS_ARGS = [
@@ -51,11 +65,11 @@ export const REFS_ARGS = [
   "refs/remotes",
 ] as const;
 
-/** The fetch URL of each remote, from `git remote -v`. */
+/** The fetch URL of each remote, from `git remote -v`; a partial clone's ends in ` [<filter>]`. */
 export function parseRemotes(text: string): GitRemote[] {
   const remotes = new Map<string, string>();
   for (const line of text.split("\n")) {
-    const match = /^(\S+)\t(\S+) \(fetch\)$/.exec(line.trim());
+    const match = /^(\S+)\t(\S+) \(fetch\)(?: \[.*\])?$/.exec(line.trim());
     if (match === null) continue;
     const [, name = "", url = ""] = match;
     if (!remotes.has(name)) remotes.set(name, url);
@@ -77,16 +91,21 @@ function remoteBranch(ref: string, remotes: readonly string[]): RemoteBranch | n
   return best;
 }
 
-/** The checked-out branch and each remote's default branch, from `REFS_ARGS`' output. */
+/**
+ * The checked-out branch and each remote's default branch, from `REFS_ARGS`'
+ * output. `rebasing` is the ref a rebase will put back: HEAD is detached
+ * until then, so git marks no branch as current.
+ */
 export function parseRefs(
   text: string,
   remotes: readonly string[],
+  rebasing: string | null = null,
 ): Pick<SpaceGit, "head" | "defaults"> {
   let head: SpaceGit["head"] = null;
   const defaults: RemoteBranch[] = [];
   for (const line of text.split("\n")) {
     const [current = "", ref = "", upstream = "", symref = ""] = line.split("\t");
-    if (current === "*" && ref.startsWith("refs/heads/")) {
+    if ((current === "*" || ref === rebasing) && ref.startsWith("refs/heads/")) {
       head = {
         branch: ref.slice("refs/heads/".length),
         upstream: remoteBranch(upstream, remotes),
@@ -146,7 +165,7 @@ export function spaceRepos(git: SpaceGit, accounts: readonly Account[]): SpaceRe
 /** Per git or ssh run: a space's folder can sit on a slow disk or a remote machine. */
 const RUN_TIMEOUT = 5000;
 
-/** Where a space's terminals start: a folder on a machine (`null`: this one). */
+/** Where a space's terminals are: a folder on a machine (`null`: this one). */
 export interface SpaceFolder {
   readonly folder: string;
   readonly machine: string | null;
@@ -176,29 +195,41 @@ export function createGitReader(
     return found;
   };
 
+  /** The ref a rebase in `gitDir` will put back; git has no command that names it. */
+  const rebasedRef = async (on: string | null, gitDir: string): Promise<string | null> => {
+    const files = ["rebase-merge", "rebase-apply"].map((dir) => `${gitDir}/${dir}/head-name`);
+    // At most one is there: `cat` prints it, and fails for the other.
+    const run = await exec("cat", files, { on, timeout: RUN_TIMEOUT });
+    return run.ok ? run.value.stdout.trim() : null;
+  };
+
   return async ({ folder, machine: on }, accounts) => {
     const git = (args: readonly string[]) =>
       exec("git", ["-C", folder, ...args], { on, timeout: RUN_TIMEOUT });
-    const [remotesRun, refsRun] = await Promise.all([git(["remote", "-v"]), git(REFS_ARGS)]);
+    const [remotesRun, refsRun, dirsRun] = await Promise.all([
+      git(["remote", "-v"]),
+      git(REFS_ARGS),
+      git(DIRS_ARGS),
+    ]);
     if (!remotesRun.ok) return remotesRun;
     if (!refsRun.ok) return refsRun;
+    if (!dirsRun.ok) return dirsRun;
     // Not a clone: git says so with a non-zero exit.
     if (remotesRun.value.code !== 0) return ok(NO_GIT);
     const remotes = parseRemotes(remotesRun.value.stdout);
-    const refs =
-      refsRun.value.code === 0
-        ? parseRefs(
-            refsRun.value.stdout,
-            remotes.map((remote) => remote.name),
-          )
-        : { head: null, defaults: [] };
+    const names = remotes.map((remote) => remote.name);
+    const refsText = refsRun.value.code === 0 ? refsRun.value.stdout : "";
+    const [gitDir = "", top = ""] = dirsRun.value.stdout.split("\n");
+    let refs = parseRefs(refsText, names);
+    if (refs.head === null && gitDir !== "")
+      refs = parseRefs(refsText, names, await rebasedRef(on, gitDir));
     const hosts = unknownSshHosts(remotes, accounts);
-    const names = await Promise.all(hosts.map((host) => resolve(on, host)));
+    const resolved = await Promise.all(hosts.map((host) => resolve(on, host)));
     const sshHosts: Record<string, string> = {};
     for (const [i, host] of hosts.entries()) {
-      const name = names[i];
+      const name = resolved[i];
       if (name !== null && name !== undefined && name !== host) sshHosts[host] = name;
     }
-    return ok({ remotes, ...refs, sshHosts });
+    return ok({ top: top === "" ? null : top, remotes, ...refs, sshHosts });
   };
 }

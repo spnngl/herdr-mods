@@ -1,4 +1,4 @@
-import { appHome, readTextFile, spaces as herdrSpaces } from "herdr";
+import { appHome, readTextFile } from "herdr";
 import { createTokens } from "../core/auth";
 import type { Tokens } from "../core/auth";
 import { configState } from "../core/config";
@@ -11,12 +11,15 @@ import { accountQueries, fetchListing } from "../core/listing";
 import { repoKey } from "../core/model";
 import type { Account, AccountId, ForgeError, Listing, RepoRef } from "../core/model";
 import type { Http } from "../core/ports";
+import { err, ok } from "../core/result";
 import { createStore, shownValue } from "../core/store";
 import type { Copy, Store } from "../core/store";
+import { readRepos } from "../core/view";
 import type { SpaceInput } from "../core/view";
 import { badgeText, minePrs } from "../core/notify";
 import { herdrExec, herdrFetch } from "./herdr";
 import { reportListing, showBadge } from "./notify";
+import { liveSpaces } from "./spaces";
 import { readState } from "./state";
 
 /** A space's git is read again this often, and when its branch changes. */
@@ -42,6 +45,8 @@ export interface Forge {
   spaces(): SpaceInput[];
   /** The folders of the spaces with a remote on `repo`. */
   clonesOf(repo: RepoRef): SpaceFolder[];
+  /** The id of a space in the checkout whose top folder is `folder`, or in one of its subfolders. */
+  spaceAt(checkout: SpaceFolder): string | null;
   /** Requests signed in as `account`, sharing the token cache. */
   http(account: Account): Http;
   /** Starts what is due: spaces' git, then each account's listing. */
@@ -73,11 +78,20 @@ function createForge(): Forge {
   const accountsOf = (): Config["accounts"] => (config.kind === "ok" ? config.config.accounts : []);
 
   const spaces = (): SpaceInput[] =>
-    herdrSpaces().map(({ id, name, folder, machine }) => {
-      if (folder === "") return { id, name, repos: spaceRepos(NO_GIT, accountsOf()) };
+    liveSpaces().map(({ id, name, folder, machine }) => {
+      if (folder === "") return { id, name, repos: ok(spaceRepos(NO_GIT, accountsOf())) };
       const state = gits.state(spaceKey(folder, machine));
-      const git = state.status === "ok" ? state.value : state.status === "error" ? NO_GIT : null;
-      return { id, name, repos: git === null ? null : spaceRepos(git, accountsOf()) };
+      switch (state.status) {
+        case "loading":
+          return { id, name, repos: null };
+        case "error":
+          return { id, name, repos: err(state.error) };
+        case "ok":
+          return { id, name, repos: ok(spaceRepos(state.value, accountsOf())) };
+        default:
+          state satisfies never;
+          throw new Error("unknown entry state");
+      }
     });
 
   return {
@@ -108,12 +122,20 @@ function createForge(): Forge {
     spaces,
     clonesOf(repo) {
       const want = repoKey(repo);
-      return herdrSpaces().flatMap(({ folder, machine }) => {
+      return liveSpaces().flatMap(({ folder, machine }) => {
         const state = gits.state(spaceKey(folder, machine));
         if (folder === "" || state.status !== "ok") return [];
         const { remotes } = spaceRepos(state.value, accountsOf());
         return remotes.some((remote) => repoKey(remote) === want) ? [{ folder, machine }] : [];
       });
+    },
+    spaceAt(checkout) {
+      const found = liveSpaces().find(({ folder, machine }) => {
+        const state = gits.state(spaceKey(folder, machine));
+        const top = state.status === "ok" ? state.value.top : null;
+        return machine === checkout.machine && (top ?? folder) === checkout.folder;
+      });
+      return found?.id ?? null;
     },
     http: (account) => authedHttp(herdrFetch, tokens, account),
     refresh(account) {
@@ -127,7 +149,7 @@ function createForge(): Forge {
         ),
       );
       const folders = new Map(
-        herdrSpaces()
+        liveSpaces()
           .filter(({ folder }) => folder !== "")
           .map(({ folder, machine, branch }) => [
             spaceKey(folder, machine),
@@ -146,8 +168,7 @@ function createForge(): Forge {
       // Wait for the spaces' git: a listing without their branches is fetched again at once.
       if ([...folders.keys()].some((key) => gits.state(key).status === "loading")) return;
 
-      const repos = spaces().flatMap((space) => (space.repos === null ? [] : [space.repos]));
-      const queries = accountQueries(current, repos);
+      const queries = accountQueries(current, readRepos(spaces()));
       const seconds = visible ? current.pollSeconds : current.pollHiddenSeconds;
       accounts.poll(
         copy,

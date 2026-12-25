@@ -5,8 +5,9 @@ import { NO_GIT, spaceRepos } from "../src/core/git";
 import type { SpaceGit } from "../src/core/git";
 import { prKey } from "../src/core/model";
 import type { BranchCi, ForgeError, InboxItem, Listing, PullRequest } from "../src/core/model";
+import { err, ok } from "../src/core/result";
 import type { EntryState } from "../src/core/store";
-import { actionable, age, describeError, listView } from "../src/core/view";
+import { actionable, age, describeError, listView, readRepos } from "../src/core/view";
 import type { ListInput, SpaceInput } from "../src/core/view";
 import { account } from "./accounts";
 import { detailIn } from "./rows";
@@ -91,12 +92,13 @@ function space(
   remote = "git@github.com:org/repo.git",
 ): SpaceInput {
   const git: SpaceGit = {
+    top: null,
     remotes: [{ name: "origin", url: remote }],
     head: branch === null ? null : { branch, upstream: { remote: "origin", branch } },
     defaults: [{ remote: "origin", branch: "main" }],
     sshHosts: {},
   };
-  return { id, name: `space ${id}`, repos: spaceRepos(git, [gh]) };
+  return { id, name: `space ${id}`, repos: ok(spaceRepos(git, [gh])) };
 }
 
 const ci = (path: string, branch: string, state: "success" | "failure"): BranchCi => ({
@@ -514,8 +516,13 @@ describe("This space", () => {
     ["git is not read yet", [{ id: "s1", name: "s", repos: null }], "Reading git…"],
     [
       "the folder has no forge remote",
-      [{ id: "s1", name: "s", repos: spaceRepos(NO_GIT, [gh]) }],
+      [{ id: "s1", name: "s", repos: ok(spaceRepos(NO_GIT, [gh])) }],
       "No forge remote here.",
+    ],
+    [
+      "git did not run",
+      [{ id: "s1", name: "s", repos: err("git took longer than 5 s") }],
+      "Cannot read git: git took longer than 5 s",
     ],
     ["HEAD is detached", [space("s1", null)], "No branch checked out."],
     ["no PR has its branch", [space("s1", "other")], "No open PR for other."],
@@ -540,6 +547,11 @@ describe("This space", () => {
       "this_space:gh:org/repo!2",
     ]);
     expect(section?.note).toBeNull();
+  });
+
+  test("is about the focused space, wherever it is in the list", () => {
+    const spaces = [space("s1", "feature"), space("s2", "other")];
+    expect(thisSpace(spaces, listed([pr(1)]), "s2")?.note).toBe("No open PR for other.");
   });
 
   test("matches a fork PR by its head repo among the space's remotes", () => {
@@ -628,6 +640,17 @@ describe("Pipelines", () => {
   });
 });
 
+test("readRepos keeps the spaces whose git is read", () => {
+  const repos = spaceRepos(NO_GIT, [gh]);
+  expect(
+    readRepos([
+      { id: "s1", name: "a", repos: null },
+      { id: "s2", name: "b", repos: err("no git") },
+      { id: "s3", name: "c", repos: ok(repos) },
+    ]),
+  ).toEqual([repos]);
+});
+
 describe("space chips", () => {
   test("a PR row names every space on its branch", () => {
     const result = view(listed([pr(1)]), {
@@ -637,6 +660,7 @@ describe("space chips", () => {
         space("s2", "other"),
         space("s3", "feature"),
         { id: "s4", name: "x", repos: null },
+        { id: "s5", name: "y", repos: err("no git") },
       ],
     });
     expect(result.rows[0]).toMatchObject({
