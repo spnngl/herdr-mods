@@ -15,10 +15,10 @@ PR out into a worktree, or hand it to a coding agent with a written prompt.
 Theme colors throughout, plus green `#3fae6a` and amber `#d9a33f`. Text 13 px,
 secondary text 11–12 px in the muted foreground.
 
-- **Top row:** the tabs `PRs` and `Actions`, then one chip per account (its `id`), 11 px, bordered. Loading:
-  `gh …` muted. Polling: `gh ↻`. Failed: destructive border and text,
-  `gh ⚠ <message> · retry in N min`, one line, truncated. A hidden
-  account's chip is dimmed to 40%.
+- **Top row:** the tabs `PRs` and `Actions`, then one chip per account (its
+  `id`), 11 px, bordered. Loading: `gh …` muted. Polling: `gh ↻`. Failed:
+  destructive border and text, `gh ⚠ <message> · retry in N min`, one line,
+  truncated. A hidden account's chip is dimmed to 40%.
 - **List** (left; the whole width below 520 px): a filter input
   (`Filter: repo, title, author, #N or !N`), then sections, each with an
   11 px muted title and count: This space, Review requested, Mine, Assigned,
@@ -32,34 +32,37 @@ secondary text 11–12 px in the muted foreground.
   `conflicts` destructive, `restack` amber, `+N` on a folded stack, `● N`
   unread in the primary color, a chip per space on its branch, the diff
   `+51 −11` muted, the author, the age (`5m`, `3h`, `2w`). A long repo name is
-  cut before the title gets under 140 px. Stacked children indent 14 px per level behind `└`; a stack
-  root has `▾`/`▸`.
+  cut before the title gets under 140 px. Stacked children indent 14 px per
+  level behind `└`; a stack root has `▾`/`▸`.
 - **A pipeline row:** CI glyph, repo, branch, its state. **An inbox row:**
   repo, title, reason (`review requested`, `mention`, `pull`), age.
 - **Below 520 px** a PR row keeps the last part of the repo's path, one tag,
   and no diff or author: the grown row has them.
-- **The Actions tab** lists workflow runs, GitHub only for now, in sections
-  that hide when empty: Failed (title in destructive), Running and Waiting
-  (amber), Canceled, Passed (green), Skipped, newest first. A row is 46 px, on
-  two lines: a 16 px disc in the state's color with its glyph, the workflow in
-  semibold, `took 51m` or `done in 12m–29m`, the age; then, muted, the repo
-  and `#12 title` or the branch. A pending run has a 3 px amber bar under
-  them, filled to its share of the time nine in ten past runs took. Only the latest run of each workflow and event on the head of a listed
-  PR or of a Pipelines branch. Its detail is its PR's, with that run's checks
-  only. Lines over the sections say which accounts have no runs, and why.
+- **The Actions tab** has a row per PR or branch, GitHub only for now, in the
+  section of its worst workflow; empty ones hide: Failed (title in
+  destructive), Running and Waiting (amber), Canceled, Passed (green, folded
+  to `Passed 12 ▸` until a click, `z` or a filter opens it). A row is 46 px, on
+  two lines: a 16 px disc in the state's color with its glyph, the repo muted,
+  `#12 title` or the branch, the age; then a 4 px bar with a part per workflow
+  state, and `1 failed · 3 running · done in 16m–26m`. Only the latest run of
+  each workflow and event on the head of a listed PR or of a Pipelines branch
+  counts. Lines over the sections say which accounts have no runs, and why.
 - **A row grows in place** once the pointer rests 80 ms on it, in 110 ms: its
   title takes two lines, then a 4 px bar has a part per check state, as wide
   as its count, over at most three lines of 11.5 px. A PR: `Merge:` what
   blocks it (green ready, amber waiting, red for you to fix); `1 failed
   (lint), 6 running` and the CI times; review, `+51 −11, 4 files`, comments,
-  author, `head → base`. A pipeline or a run: its own checks, the CI times,
-  where it comes from. An inbox row: reason, repo. `Loading…` until the detail
-  is there. All rows of a list grow by the same height, and one stays grown
-  until another is or the pointer leaves the list, so the row under the
-  pointer never slides away.
+  author, `head → base`. A pipeline: its checks, the CI times, its repo. An
+  inbox row: reason, repo. `Loading…` until the detail is there. A row of the
+  Actions tab: up to four workflows, worst first, each with its glyph, name,
+  failed jobs, a 48 px bar of how far it is and its time; `2 passed: lint,
+  docs` for the others; then `Merge:`. A click on a workflow opens the detail
+  on it. All rows of a list grow by the same height, and one stays grown until
+  another is or the pointer leaves the list, so the row under the pointer never
+  slides away.
 - **CI times**, GitHub only for now, in the grown row and the detail: `done in
-  12m–29m · 6 runners · waited 11m · 48m of runner time`, and `took 51m` once all
-  ended. `Merge:` adds `ready in 12m–29m` when only required checks keep it.
+  12m–29m · 6 runners · waited 11m · 48m of runner time`, and `took 51m` once
+  all ended. `Merge:` adds `ready in 12m–29m` when only required checks keep it.
   An estimate is always a range, from half to nine in ten of the workflow's
   past runs; `later than usual` past that, nothing under five past runs.
 - **Detail** (right, 380 px, bordered left; its own screen when narrow): the
@@ -69,11 +72,14 @@ secondary text 11–12 px in the muted foreground.
   `Approve a`, one per allowed merge method with `m` on the default,
   `☐ delete branch d`; on GitHub, when it allows them, `Merge when ready M` or
   `Stop auto-merge M`, `Update branch u`, `Mark ready D` or `Back to draft D`;
-  `Mark read x`), a status line, then Checks (grouped by
-  workflow or stage, worst first; one line `All 14 checks passed` when nothing
-  failed, `show` expands), Description (markdown), Conversation (comment
+  `Mark read x`), a status line, then Checks (a block
+  per workflow run or stage, worst first: glyph, name, count of its jobs by
+  state; under it what started it and its times, `Re-run failed R` or
+  `Cancel C`, `Open run`, its jobs; one that passed is folded, a click or
+  `enter` folds and unfolds), Description (markdown), Conversation (comment
   cards, review verdicts, file threads folded when resolved), and a comment
-  box.
+  box. From the Actions tab, the buttons and the checks come first, and the
+  facts under `About`.
 - **A log** replaces the body: the job's name and state, `← Back  esc`, `Copy  c`,
   `Open  o`, its job buttons, then the last 300 lines in mono, errors in
   destructive, warnings amber, groups muted.
@@ -93,7 +99,7 @@ secondary text 11–12 px in the muted foreground.
   `esc` steps back (and closes the window from its list), `/` filters, `p`
   switches between PRs and Actions, `o`
   opens the browser, `s` selects the space on the PR's branch, `z` folds a
-  stack.
+  stack, or in the Actions tab the Passed section.
 - Every key but the digits can change in `forge.json`'s `"keys"`; a key two
   commands share in one place makes the file invalid. `?`, the buttons and
   the hints show the keys in use.

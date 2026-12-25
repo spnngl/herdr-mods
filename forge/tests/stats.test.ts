@@ -23,7 +23,7 @@ import {
   runJobs,
   runLeft,
   runProgress,
-  runTime,
+  runsTime,
   span,
   statsText,
 } from "../src/core/stats";
@@ -40,6 +40,7 @@ const origin = (id: number, minutes: number, fields: Partial<RunOrigin> = {}): R
   event: "push",
   createdAt: ago(minutes),
   firstAttempt: true,
+  url: "u",
   ...fields,
 });
 
@@ -316,7 +317,6 @@ const run = (state: CiState, fields: Partial<Run> = {}): Run => ({
   head: "h",
   workflow: "ci",
   state,
-  url: "u",
   updatedAt: ago(8),
   ...fields,
 });
@@ -332,7 +332,9 @@ test("runProgress is the share of the longest usual time a pending run used", ()
   expect(runProgress(run("running"), NO_HISTORY, NOW)).toBeNull();
 });
 
-test("runTime is what a run took, or when it should be done", () => {
+const runTime = (one: Run, known: HistoryOf, now: number) => runsTime([one], known, now);
+
+test("runsTime is what runs took, or when the pending ones should be done", () => {
   const history = past({ W1: minutes(30, 30, 30, 30, 40) });
   expect(runTime(run("failure"), history, NOW)).toBe("took 12m");
   expect(runTime(run("running"), history, NOW)).toBe("done in 10m–20m");
@@ -342,4 +344,8 @@ test("runTime is what a run took, or when it should be done", () => {
   expect(runTime(run("failure", { createdAt: ago(day + 7) }), history, NOW)).toBe("took 23h 59m");
   expect(runTime(run("failure", { createdAt: ago(day + 8) }), history, NOW)).toBeNull();
   expect(runTime(run("success", { firstAttempt: false }), history, NOW)).toBeNull();
+  const long = run("success", { createdAt: ago(38) });
+  expect(runsTime([run("failure"), long, run("manual")], history, NOW)).toBe("took 30m");
+  expect(runsTime([long, run("running")], history, NOW)).toBe("done in 10m–20m");
+  expect(runsTime([], history, NOW)).toBeNull();
 });

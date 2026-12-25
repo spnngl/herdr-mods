@@ -157,14 +157,14 @@ refresh, toast and count in the badge.
 | `h` `←` / `l` `→`   | `left`, `right`                        | Go to the list, to the detail; in a log, close it                                |
 | `home` / `G` `end`  | `top`, `bottom`                        | Go to the first, the last row                                                    |
 | `ctrl-u` / `ctrl-d` | `half_up`, `half_down`                 | Move half a page                                                                 |
-| `enter`             | `open`                                 | Open the detail; on a check, its log                                             |
+| `enter`             | `open`                                 | Open the detail; on a check, its log; on a workflow, fold or unfold it           |
 | `tab`               | `switch`                               | Switch between the list and the detail                                           |
 | `/`                 | `filter`                               | Filter by repo, title, author, #N or !N                                          |
-| `p`                 | `view`                                 | Switch between the PRs and the Actions runs                                      |
+| `p`                 | `view`                                 | Switch between the PRs and the Actions                                           |
 | `o`                 | `browser`                              | Open in the browser                                                              |
 | `s`                 | `space`                                | Go to the space on this PR's branch                                              |
 | `r`                 | `refresh`                              | Refresh now (in a log: read it again)                                            |
-| `z`                 | `fold`                                 | Fold or unfold a stack                                                           |
+| `z`                 | `fold`                                 | Fold or unfold a stack; in the Actions, what passed                              |
 | `m` / `a`           | `merge`, `approve`                     | Merge, approve: press twice within 4 s                                           |
 | `M` / `u` / `D`     | `auto_merge`, `update_branch`, `draft` | Merge when ready, update the branch, draft or ready (press twice)                |
 | `d`                 | `delete_branch`                        | Delete the branch after the merge                                                |
@@ -173,7 +173,7 @@ refresh, toast and count in the badge.
 | `x`                 | `read`                                 | Mark read                                                                        |
 | `w`                 | `checkout`                             | Check out into a worktree and open its space                                     |
 | `g`                 | `agent`                                | Hand to your agent: review, fix CI, address comments, resolve conflicts, restack |
-| `R` / `C` / `P`     | `retry`, `cancel`, `play`              | On a check: re-run, cancel, start a manual job (press twice)                     |
+| `R` / `C` / `P`     | `retry`, `cancel`, `play`              | On a check or a workflow: re-run, cancel, start a manual job (press twice)       |
 | `esc`               | `back`                                 | Step back; on the list, close the window                                         |
 | `?`                 | `help`                                 | Show or hide these keys                                                          |
 | `1-9` / `0`         |                                        | Show only one account (press again for all) / show all                           |

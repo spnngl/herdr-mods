@@ -1,40 +1,43 @@
-import { branchKey, numberLabel } from "./model";
+import { branchKey, byCiRank, numberLabel, workflowLabel } from "./model";
 import type { Account, CiState, ForgeError, Listing, Run } from "./model";
+import { countsText } from "./grown";
 import { onSpaceBranch, spaceTracks } from "./links";
 import type { SpaceRepos } from "./git";
 import { byTime, sorted } from "./sorted";
-import { runProgress, runTime } from "./stats";
+import { runProgress, runsTime } from "./stats";
 import type { HistoryOf } from "./stats";
 import { shownValue } from "./store";
 import type { EntryState } from "./store";
 import { age, chip, chipsOf, describeError, knownSpaces, matches } from "./view";
-import type { ListInput, ListView, RunRow, RunSection, SectionView } from "./view";
+import type { CiRow, CiSection, ListInput, ListView, SectionView } from "./view";
 
 /** An account's runs, as its store has them. */
 export type RunsState = EntryState<readonly Run[], ForgeError>;
 
-/** The Actions tab's sections, in order: what needs you first, what passed near the end. */
-const SECTIONS: readonly (readonly [id: RunSection, title: string])[] = [
+/** The Actions tab's sections, in order: what needs you first, what passed last. */
+const SECTIONS: readonly (readonly [id: CiSection, title: string])[] = [
   ["failed", "Failed"],
   ["running", "Running"],
   ["waiting", "Waiting"],
   ["canceled", "Canceled"],
   ["passed", "Passed"],
-  ["skipped", "Skipped"],
 ];
 
-const SECTION_OF: Readonly<Record<CiState, RunSection>> = {
+const SECTION_OF: Readonly<Record<CiState, CiSection>> = {
   failure: "failed",
   running: "running",
   queued: "waiting",
   manual: "waiting",
   canceled: "canceled",
   success: "passed",
-  neutral: "skipped",
-  skipped: "skipped",
+  neutral: "passed",
+  skipped: "passed",
 };
 
-const UNFINISHED: ReadonlySet<RunSection> = new Set(["running", "waiting"]);
+const sectionRank = ({ state }: Run): number =>
+  SECTIONS.findIndex(([id]) => id === SECTION_OF[state]);
+
+const UNFINISHED: ReadonlySet<CiSection> = new Set(["running", "waiting"]);
 
 /** When a run ended, or was created while it has not. */
 const movedAt = (run: Run): string =>
@@ -57,10 +60,11 @@ export function latestRuns(runs: readonly Run[]): Run[] {
   return [...once.values()];
 }
 
-/** What a run ran on: the text that names it, what the filter reads, and the spaces on it. */
+/** What runs ran on: the text that names it, what the filter reads, and the spaces on it. */
 interface Head {
   readonly repo: string;
   readonly subject: string;
+  readonly url: string;
   readonly filtered: readonly string[];
   readonly on: (repos: SpaceRepos) => boolean;
 }
@@ -68,11 +72,12 @@ interface Head {
 /** The PRs and branches of a listing, by the key runs name them with. */
 const headsOf = (listing: Listing): Map<string, Head> =>
   new Map([
-    ...listing.branches.map(({ ref }): [string, Head] => [
+    ...listing.branches.map(({ ref, url }): [string, Head] => [
       branchKey(ref),
       {
         repo: ref.repo.path,
         subject: ref.branch,
+        url,
         filtered: [],
         on: (repos) => spaceTracks(repos, ref),
       },
@@ -82,6 +87,7 @@ const headsOf = (listing: Listing): Map<string, Head> =>
       {
         repo: pr.repo.path,
         subject: `${numberLabel(pr)} ${pr.title}`,
+        url: pr.url,
         filtered: [pr.author, pr.head.branch],
         on: (repos) => onSpaceBranch(pr, repos),
       },
@@ -103,20 +109,48 @@ function note(account: Account, state: RunsState): string | null {
   }
 }
 
+/** A head's row, in the section of its worst run, and when that one moved. */
+interface Placed {
+  readonly section: CiSection;
+  readonly moved: string;
+  readonly row: CiRow;
+}
+
+/** The runs of each head, worst first. */
+function byHead(runs: readonly Run[]): Map<string, readonly [worst: Run, ...rest: Run[]]> {
+  const heads = new Map<string, [Run, ...Run[]]>();
+  const worstFirst = sorted(
+    latestRuns(runs),
+    (a, b) =>
+      sectionRank(a) - sectionRank(b) ||
+      byCiRank(a.state, b.state) ||
+      a.workflow.localeCompare(b.workflow),
+  );
+  for (const run of worstFirst) {
+    const members = heads.get(run.head);
+    if (members === undefined) heads.set(run.head, [run]);
+    else members.push(run);
+  }
+  return heads;
+}
+
 /**
- * What the Actions tab shows. `runsOf` is `null` for an account whose forge
- * lists no runs yet; `pastOf` has the past runs that say when one will be done.
+ * What the Actions tab shows: a row per PR or branch, with its workflows.
+ * `runsOf` is `null` for an account whose forge lists no runs yet; `pastOf`
+ * has the past runs that say when one will be done. What passed is folded
+ * until `unfolded`, or while the filter looks for something.
  */
 export function runsView(
   { accounts, hidden, spaces, filter, now }: ListInput,
   runsOf: (account: Account) => RunsState | null,
   pastOf: (account: Account) => HistoryOf,
+  unfolded: boolean,
 ): ListView {
   const known = knownSpaces(spaces);
   const wanted = filter.trim().toLowerCase();
   const notes: string[] = [];
   const unsupported: string[] = [];
-  const found: { readonly run: Run; readonly row: RunRow }[] = [];
+  const found: Placed[] = [];
   for (const { account, state } of accounts) {
     if (hidden.has(account.id)) continue;
     const listing = shownValue(state);
@@ -130,28 +164,41 @@ export function runsView(
     const said = note(account, runs);
     if (said !== null) notes.push(said);
     const heads = listing === null ? new Map<string, Head>() : headsOf(listing);
-    for (const run of latestRuns(shownValue(runs) ?? [])) {
-      const head = heads.get(run.head);
-      // Its PR or branch left the listing since.
+    const past = pastOf(account);
+    for (const [key, members] of byHead(shownValue(runs) ?? [])) {
+      const head = heads.get(key);
+      // The PR or branch left the listing since.
       if (head === undefined) continue;
-      const { repo, subject, filtered, on } = head;
-      if (!matches(wanted, repo, subject, run.workflow, ...filtered)) continue;
+      const { repo, subject, url, filtered, on } = head;
+      const names = members.map((run) => run.workflow);
+      if (!matches(wanted, repo, subject, ...names, ...filtered)) continue;
+      const [worst] = members;
+      const section = SECTION_OF[worst.state];
+      const time = runsTime(members, past, now);
+      const moved = members
+        .filter((run) => SECTION_OF[run.state] === section)
+        .map(movedAt)
+        .reduce((a, b) => (byTime(a, b) < 0 ? b : a));
       found.push({
-        run,
+        section,
+        moved,
         row: {
-          kind: "run",
-          id: `run:${account.id}:${run.id}`,
-          key: run.head,
-          run: run.id,
+          kind: "ci",
+          id: `ci:${account.id}:${key}`,
+          key,
           repo,
-          workflow: run.workflow,
           subject,
-          event: run.event,
-          ci: run.state,
-          url: run.url,
-          age: age(movedAt(run), now),
-          time: runTime(run, pastOf(account), now),
-          progress: runProgress(run, pastOf(account), now),
+          ci: worst.state,
+          url,
+          age: age(moved, now),
+          summary: [countsText(members), ...(time === null ? [] : [time])].join(" · "),
+          workflows: members.map((run) => ({
+            run: run.id,
+            name: workflowLabel(run.workflow, run.event, names),
+            state: run.state,
+            time: runsTime([run], past, now),
+            progress: runProgress(run, past, now),
+          })),
           spaces: chipsOf(known, on),
         },
       });
@@ -159,10 +206,13 @@ export function runsView(
   }
   if (unsupported.length > 0) notes.push(`${unsupported.join(", ")}: GitHub only for now.`);
 
-  const newest = sorted(found, (a, b) => byTime(movedAt(b.run), movedAt(a.run)));
+  const newest = sorted(found, (a, b) => byTime(b.moved, a.moved));
   const sections = SECTIONS.flatMap(([id, title]): SectionView[] => {
-    const rows = newest.filter(({ run }) => SECTION_OF[run.state] === id).map(({ row }) => row);
-    return rows.length === 0 ? [] : [{ id, title, rows, note: null }];
+    const rows = newest.filter(({ section }) => section === id).map(({ row }) => row);
+    if (rows.length === 0) return [];
+    if (id !== "passed" || wanted !== "") return [{ id, title, rows, note: null, fold: null }];
+    const fold = { folded: !unfolded, count: rows.length };
+    return [{ id, title, rows: unfolded ? rows : [], note: null, fold }];
   });
   return {
     accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),

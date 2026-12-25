@@ -16,6 +16,8 @@ import type { PromptKind } from "./prompts";
 import type { Result } from "./result";
 import type { State } from "./state";
 import type { Target } from "./target";
+import type { JobGroup } from "./detail";
+import { pending } from "./stats";
 import { NO_STACK } from "./stacks";
 import type { StackFacts } from "./stacks";
 import { describeError } from "./view";
@@ -443,6 +445,22 @@ export interface JobActions {
 }
 
 const NO_JOB_ACTIONS: JobActions = { retry: null, cancel: null, play: null };
+
+/**
+ * What a group of checks offers when it is a workflow run: cancel it while a
+ * job is pending, for the forge re-runs nothing before the end; then re-run
+ * what failed.
+ */
+export function runActions({ run, members }: Pick<JobGroup, "run" | "members">): JobActions {
+  const own = run === null ? [] : members.filter(controlled);
+  const unfinished = own.find(pending);
+  if (unfinished !== undefined)
+    return { ...NO_JOB_ACTIONS, cancel: { kind: "cancel", job: unfinished } };
+  const failed = own.find(({ state }) => state === "failure" || state === "canceled");
+  return failed === undefined
+    ? NO_JOB_ACTIONS
+    : { ...NO_JOB_ACTIONS, retry: { kind: "retry", job: failed, scope: "failed" } };
+}
 
 /** The job actions, in button order; each is also the command of its key. */
 export const JOB_ORDER = [

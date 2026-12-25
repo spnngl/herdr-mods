@@ -8,17 +8,23 @@ import {
   actionStatus,
   armedFor,
   disarm,
-  jobActions,
   offers,
   press,
   settle,
 } from "./core/actions";
-import type { Action, ActionError, ActionState, OfferInput, Offers } from "./core/actions";
+import type {
+  Action,
+  ActionError,
+  ActionState,
+  JobActions,
+  OfferInput,
+  Offers,
+} from "./core/actions";
 import { err } from "./core/result";
 import type { Result } from "./core/result";
 import { DEFAULT_KEYS } from "./core/keymap";
 import type { Keys } from "./core/keymap";
-import type { Detail, Job } from "./core/model";
+import type { Detail } from "./core/model";
 import type { PromptKind } from "./core/prompts";
 import type { Target } from "./core/target";
 import { runAction } from "./host/actions";
@@ -110,12 +116,13 @@ export class Writes {
       : statusLine(actionStatus(this.actions, target.key, Date.now()), t);
   }
 
-  jobButtons(job: Job, t: Theme): Element | null {
+  /** The buttons of a job or a run; `keyed` when the keys act on it. */
+  jobButtons(actions: JobActions, keyed: boolean, t: Theme): Element | null {
     return jobButtons(
-      jobActions(job),
+      actions,
       this.armed(),
       this.handlers(null, null, () => null),
-      this.keys,
+      keyed ? this.keys : null,
       t,
     );
   }

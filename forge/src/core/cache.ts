@@ -176,6 +176,7 @@ const DetailSchema: z.ZodType<Detail> = z.object({
       event: z.string(),
       createdAt: z.string(),
       firstAttempt: z.boolean(),
+      url: z.string(),
     }),
   ),
   rules: z

@@ -538,6 +538,7 @@ describe("This space", () => {
       title: "This space",
       rows: [],
       note,
+      fold: null,
     });
   });
 

@@ -13,7 +13,7 @@ import {
   watchFolder,
   window,
 } from "herdr";
-import { disarm, unexpired } from "./core/actions";
+import { disarm, jobActions, runActions, unexpired } from "./core/actions";
 import { grownView } from "./core/grown";
 import { NO_HISTORY, pending, pendingRuns } from "./core/stats";
 import type { HistoryOf } from "./core/stats";
@@ -26,7 +26,7 @@ import { parseProps } from "./core/props";
 import { runsView } from "./core/runs";
 import { NO_SELECTION, current, move, select } from "./core/selection";
 import type { Selection } from "./core/selection";
-import { CHECKS_ID, detailSource, extraView, jobOrder } from "./core/detail";
+import { detailSource, extraView, openId, runGroupId, stopsOf } from "./core/detail";
 import type { DetailSource, ExtraView, JobView } from "./core/detail";
 import { keyCommand } from "./core/keys";
 import { DEFAULT_KEYS, keyName } from "./core/keymap";
@@ -50,7 +50,7 @@ import { spacesSignature } from "./host/spaces";
 import { composer } from "./ui/actions";
 import { detail } from "./ui/detail";
 import { help } from "./ui/help";
-import { ROW_HEIGHT, RUN_HEIGHT, sections } from "./ui/list";
+import { CI_HEIGHT, ROW_HEIGHT, sections } from "./ui/list";
 import type { ListHandlers } from "./ui/list";
 import { log } from "./ui/log";
 import { besides, configScreen, header, listColumn, message } from "./ui/screens";
@@ -79,9 +79,6 @@ interface Handles {
 
 /** What this copy shows once the config is read. A narrow copy drills down. */
 type Screen = { readonly kind: "list" } | { readonly kind: "detail" };
-
-const findJob = (view: ExtraView, id: string | null): JobView | null =>
-  jobOrder(view).find((job) => job.id === id) ?? null;
 
 const zoom = (): number => {
   const value = settings()["zoom"];
@@ -117,10 +114,14 @@ export default class Forge extends View {
   private keepsCache = false;
   private readonly loader = sharedDetails();
   private keyFocus: KeyFocus = "list";
-  /** The job up and down are on in the detail pane. */
+  /** The check up and down are on in the detail pane: a `Stop.id`. */
   private cursor: string | null = null;
-  /** Resolved threads unfolded. */
+  /** What was folded or unfolded by hand in the detail: resolved threads, groups of checks. */
   private readonly expanded = new Set<string>();
+  /** The workflow run to show in the detail, once it is fetched. */
+  private opening: number | null = null;
+  /** The Actions tab lists what passed too. */
+  private passedShown = false;
   private openLog: OpenLog | null = null;
   /** The selected row's detail source, as last rendered, and since when it is selected. */
   private source: DetailSource | null = null;
@@ -377,7 +378,7 @@ export default class Forge extends View {
     cx.notify();
   }
 
-  private toggleThread(id: string, cx: Context): void {
+  private toggle(id: string, cx: Context): void {
     if (!this.expanded.delete(id)) this.expanded.add(id);
     cx.notify();
   }
@@ -390,6 +391,7 @@ export default class Forge extends View {
       sharedHistory().version(),
       spacesSignature(),
       this.filter,
+      this.passedShown,
       [...this.hidden].join(" "),
       readState().folds.join(" "),
       Math.floor(now / REDRAW_MS),
@@ -403,6 +405,7 @@ export default class Forge extends View {
               input,
               (account) => sharedForge().runs(account),
               (account) => sharedHistory().of(account),
+              this.passedShown,
             );
       this.listed = { from, input, view };
     }
@@ -519,7 +522,8 @@ export default class Forge extends View {
       deleteBranch: writes.deleteBranch,
       menu: writes.menu,
       selected,
-      jobs: jobOrder(fetched),
+      folds: this.listed?.view.sections.some((section) => section.fold !== null) ?? false,
+      stops: stopsOf(fetched),
       cursor: this.cursor,
       fetched: this.fetchedDetail()?.jobs ?? [],
       log: logKeys,
@@ -529,7 +533,7 @@ export default class Forge extends View {
       keys: this.keys,
       halfPage: Math.max(
         1,
-        Math.floor(this.height / (this.tab === "runs" ? RUN_HEIGHT : ROW_HEIGHT) / 2),
+        Math.floor(this.height / (this.tab === "runs" ? CI_HEIGHT : ROW_HEIGHT) / 2),
       ),
     };
   }
@@ -597,6 +601,9 @@ export default class Forge extends View {
       case "pick_job":
         this.pickJob(command.job, cx);
         return;
+      case "toggle":
+        this.toggle(command.id, cx);
+        return;
       case "copy":
         cx.write_to_clipboard(command.text);
         return;
@@ -606,9 +613,7 @@ export default class Forge extends View {
         return;
       case "enter_detail":
         this.keyFocus = "detail";
-        // The keyboard walks the checks: list them even when they all passed.
-        this.expanded.add(CHECKS_ID);
-        // The next render puts the cursor on the first job.
+        // The next render puts the cursor on the first check.
         this.cursor = null;
         if (this.narrow()) this.screen = { kind: "detail" };
         return;
@@ -623,6 +628,9 @@ export default class Forge extends View {
         return;
       case "fold":
         this.fold(command.root, command.row, view, cx);
+        return;
+      case "fold_section":
+        this.passedShown = !this.passedShown;
         return;
       case "filter":
         handles.input.focus();
@@ -695,14 +703,21 @@ export default class Forge extends View {
       this.expanded.clear();
     }
     this.source = source;
+    if (this.opening !== null) this.expanded.add(openId(runGroupId(this.opening)));
     const fetched = extraView(
       source === null ? null : this.loader.details.state(source.key),
       this.expanded,
+      this.pastOf(source),
       now,
-      selected?.kind === "run" ? selected.run : null,
     );
-    if (this.keyFocus === "detail" && findJob(fetched, this.cursor) === null)
-      this.cursor = jobOrder(fetched)[0]?.id ?? null;
+    if (this.opening !== null && fetched.kind === "ok") {
+      this.cursor = runGroupId(this.opening);
+      this.opening = null;
+    }
+    if (this.keyFocus === "detail") {
+      const stops = stopsOf(fetched);
+      if (!stops.some((stop) => stop.id === this.cursor)) this.cursor = stops[0]?.id ?? null;
+    }
     const { writes } = this;
     writes.show(target, {
       state: readState(),
@@ -719,10 +734,11 @@ export default class Forge extends View {
       detail(
         shown,
         fetched,
+        this.tab === "runs",
         {
           now,
           pickJob: (job, clickCx) => this.pickJob(job, clickCx),
-          toggleThread: (id, clickCx) => this.toggleThread(id, clickCx),
+          toggle: (id, clickCx) => this.toggle(id, clickCx),
           cursor: this.keyFocus === "detail" ? this.cursor : null,
         },
         {
@@ -735,7 +751,13 @@ export default class Forge extends View {
             t,
           ),
           status: writes.status(t),
-          jobs: cursorJob === null ? null : writes.jobButtons(cursorJob, t),
+          jobs: cursorJob === null ? null : writes.jobButtons(jobActions(cursorJob), true, t),
+          run: (group) =>
+            writes.jobButtons(
+              runActions(group),
+              this.keyFocus === "detail" && this.cursor === group.id,
+              t,
+            ),
           composer: writes.offered.comment
             ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t)
             : null,
@@ -795,7 +817,7 @@ export default class Forge extends View {
           },
           open: (url, clickCx) => clickCx.open_url(url),
         },
-        this.writes.jobButtons(job, t),
+        this.writes.jobButtons(jobActions(job), true, t),
         this.writes.status(t),
         this.keys,
         t,
@@ -854,6 +876,7 @@ export default class Forge extends View {
     const click = (row: Row, cx: Context) => {
       this.selection = select(view.rows, row);
       this.pending = null;
+      this.opening = null;
       this.openDetail(cx);
     };
     const { children, selectedChild } = sections(
@@ -861,6 +884,14 @@ export default class Forge extends View {
       {
         selected,
         click,
+        workflow: (row, run, cx) => {
+          click(row, cx);
+          this.opening = run;
+        },
+        foldSection: (cx) => {
+          this.passedShown = !this.passedShown;
+          cx.notify();
+        },
         space: selectSpace,
         fold: (stack, cx) => this.fold(stack.root, stack.rootRow, view, cx),
         grown: this.grownRow(input, view),

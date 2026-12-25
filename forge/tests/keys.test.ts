@@ -4,7 +4,7 @@ import { CONFIRM_MS, IDLE, NO_OFFERS } from "../src/core/actions";
 import type { Action, Offers } from "../src/core/actions";
 import type { Target } from "../src/core/target";
 import { NO_STACK } from "../src/core/stacks";
-import type { JobView } from "../src/core/detail";
+import type { GroupView, JobView, Stop } from "../src/core/detail";
 import { backStep, keyCommand } from "../src/core/keys";
 import { DEFAULT_KEYS } from "../src/core/keymap";
 import type { BackStep, KeyState, LogKeys } from "../src/core/keys";
@@ -35,7 +35,35 @@ const shown = (job: Job): JobView => ({
   log: true,
   time: job.time,
 });
-const JOBS = [FAILED, PASSED, EXTERNAL].map(shown);
+const JOBS = [FAILED, PASSED, EXTERNAL].map((job): Stop => ({
+  kind: "job",
+  id: job.id,
+  job: shown(job),
+}));
+
+const GROUP: GroupView = {
+  id: "run:2",
+  name: "CI",
+  state: "failure",
+  jobs: [],
+  members: [PASSED, FAILED],
+  run: {
+    id: 2,
+    workflowId: "W2",
+    event: "push",
+    createdAt: "2026-12-02T11:00:00Z",
+    firstAttempt: true,
+    url: "https://run/2",
+  },
+  folded: false,
+  toggle: "shut:run:2",
+  counts: "",
+  facts: null,
+};
+const onGroup = (group: GroupView): Partial<KeyState> => ({
+  stops: [{ kind: "group", id: group.id, group }, ...JOBS],
+  cursor: group.id,
+});
 
 const TARGET: Target = {
   key: KEY,
@@ -75,7 +103,8 @@ const STATE: KeyState = {
   deleteBranch: false,
   menu: null,
   selected: ROW,
-  jobs: JOBS,
+  folds: false,
+  stops: JOBS,
   cursor: null,
   fetched: [FAILED, PASSED, EXTERNAL],
   log: null,
@@ -284,13 +313,13 @@ describe("the detail pane", () => {
   });
 
   test("with no jobs there is nowhere to go", () => {
-    expect<unknown>(inDetail("down", { jobs: [] })).toEqual({ kind: "cursor", id: null });
+    expect<unknown>(inDetail("down", { stops: [] })).toEqual({ kind: "cursor", id: null });
   });
 
   test("Enter opens the job under the cursor", () => {
     expect<unknown>(inDetail("enter", { cursor: "check:2" })).toEqual({
       kind: "pick_job",
-      job: JOBS[1],
+      job: shown(PASSED),
     });
   });
 
@@ -312,6 +341,20 @@ describe("the detail pane", () => {
     ["check:1", "C", "used"],
   ])("on %s, %s", (cursor, key, command) => {
     expect<unknown>(inDetail(key, { cursor })).toEqual(command);
+  });
+
+  test("a group folds, opens its run, and re-runs what failed in it", () => {
+    const on = (key: string, group = GROUP) => inDetail(key, onGroup(group));
+    expect<unknown>(on("down")).toEqual({ kind: "cursor", id: "check:1" });
+    expect<unknown>(on("enter")).toEqual({ kind: "toggle", id: "shut:run:2" });
+    expect<unknown>(on("o")).toEqual({ kind: "open", url: "https://run/2" });
+    expect<unknown>(on("o", { ...GROUP, run: null })).toEqual({ kind: "open", url: "https://row" });
+    expect<unknown>(on("R")).toEqual({
+      kind: "press",
+      action: { kind: "retry", job: FAILED, scope: "failed" },
+    });
+    expect<unknown>(on("R", { ...GROUP, run: null })).toBe("used");
+    expect<unknown>(on("C")).toBe("used");
   });
 
   test("job keys read the fetched job", () => {
@@ -473,6 +516,7 @@ describe("the list", () => {
     });
     expect<unknown>(keyOf("z", { selected: branchRow("b") })).toBeNull();
     expect<unknown>(keyOf("z", { selected: null })).toBeNull();
+    expect<unknown>(keyOf("z", { selected: null, folds: true })).toEqual({ kind: "fold_section" });
   });
 
   test("digits pick a prompt while the agent menu is open, never an account", () => {
@@ -489,7 +533,7 @@ describe("the list", () => {
   });
 
   test("tab in the detail pane goes back to the list, even with the menu open", () => {
-    expect<unknown>(keyOf("tab", { focus: "detail", jobs: [], menu: 0 })).toEqual({
+    expect<unknown>(keyOf("tab", { focus: "detail", stops: [], menu: 0 })).toEqual({
       kind: "back",
       step: "leave_detail",
     });

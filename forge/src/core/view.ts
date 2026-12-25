@@ -105,42 +105,56 @@ export interface InboxRow {
   readonly key: PrKey | null;
 }
 
-/** A workflow run, in the Actions tab. */
-export interface RunRow {
-  readonly kind: "run";
-  readonly id: string;
-  /** The PR or branch it ran on: the key of its `PrRow` or `BranchRow`. */
-  readonly key: string;
-  /** The forge's id of the run, which picks its jobs out of the PR's. */
+/** The latest run of a workflow on a `CiRow`'s head. */
+export interface WorkflowView {
+  /** The forge's id of the run, which picks its jobs out of the head's. */
   readonly run: number;
-  readonly repo: string;
-  readonly workflow: string;
-  /** `#12 Its title`, or the branch. */
-  readonly subject: string;
-  readonly event: string;
-  readonly ci: CiState;
-  readonly url: string;
-  /** Since it ended, or since it was created while it has not. */
-  readonly age: string;
+  /** The workflow, with its event when two events ran it: `ci (push)`. */
+  readonly name: string;
+  readonly state: CiState;
   /** How long it took, or when it should be done; `null` when that cannot be told. */
   readonly time: string | null;
   /** How far a pending run is, 0 to 1; `null` when that cannot be told. */
   readonly progress: number | null;
+}
+
+/** A PR or a branch and its workflows, in the Actions tab. */
+export interface CiRow {
+  readonly kind: "ci";
+  readonly id: string;
+  /** The key of its `PrRow` or `BranchRow`. */
+  readonly key: string;
+  readonly repo: string;
+  /** `#12 Its title`, or the branch. */
+  readonly subject: string;
+  /** The state of its worst workflow. */
+  readonly ci: CiState;
+  /** The PR, or the branch's head commit. */
+  readonly url: string;
+  /** Since the last of its worst workflows ended, or was created while it has not. */
+  readonly age: string;
+  /** `1 failed, 3 running · done in 12m–29m`. */
+  readonly summary: string;
+  /** Worst first, never empty. */
+  readonly workflows: readonly WorkflowView[];
   /** The spaces on the PR's branch, or that track the branch. */
   readonly spaces: readonly SpaceChip[];
 }
 
-export type Row = PrRow | BranchRow | InboxRow | RunRow;
+export type Row = PrRow | BranchRow | InboxRow | CiRow;
 
-/** The Actions tab's sections: runs by state. */
-export type RunSection = "failed" | "running" | "waiting" | "canceled" | "passed" | "skipped";
+/** The Actions tab's sections: a head is in the one of its worst workflow. */
+export type CiSection = "failed" | "running" | "waiting" | "canceled" | "passed";
 
 export interface SectionView {
-  readonly id: Section | RunSection;
+  readonly id: Section | CiSection;
   readonly title: string;
+  /** None while folded. */
   readonly rows: readonly Row[];
   /** Why it has no rows, when that needs saying. */
   readonly note: string | null;
+  /** Whether it is folded, and how many rows it has; `null` when it does not fold. */
+  readonly fold: { readonly folded: boolean; readonly count: number } | null;
 }
 
 /** An account in the header; a hidden one shows none of its rows. */
@@ -458,20 +472,20 @@ export function listView(input: ListInput): ListView {
     const title = TITLES[id];
     if (id === "this_space") {
       const focused = input.spaces.find((space) => space.id === input.focusedSpace);
-      return { id, title, ...thisSpace(focused, listed, cx) };
+      return { id, title, ...thisSpace(focused, listed, cx), fold: null };
     }
     if (id === "inbox") {
       const items = listed.flatMap((l) => l.inbox);
-      return { id, title, rows: inboxRows(items, cx), note: null };
+      return { id, title, rows: inboxRows(items, cx), note: null, fold: null };
     }
     if (id === "pipelines") {
       const byKey = new Map(listed.flatMap((l) => l.branches).map((b) => [branchKey(b.ref), b]));
       const shown = input.pipelines.flatMap((ref) => byKey.get(branchKey(ref)) ?? []);
-      return { id, title, rows: branchRows(id, shown, cx), note: null };
+      return { id, title, rows: branchRows(id, shown, cx), note: null, fold: null };
     }
     const role: Role | undefined = SECTION_ROLES[id];
     const mine = role === undefined ? [] : prs.filter((pr) => pr.roles.includes(role));
-    return { id, title, rows: prRows(id, mine, cx), note: null };
+    return { id, title, rows: prRows(id, mine, cx), note: null, fold: null };
   });
 
   return {
@@ -514,7 +528,7 @@ const ciFact = (state: CiState | null, stats: string | null): Fact => ({
 
 function prDetail(
   pr: PullRequest,
-  row: PrRow,
+  row: Pick<PrRow, "spaces" | "stack" | "restack">,
   detail: Detail | null,
   past: HistoryOf,
   now: number,
@@ -578,17 +592,16 @@ export function detailView(
           { label: "Spaces", value: spaceNames(row.spaces) },
         ],
       };
-    case "run":
+    case "ci":
+      if (pr !== null)
+        return prDetail(pr, { spaces: row.spaces, stack: null, restack: null }, detail, past, now);
       return {
-        title: row.workflow,
+        title: row.subject,
         ref: row.repo,
         url: row.url,
         facts: [
-          { label: "For", value: row.subject },
-          { label: "Event", value: row.event.replaceAll("_", " ") },
-          ciFact(row.ci, ciText(detail, row.run, past, now)),
+          ciFact(row.ci, ciText(detail, null, past, now)),
           { label: "Spaces", value: spaceNames(row.spaces) },
-          { label: "Updated", value: row.age },
         ],
       };
     case "pr":

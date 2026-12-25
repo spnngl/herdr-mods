@@ -5,18 +5,19 @@ import type { Theme } from "gpui-base";
 import type {
   AccountChip,
   BranchRow,
+  CiRow,
   InboxRow,
   ListView,
   PrRow,
   Row,
-  RunRow,
   SectionView,
   SpaceChip,
   StackCell,
 } from "../core/view";
+import { barOf } from "../core/grown";
 import type { GrownView } from "../core/grown";
 import type { AccountId, CiState } from "../core/model";
-import { GROWN_PART, grownPart, progressBar } from "./grown";
+import { GROWN_PART, grownPart, stateBar } from "./grown";
 import { AMBER, GREEN, ciMark } from "./style";
 
 /** Indent per stack level, after the fold toggle's room. */
@@ -25,19 +26,23 @@ const FOLD_WIDTH = 12;
 
 /** A row's height at rest, logical px. */
 export const ROW_HEIGHT = 30;
-/** The same for a workflow run, which takes two lines. */
-export const RUN_HEIGHT = 46;
+/** The same for a row of the Actions tab, which takes two lines. */
+export const CI_HEIGHT = 46;
 const LINE = 18;
 /** How long a row takes to grow, and the one before it to shrink, ms. */
 const GROW_MS = 110;
 /** Between the cells of a row. */
 const GAP = 8;
-/** The disc of a run's state. */
+/** The disc of a CI row's state. */
 const BADGE = 16;
 
 export interface ListHandlers {
   readonly selected: Row | null;
   readonly click: (row: Row, cx: Context) => void;
+  /** Opens `row`'s detail on its workflow run `run`. */
+  readonly workflow: (row: Row, run: number, cx: Context) => void;
+  /** Folds or opens the section that folds. */
+  readonly foldSection: (cx: Context) => void;
   /** Shows a space. */
   readonly space: (id: string) => void;
   /** Folds or unfolds the stack under a bottom PR. */
@@ -248,7 +253,7 @@ const inboxRow = (row: InboxRow, grown: boolean, { narrow }: ListHandlers, t: Th
     .children(narrow ? [] : [tag(row.reason.replaceAll("_", " "), t.muted_foreground)])
     .child(ageCell(row.age, t));
 
-/** A run's state as a filled disc: seen before it is read. */
+/** A CI state as a filled disc: seen before it is read. */
 function badge(state: CiState, t: Theme): Element {
   const { glyph, color } = ciMark(state, t);
   return div()
@@ -267,8 +272,8 @@ function badge(state: CiState, t: Theme): Element {
     .child(glyph);
 }
 
-/** The workflow and its time, over what it ran on; how far it is, under them. */
-const runRow = (row: RunRow, grown: boolean, handlers: ListHandlers, t: Theme): Element =>
+/** The PR or branch, over its workflows by state: a bar and a count. */
+const ciRow = (row: CiRow, grown: boolean, handlers: ListHandlers, t: Theme): Element =>
   h_flex()
     .items_start()
     .gap(GAP)
@@ -279,20 +284,32 @@ const runRow = (row: RunRow, grown: boolean, handlers: ListHandlers, t: Theme): 
         .min_w(0)
         .child(
           h_flex()
+            .items_start()
             .gap(GAP)
-            .child(title(row.workflow, t.foreground, false).font_semibold())
+            .child(repoCell(row.repo, handlers.narrow, t))
+            .child(title(row.subject, t.foreground, grown).min_w(140))
             .children(spaceChips(row.spaces, handlers.space, t))
-            .children(row.time === null ? [] : [tag(row.time, t.muted_foreground)])
             .child(ageCell(row.age, t)),
         )
         .child(
           h_flex()
-            .items_start()
-            .gap(6)
-            .child(repoCell(row.repo, handlers.narrow, t))
-            .child(title(row.subject, t.muted_foreground, grown).min_w(140).text_size(12)),
-        )
-        .children(row.progress === null || grown ? [] : [progressBar(row.progress, t)]),
+            .items_center()
+            .gap(GAP)
+            .child(
+              div()
+                .flex_1()
+                .min_w(40)
+                .child(stateBar(barOf(row.workflows), t)),
+            )
+            .child(
+              div()
+                .min_w(0)
+                .truncate()
+                .text_size(11.5)
+                .text_color(t.muted_foreground)
+                .child(row.summary),
+            ),
+        ),
     );
 
 function content(item: Row, grown: boolean, handlers: ListHandlers, t: Theme): Element {
@@ -303,8 +320,8 @@ function content(item: Row, grown: boolean, handlers: ListHandlers, t: Theme): E
       return branchRow(item, grown, handlers, t);
     case "inbox":
       return inboxRow(item, grown, handlers, t);
-    case "run":
-      return runRow(item, grown, handlers, t);
+    case "ci":
+      return ciRow(item, grown, handlers, t);
     default:
       item satisfies never;
       throw new Error("unknown row");
@@ -316,17 +333,17 @@ function content(item: Row, grown: boolean, handlers: ListHandlers, t: Theme): E
  * as one shrinks and the next grows, that one stays under the pointer.
  */
 function rowElement(item: Row, handlers: ListHandlers, t: Theme): Element {
-  const { selected, click, over } = handlers;
+  const { selected, click, over, workflow } = handlers;
   const view = handlers.grown?.row === item.id ? handlers.grown.view : null;
-  const rest = item.kind === "run" ? RUN_HEIGHT : ROW_HEIGHT;
+  const rest = item.kind === "ci" ? CI_HEIGHT : ROW_HEIGHT;
   // A row at rest is centered; growing must not move its first line.
-  const top = item.kind === "run" ? 3 : (ROW_HEIGHT - LINE) / 2;
+  const top = item.kind === "ci" ? 4 : (ROW_HEIGHT - LINE) / 2;
   return (
     v_flex()
       .id(item.id)
       .flex_none()
       // Room for the title's second line, then the part under it.
-      .h(view === null ? rest : rest + LINE + GROWN_PART)
+      .h(view === null ? rest : rest + LINE + GROWN_PART[view.kind])
       .transition("height", { duration: GROW_MS, easing: "ease-out" })
       .overflow_hidden()
       .pt(top)
@@ -353,19 +370,39 @@ function rowElement(item: Row, handlers: ListHandlers, t: Theme): Element {
               div()
                 .w_full()
                 .pt(4)
-                .pl(item.kind === "run" ? BADGE + GAP : 0)
-                .child(grownPart(view, t)),
+                .pl(item.kind === "ci" ? BADGE + GAP : 0)
+                .child(grownPart(view, (run, cx) => workflow(item, run, cx), t)),
             ],
       )
   );
 }
 
-/** The Actions tab's sections have the color of their runs. */
+/** The Actions tab's sections have the color of their rows. */
 const sectionColor = (id: SectionView["id"], t: Theme): Color => {
   if (id === "failed") return t.destructive;
   if (id === "running" || id === "waiting") return AMBER;
   return id === "passed" ? GREEN : t.muted_foreground;
 };
+
+/** A section's title and count; a click folds or opens one that folds. */
+function sectionHeader(section: SectionView, fold: ListHandlers["foldSection"], t: Theme): Element {
+  const header = h_flex()
+    .id(`section:${section.id}`)
+    .px(14)
+    .pt(10)
+    .pb(4)
+    .gap(6)
+    .text_size(11)
+    .font_semibold()
+    .text_color(sectionColor(section.id, t))
+    .child(section.title);
+  if (section.fold === null) return header.child(String(section.rows.length));
+  return header
+    .cursor_pointer()
+    .on_click((_event, cx) => fold(cx))
+    .child(String(section.fold.count))
+    .child(section.fold.folded ? "▸" : "▾");
+}
 
 /**
  * The sections and their rows, all direct children of one scroll area, and
@@ -381,18 +418,7 @@ export function sections(
   );
   let selectedChild = -1;
   for (const section of view.sections) {
-    children.push(
-      h_flex()
-        .px(14)
-        .pt(10)
-        .pb(4)
-        .gap(6)
-        .text_size(11)
-        .font_semibold()
-        .text_color(sectionColor(section.id, t))
-        .child(section.title)
-        .child(String(section.rows.length)),
-    );
+    children.push(sectionHeader(section, handlers.foldSection, t));
     if (section.rows.length === 0 && section.note !== null) {
       children.push(
         div().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(section.note),
@@ -403,7 +429,8 @@ export function sections(
       children.push(rowElement(item, handlers, t));
     }
   }
-  if (view.rows.length === 0 && view.notes.length === 0) {
+  const folded = view.sections.some((section) => section.fold !== null);
+  if (view.rows.length === 0 && view.notes.length === 0 && !folded) {
     children.push(v_flex().p(14).text_color(t.muted_foreground).child("Nothing here."));
   }
   return { children, selectedChild };
