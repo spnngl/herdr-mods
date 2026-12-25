@@ -20,11 +20,13 @@ secondary text 11–12 px in the muted foreground.
   destructive border and text, `gh ⚠ <message> · retry in N min`, one line,
   truncated. A hidden account's chip is dimmed to 40%.
 - **List** (left; the whole width below 520 px): a filter input
-  (`Filter: repo, title, author, #N or !N`), then sections, each with an
+  (`Filter: words, /regex/, repo:!(a || b) and author:me`; a half-typed one
+  says `missing )` in 11 px destructive at its right end, and the rows stay),
+  then sections, each with an
   11 px muted title and count: This space, Review requested, Mine, Assigned,
   Mentioned, Pipelines, Inbox. An empty section says why (`No forge remote
   here.`, `No space is focused.`).
-- **A PR row**, 30 px, left to right: CI glyph in a 12 px cell (`✓` green,
+- **A PR row**, 30 px, its text 12 px, 13 once grown, left to right: CI glyph in a 12 px cell (`✓` green,
   `✗` destructive, `●` running amber, `○` queued amber, `⊘` canceled, `▷`
   manual, `–` neutral or skipped), `owner/repo#12` (`!12` on GitLab) muted,
   stack position `2/4` when stacked, the title (`[draft] ` and muted for
@@ -37,7 +39,8 @@ secondary text 11–12 px in the muted foreground.
 - **A pipeline row:** CI glyph, repo, branch, its state. **An inbox row:**
   repo, title, reason (`review requested`, `mention`, `pull`), age.
 - **Below 520 px** a PR row keeps the last part of the repo's path, one tag,
-  and no diff or author: the grown row has them.
+  and no diff or author: the grown row has them. A stacked child under its root
+  keeps only its number, and indents 8 px per level.
 - **The Actions tab** has a row per PR or branch, GitHub only for now, in the
   section of its worst workflow; empty ones hide: Failed (title in
   destructive), Running and Waiting (amber), Canceled, Passed (green, folded

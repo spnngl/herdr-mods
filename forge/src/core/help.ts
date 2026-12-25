@@ -12,7 +12,7 @@ export const HELP: readonly (readonly [commands: readonly Command[], does: strin
   [["half_up", "half_down"], "Move half a page"],
   [["open"], "Open the detail; on a check, its log; on a workflow, fold or unfold it"],
   [["switch"], "Switch between the list and the detail"],
-  [["filter"], "Filter by repo, title, author, #N or !N"],
+  [["filter"], "Filter by words, /regex/ or field: see the README"],
   [["view"], "Switch between the PRs and the Actions"],
   [["browser"], "Open in the browser"],
   [["space"], "Go to the space on this PR's branch"],

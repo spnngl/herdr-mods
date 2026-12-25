@@ -1,4 +1,6 @@
 import type { Section } from "./config";
+import { matches } from "./filter";
+import type { Filter, Searched } from "./filter";
 import type { SpaceRepos } from "./git";
 import { onSpaceBranch, spaceTracks } from "./links";
 import { SECTION_ROLES } from "./listing";
@@ -200,7 +202,7 @@ export interface ListInput {
   readonly focusedSpace: string | null;
   /** What Pipelines shows, from `pipelineRefs`. */
   readonly pipelines: readonly BranchRef[];
-  readonly filter: string;
+  readonly filter: Filter;
   /** The bottom PRs of folded stacks. */
   readonly folds: readonly PrKey[];
   readonly now: number;
@@ -259,8 +261,14 @@ export const actionable = (pr: PullRequest): boolean =>
     ((pr.ci.kind === "known" && pr.ci.state === "failure") || pr.review === "changes_requested")) ||
   pr.unread > 0;
 
-export const matches = (filter: string, ...fields: readonly string[]): boolean =>
-  filter === "" || fields.some((field) => field.toLowerCase().includes(filter));
+/** What a filter reads of a PR: `#7` finds a GitLab MR too. */
+export const searchedPr = (pr: PullRequest): Searched => ({
+  repo: [pr.repo.path],
+  title: [pr.title],
+  author: [pr.author],
+  branch: [pr.head.branch],
+  number: [numberLabel(pr), `#${pr.number}`],
+});
 
 /** Actionable first, then the most recently updated. Stable. */
 const byPriority = (a: PullRequest, b: PullRequest): number =>
@@ -277,7 +285,7 @@ export const knownSpaces = (spaces: readonly SpaceInput[]): KnownSpace[] =>
 /** What lists rows: the input's spaces with known repos, stacks, folds, and the time. */
 interface Context {
   readonly spaces: readonly KnownSpace[];
-  readonly filter: string;
+  readonly filter: Filter;
   readonly places: ReadonlyMap<PrKey, Place>;
   readonly restacks: ReadonlyMap<PrKey, Restack>;
   readonly folds: ReadonlySet<PrKey>;
@@ -341,9 +349,7 @@ function stacked(
 }
 
 function prRows(section: Section, prs: readonly PullRequest[], cx: Context): PrRow[] {
-  const shown = prs.filter((pr) =>
-    matches(cx.filter, pr.repo.path, pr.title, pr.author, numberLabel(pr), `#${pr.number}`),
-  );
+  const shown = prs.filter((pr) => matches(cx.filter, searchedPr(pr)));
   return stacked(section, shown, cx).map(({ pr, stack }) => ({
     kind: "pr",
     id: `${section}:${pr.key}`,
@@ -370,7 +376,7 @@ function prRows(section: Section, prs: readonly PullRequest[], cx: Context): PrR
 
 function branchRows(section: Section, branches: readonly BranchCi[], cx: Context): BranchRow[] {
   return branches
-    .filter(({ ref }) => matches(cx.filter, ref.repo.path, ref.branch))
+    .filter(({ ref }) => matches(cx.filter, { repo: [ref.repo.path], branch: [ref.branch] }))
     .map(({ ref, url, ci }) => ({
       kind: "branch",
       id: `${section}:${branchKey(ref)}`,
@@ -384,7 +390,9 @@ function branchRows(section: Section, branches: readonly BranchCi[], cx: Context
 }
 
 function inboxRows(items: readonly InboxItem[], cx: Context): InboxRow[] {
-  const shown = items.filter((item) => matches(cx.filter, item.repo.path, item.title));
+  const shown = items.filter((item) =>
+    matches(cx.filter, { repo: [item.repo.path], title: [item.title] }),
+  );
   return sorted(shown, (a, b) => byTime(b.updatedAt, a.updatedAt)).map((item) => ({
     kind: "inbox",
     id: `inbox:${item.account}:${item.id}`,
@@ -461,7 +469,7 @@ export function listView(input: ListInput): ListView {
   const prs = listed.flatMap((l) => l.prs);
   const cx: Context = {
     spaces: knownSpaces(input.spaces),
-    filter: input.filter.trim().toLowerCase(),
+    filter: input.filter,
     places: stackPlaces(prs),
     restacks: new Map(listed.flatMap((l) => l.restacks).map((r) => [r.child, r])),
     folds: new Set(input.folds),

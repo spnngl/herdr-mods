@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
+import { ALL } from "../src/core/filter";
 import { spaceRepos } from "../src/core/git";
 import { branchKey, prKey } from "../src/core/model";
 import type { CiState, ForgeError, Run } from "../src/core/model";
@@ -10,7 +11,7 @@ import { NO_HISTORY } from "../src/core/stats";
 import { targetOf } from "../src/core/target";
 import type { CiRow, ListInput, SpaceInput } from "../src/core/view";
 import { account } from "./accounts";
-import { MAIN, NOW, REPO, detailIn, fetched, gh, listing, pr, prRow } from "./rows";
+import { MAIN, NOW, REPO, detailIn, fetched, filterOf, gh, listing, pr, prRow } from "./rows";
 
 const PR1 = prKey(gh.id, REPO, 1);
 const ON_MAIN = branchKey(MAIN.ref);
@@ -74,7 +75,7 @@ const INPUT: ListInput = {
   spaces: [],
   focusedSpace: null,
   pipelines: [],
-  filter: "",
+  filter: ALL,
   folds: [],
   now: NOW,
 };
@@ -262,7 +263,7 @@ describe("runsView", () => {
   test("folds what passed, until unfolded or filtered", () => {
     const runs = [run(1), run(2, { head: ON_MAIN, state: "failure" })];
     const shown = (unfolded: boolean, filter = "") =>
-      runsView({ ...INPUT, filter }, () => read(runs), noPast, unfolded);
+      runsView({ ...INPUT, filter: filterOf(filter) }, () => read(runs), noPast, unfolded);
     expect(shown(false).rows.map((row) => row.id)).toEqual([ON_BRANCH]);
     expect(shown(false).sections.map(({ id, fold }) => [id, fold])).toEqual([
       ["failed", null],
@@ -287,9 +288,12 @@ describe("runsView", () => {
     ["me", [ON_PR1]],
     ["w2", [ON_BRANCH]],
     ["main", [ON_BRANCH]],
+    ["author:me", [ON_PR1]],
+    ["repo:!images workflow:/^w2$/", [ON_BRANCH]],
+    ["branch:main", [ON_BRANCH]],
     ["nothing", []],
   ])("filters by %p", (filter, kept) => {
-    expect(ids([run(1), run(2, { head: ON_MAIN })], { filter })).toEqual(kept);
+    expect(ids([run(1), run(2, { head: ON_MAIN })], { filter: filterOf(filter) })).toEqual(kept);
   });
 
   test("says what is missing, and why", () => {

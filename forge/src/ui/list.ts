@@ -21,7 +21,9 @@ import { GROWN_PART, grownPart, stateBar } from "./grown";
 import { AMBER, GREEN, ciMark } from "./style";
 
 /** Indent per stack level, after the fold toggle's room. */
-const STACK_INDENT = 14;
+const STACK_INDENT = { wide: 14, narrow: 8 } as const;
+/** The least a title gets before its repo is cut. */
+const TITLE_WIDTH = { wide: 140, narrow: 80 } as const;
 const FOLD_WIDTH = 12;
 
 /** A row's height at rest, logical px. */
@@ -29,6 +31,8 @@ export const ROW_HEIGHT = 30;
 /** The same for a row of the Actions tab, which takes two lines. */
 export const CI_HEIGHT = 46;
 const LINE = 18;
+/** The text of a row at rest, and of the grown one. */
+const TEXT = { rest: 12, grown: 13 } as const;
 /** How long a row takes to grow, and the one before it to shrink, ms. */
 const GROW_MS = 110;
 /** Between the cells of a row. */
@@ -137,13 +141,17 @@ const spaceChips = (
   );
 
 /** The indent and, on a stack's bottom PR, its fold toggle; a click on it does not select the row. */
-function stackCell(stack: StackCell | null, fold: ListHandlers["fold"], t: Theme): Element[] {
+function stackCell(
+  stack: StackCell | null,
+  { fold, narrow }: Pick<ListHandlers, "fold" | "narrow">,
+  t: Theme,
+): Element[] {
   if (stack === null) return [];
   if (stack.fold === null)
     return [
       div()
         .flex_none()
-        .w(FOLD_WIDTH + stack.depth * STACK_INDENT)
+        .w(FOLD_WIDTH + stack.depth * STACK_INDENT[narrow ? "narrow" : "wide"])
         .text_right()
         .text_color(t.muted_foreground)
         .child("└"),
@@ -196,33 +204,35 @@ const prTags = (row: PrRow, t: Theme): Element[] => [
 ];
 
 function prRow(row: PrRow, grown: boolean, handlers: ListHandlers, t: Theme): Element {
-  const { space: show, fold, narrow } = handlers;
+  const { space: show, narrow } = handlers;
   const { stack } = row;
   const hidden = stack?.fold?.hidden ?? 0;
+  // Narrow, the root right above says the repo, and the indent the place.
+  const under = narrow && stack !== null && stack.fold === null && stack.rootRow !== null;
   // Narrow, one tag; none once grown, where the merge line says it.
   const tags = prTags(row, t).slice(0, narrow ? (grown ? 0 : 1) : undefined);
   return h_flex()
     .items_start()
     .gap(GAP)
     .child(ciCell(row.ci, t))
-    .children(stackCell(stack, fold, t))
+    .children(stackCell(stack, handlers, t))
     .child(
       // The repo is cut, never the number, once the title is at its least width.
       h_flex()
         .min_w(0)
-        .child(repoCell(row.repo, narrow, t))
+        .children(under ? [] : [repoCell(row.repo, narrow, t)])
         .child(
           div().flex_none().text_size(12).text_color(t.muted_foreground).child(row.numberLabel),
         ),
     )
-    .children(stack === null ? [] : [tag(stack.position, t.muted_foreground)])
+    .children(stack === null || under ? [] : [tag(stack.position, t.muted_foreground)])
     .child(
       title(
         row.draft ? `[draft] ${row.title}` : row.title,
         row.draft ? t.muted_foreground : t.foreground,
         grown,
       )
-        .min_w(140)
+        .min_w(TITLE_WIDTH[narrow ? "narrow" : "wide"])
         .when(row.actionable, (el) => el.font_semibold()),
     )
     .children(tags)
@@ -305,7 +315,7 @@ const ciRow = (row: CiRow, grown: boolean, handlers: ListHandlers, t: Theme): El
               div()
                 .min_w(0)
                 .truncate()
-                .text_size(11.5)
+                .text_size(11)
                 .text_color(t.muted_foreground)
                 .child(row.summary),
             ),
@@ -350,7 +360,7 @@ function rowElement(item: Row, handlers: ListHandlers, t: Theme): Element {
       .px(10)
       .mx(4)
       .rounded(6)
-      .text_size(13)
+      .text_size(view === null ? TEXT.rest : TEXT.grown)
       .line_height(`${LINE}px`)
       .cursor_pointer()
       .when(view !== null, (el) => el.bg(t.secondary))

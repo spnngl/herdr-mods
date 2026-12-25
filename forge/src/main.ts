@@ -20,6 +20,8 @@ import type { HistoryOf } from "./core/stats";
 import { shownValue } from "./core/store";
 import { prOf, targetOf } from "./core/target";
 import type { Config } from "./core/config";
+import { ALL, parseFilter } from "./core/filter";
+import type { Filter } from "./core/filter";
 import { pipelineRefs } from "./core/listing";
 import { nearbySources } from "./core/prefetch";
 import { parseProps } from "./core/props";
@@ -96,7 +98,12 @@ export default class Forge extends View {
   private pending: string | null = null;
   /** The overlay this copy is shown in, when it is a window. */
   private overlay: string | null = null;
-  private filter = "";
+  /** What the filter field holds. */
+  private filterText = "";
+  /** The last filter that could be read: a half-typed one changes no row. */
+  private filter: Filter = ALL;
+  /** What `filterText` lacks to be read. */
+  private filterError: string | null = null;
   /** Accounts this copy hides, until it closes. */
   private hidden: ReadonlySet<AccountId> = new Set();
   private typing = false;
@@ -211,10 +218,19 @@ export default class Forge extends View {
     for (;;) if ((await nextCommand()) === "refresh") this.tick(task, true);
   }
 
+  private setFilter(text: string): void {
+    this.filterText = text;
+    const filter = parseFilter(text);
+    this.filterError = filter.ok ? null : filter.error;
+    if (filter.ok) this.filter = filter.value;
+  }
+
   private filterInput(): InputState {
-    const input = InputState.new({ placeholder: "Filter: repo, title, author, #N or !N" });
+    const input = InputState.new({
+      placeholder: "Filter: words, /regex/, repo:!(a || b) and author:me",
+    });
     input.on("change", (_event, cx) => {
-      this.filter = input.value();
+      this.setFilter(input.value());
       cx.notify();
     });
     input.on("focus", (_event, cx) => {
@@ -390,7 +406,7 @@ export default class Forge extends View {
       sharedForge().version(),
       sharedHistory().version(),
       spacesSignature(),
-      this.filter,
+      this.filterText,
       this.passedShown,
       [...this.hidden].join(" "),
       readState().folds.join(" "),
@@ -496,7 +512,7 @@ export default class Forge extends View {
 
   private clearFilter(handles: Handles): void {
     handles.input.set_value("");
-    this.filter = "";
+    this.setFilter("");
     handles.focus.focus();
   }
 
@@ -514,7 +530,7 @@ export default class Forge extends View {
     return {
       typing: this.typing,
       composing: this.composing,
-      filtered: this.filter !== "",
+      filtered: this.filterText !== "",
       focus: this.keyFocus,
       actions: unexpired(writes.actions, Date.now()),
       target: writes.target,
@@ -910,6 +926,7 @@ export default class Forge extends View {
       this.grown = null;
       cx.notify();
     };
-    return listColumn(handles.input, this.typing, handles.scroll, children, leave, t);
+    const { input: field, scroll } = handles;
+    return listColumn(field, this.filterError, this.typing, scroll, children, leave, t);
   }
 }
