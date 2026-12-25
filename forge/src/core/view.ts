@@ -101,10 +101,34 @@ export interface InboxRow {
   readonly key: PrKey | null;
 }
 
-export type Row = PrRow | BranchRow | InboxRow;
+/** A workflow run, in the Actions tab. */
+export interface RunRow {
+  readonly kind: "run";
+  readonly id: string;
+  /** The PR or branch it ran on: the key of its `PrRow` or `BranchRow`. */
+  readonly key: string;
+  /** The forge's id of the run, which picks its jobs out of the PR's. */
+  readonly run: number;
+  readonly repo: string;
+  readonly workflow: string;
+  /** `#12 Its title`, or the branch. */
+  readonly subject: string;
+  readonly event: string;
+  readonly ci: CiState;
+  readonly url: string;
+  /** Since it ended, or since it was created while it has not. */
+  readonly age: string;
+  /** The spaces on the PR's branch, or that track the branch. */
+  readonly spaces: readonly SpaceChip[];
+}
+
+export type Row = PrRow | BranchRow | InboxRow | RunRow;
+
+/** The Actions tab's sections: runs by state. */
+export type RunSection = "failed" | "running" | "waiting" | "canceled" | "passed" | "skipped";
 
 export interface SectionView {
-  readonly id: Section;
+  readonly id: Section | RunSection;
   readonly title: string;
   readonly rows: readonly Row[];
   /** Why it has no rows, when that needs saying. */
@@ -120,6 +144,8 @@ export type AccountChip = { readonly id: AccountId; readonly hidden: boolean } &
 
 export interface ListView {
   readonly accounts: readonly AccountChip[];
+  /** Lines over the sections: what is missing from them, and why. */
+  readonly notes: readonly string[];
   readonly sections: readonly SectionView[];
   /** The rows of every section, in order: what up and down move through. */
   readonly rows: readonly Row[];
@@ -211,16 +237,24 @@ export const actionable = (pr: PullRequest): boolean =>
     ((pr.ci.kind === "known" && pr.ci.state === "failure") || pr.review === "changes_requested")) ||
   pr.unread > 0;
 
-const matches = (filter: string, ...fields: readonly string[]): boolean =>
+export const matches = (filter: string, ...fields: readonly string[]): boolean =>
   filter === "" || fields.some((field) => field.toLowerCase().includes(filter));
 
 /** Actionable first, then the most recently updated. Stable. */
 const byPriority = (a: PullRequest, b: PullRequest): number =>
   Number(actionable(b)) - Number(actionable(a)) || byTime(b.updatedAt, a.updatedAt);
 
+/** A space whose git is read. */
+type KnownSpace = SpaceChip & { readonly repos: SpaceRepos };
+
+export const knownSpaces = (spaces: readonly SpaceInput[]): KnownSpace[] =>
+  spaces.flatMap((space) =>
+    space.repos?.ok === true ? [{ ...space, repos: space.repos.value }] : [],
+  );
+
 /** What lists rows: the input's spaces with known repos, stacks, folds, and the time. */
 interface Context {
-  readonly spaces: readonly (SpaceChip & { readonly repos: SpaceRepos })[];
+  readonly spaces: readonly KnownSpace[];
   readonly filter: string;
   readonly places: ReadonlyMap<PrKey, Place>;
   readonly restacks: ReadonlyMap<PrKey, Restack>;
@@ -228,8 +262,10 @@ interface Context {
   readonly now: number;
 }
 
-const chipsOf = (spaces: Context["spaces"], has: (repos: SpaceRepos) => boolean): SpaceChip[] =>
-  spaces.filter((space) => has(space.repos)).map(({ id, name }) => ({ id, name }));
+export const chipsOf = (
+  spaces: readonly KnownSpace[],
+  has: (repos: SpaceRepos) => boolean,
+): SpaceChip[] => spaces.filter((space) => has(space.repos)).map(({ id, name }) => ({ id, name }));
 
 const restackText = (restack: Restack | undefined): string | null =>
   restack === undefined ? null : `${numberLabel(restack.parent)} was ${restack.parent.state}`;
@@ -339,7 +375,11 @@ function inboxRows(items: readonly InboxItem[], cx: Context): InboxRow[] {
   }));
 }
 
-function chip({ account, state, busy }: AccountInput, hidden: boolean, now: number): AccountChip {
+export function chip(
+  { account, state, busy }: AccountInput,
+  hidden: boolean,
+  now: number,
+): AccountChip {
   const { id } = account;
   switch (state.status) {
     case "loading":
@@ -396,9 +436,7 @@ export function listView(input: ListInput): ListView {
   const listed = listings(accounts.filter(({ account }) => !hidden.has(account.id)));
   const prs = listed.flatMap((l) => l.prs);
   const cx: Context = {
-    spaces: input.spaces.flatMap((space) =>
-      space.repos?.ok === true ? [{ ...space, repos: space.repos.value }] : [],
-    ),
+    spaces: knownSpaces(input.spaces),
     filter: input.filter.trim().toLowerCase(),
     places: stackPlaces(prs),
     restacks: new Map(listed.flatMap((l) => l.restacks).map((r) => [r.child, r])),
@@ -428,6 +466,7 @@ export function listView(input: ListInput): ListView {
 
   return {
     accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
+    notes: [],
     sections: views,
     rows: views.flatMap((section) => section.rows),
   };
@@ -509,6 +548,19 @@ export function detailView(
         facts: [
           { label: "CI", value: row.ci ?? "none" },
           { label: "Spaces", value: spaceNames(row.spaces) },
+        ],
+      };
+    case "run":
+      return {
+        title: row.workflow,
+        ref: row.repo,
+        url: row.url,
+        facts: [
+          { label: "For", value: row.subject },
+          { label: "Event", value: row.event.replaceAll("_", " ") },
+          { label: "CI", value: row.ci },
+          { label: "Spaces", value: spaceNames(row.spaces) },
+          { label: "Updated", value: row.age },
         ],
       };
     case "pr":

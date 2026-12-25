@@ -6733,6 +6733,7 @@ function age(iso, now) {
 var actionable = (pr) => pr.roles.includes("reviewer") || pr.roles.includes("author") && (pr.ci.kind === "known" && pr.ci.state === "failure" || pr.review === "changes_requested") || pr.unread > 0;
 var matches = (filter, ...fields) => filter === "" || fields.some((field) => field.toLowerCase().includes(filter));
 var byPriority = (a, b) => Number(actionable(b)) - Number(actionable(a)) || byTime(b.updatedAt, a.updatedAt);
+var knownSpaces = (spaces) => spaces.flatMap((space) => space.repos?.ok === true ? [{ ...space, repos: space.repos.value }] : []);
 var chipsOf = (spaces, has) => spaces.filter((space) => has(space.repos)).map(({ id, name }) => ({ id, name }));
 var restackText = (restack) => restack === undefined ? null : `${numberLabel(restack.parent)} was ${restack.parent.state}`;
 function stacked(section, prs, cx) {
@@ -6866,7 +6867,7 @@ function listView(input) {
   const listed = listings(accounts.filter(({ account }) => !hidden.has(account.id)));
   const prs = listed.flatMap((l) => l.prs);
   const cx = {
-    spaces: input.spaces.flatMap((space) => space.repos?.ok === true ? [{ ...space, repos: space.repos.value }] : []),
+    spaces: knownSpaces(input.spaces),
     filter: input.filter.trim().toLowerCase(),
     places: stackPlaces(prs),
     restacks: new Map(listed.flatMap((l) => l.restacks).map((r) => [r.child, r])),
@@ -6894,6 +6895,7 @@ function listView(input) {
   });
   return {
     accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
+    notes: [],
     sections: views,
     rows: views.flatMap((section) => section.rows)
   };
@@ -6950,6 +6952,19 @@ function detailView(row, pr, detail, now) {
         facts: [
           { label: "CI", value: row.ci ?? "none" },
           { label: "Spaces", value: spaceNames(row.spaces) }
+        ]
+      };
+    case "run":
+      return {
+        title: row.workflow,
+        ref: row.repo,
+        url: row.url,
+        facts: [
+          { label: "For", value: row.subject },
+          { label: "Event", value: row.event.replaceAll("_", " ") },
+          { label: "CI", value: row.ci },
+          { label: "Spaces", value: spaceNames(row.spaces) },
+          { label: "Updated", value: row.age }
         ]
       };
     case "pr":
@@ -7428,125 +7443,6 @@ function jobActions(job) {
   }
 }
 
-// src/core/card.ts
-var COUNTED = {
-  failure: "failed",
-  canceled: "canceled",
-  running: "running",
-  queued: "queued",
-  manual: "manual",
-  success: "passed",
-  neutral: "neutral",
-  skipped: "skipped"
-};
-function jobCounts(jobs) {
-  const counts = new Map;
-  for (const { state } of jobs)
-    counts.set(state, (counts.get(state) ?? 0) + 1);
-  if (counts.size === 0)
-    return null;
-  return sorted([...counts], ([a], [b]) => byCiRank(a, b)).map(([state, count]) => `${count} ${COUNTED[state]}`).join(", ");
-}
-var sizeText = ({ additions, deletions, files }) => `+${additions} −${deletions}, ${files === 1 ? "1 file" : `${files} files`}`;
-var line = (text, tone = "plain") => ({ text, tone });
-var LOADING = line("Loading…", "muted");
-function ciLines(jobs) {
-  const counts = jobCounts(jobs);
-  if (counts === null)
-    return [line("No checks", "muted")];
-  const failing = jobs.filter((job) => job.state === "failure").map((job) => job.name);
-  return [
-    line(`CI: ${counts}`),
-    ...failing.length === 0 ? [] : [line(`Failing: ${someNames(failing)}`, "bad")]
-  ];
-}
-var WAITS = new Set([
-  "draft",
-  "review_required",
-  "checks_running",
-  "other"
-]);
-function mergeLine(pr, detail) {
-  const blockers = mergeBlockers(pr, detail);
-  const text = `Merge: ${mergeText(pr, detail)}`;
-  if (blockers.length > 0)
-    return line(text, blockers.every(({ kind }) => WAITS.has(kind)) ? "wait" : "bad");
-  return line(text, pr.mergeable === "clean" ? "good" : "muted");
-}
-function prLines(pr, detail, restack) {
-  const comments = detail?.discussions.length ?? 0;
-  const facts = [
-    ...pr.review === "none" ? [] : [REVIEW_TEXT[pr.review]],
-    ...detail === null || detail.size === null ? [] : [sizeText(detail.size)],
-    ...comments === 0 ? [] : [comments === 1 ? "1 comment" : `${comments} comments`]
-  ];
-  return [
-    line(`${pr.head.branch} → ${pr.base}`, "muted"),
-    mergeLine(pr, detail),
-    ...facts.length === 0 ? [] : [line(facts.join(" · "))],
-    ...detail === null ? [LOADING] : ciLines(detail.jobs),
-    ...restack === null ? [] : [line(`Restack: ${restack}`, "wait")]
-  ];
-}
-function cardView(row, pr, detail) {
-  switch (row.kind) {
-    case "pr":
-      return pr === null ? null : {
-        ref: `${row.repo}${row.numberLabel}`,
-        title: row.title,
-        lines: prLines(pr, detail, row.restack)
-      };
-    case "branch":
-      return {
-        ref: row.repo,
-        title: row.branch,
-        lines: detail === null ? [LOADING] : ciLines(detail.jobs)
-      };
-    case "inbox":
-      return {
-        ref: row.repo,
-        title: row.title,
-        lines: [line(row.reason.replaceAll("_", " "), "muted")]
-      };
-    default:
-      throw new Error("unknown row");
-  }
-}
-
-// src/core/target.ts
-function targetOf(accounts, row) {
-  for (const { account, state } of accounts) {
-    const listing = shownValue(state);
-    if (listing === null)
-      continue;
-    switch (row.kind) {
-      case "inbox":
-        if (account.id === row.account)
-          return { key: row.id, account, subject: { kind: "inbox" }, unread: [row.thread] };
-        break;
-      case "pr": {
-        const pr = listing.prs.find((candidate) => candidate.key === row.key);
-        if (pr !== undefined) {
-          const unread = listing.inbox.filter((item) => item.subject.kind === "pr" && item.subject.key === row.key).map((item) => item.id);
-          const stack = stackFacts(listing, pr);
-          return { key: row.key, account, subject: { kind: "pr", pr, stack }, unread };
-        }
-        break;
-      }
-      case "branch": {
-        const branch = listing.branches.find((candidate) => branchKey(candidate.ref) === row.key);
-        if (branch !== undefined)
-          return { key: row.key, account, subject: { kind: "branch", branch }, unread: [] };
-        break;
-      }
-      default:
-        throw new Error("unknown row");
-    }
-  }
-  return null;
-}
-var prOf = (target) => target?.subject.kind === "pr" ? target.subject.pr : null;
-
 // src/core/detail.ts
 var prSource = (account, pr) => ({
   key: pr.key,
@@ -7587,6 +7483,7 @@ function jobGroup(name, members) {
     jobs: sorted(members.map(jobView), (a, b) => byCiRank(a.state, b.state) || a.name.localeCompare(b.name))
   };
 }
+var runJobs = (jobs, run) => run === null ? jobs : jobs.filter((job) => job.control.kind === "run" && job.control.runId === run);
 var grouped = new WeakMap;
 function jobGroups(jobs) {
   const known = grouped.get(jobs);
@@ -7660,29 +7557,156 @@ function passedChecks(jobs) {
     return passed === 1 ? "1 check passed" : `All ${passed} checks passed`;
   return `${checks3(passed)} passed, ${jobs.length - passed} skipped`;
 }
-var shown2 = (detail, expanded, now, stale) => ({
+var shown2 = (detail, jobs, expanded, now, stale) => ({
   kind: "ok",
   body: detail.body,
   discussions: discussionViews(detail.discussions, expanded, now),
-  groups: jobGroups(detail.jobs),
-  checks: expanded.has(CHECKS_ID) ? null : passedChecks(detail.jobs),
+  groups: jobGroups(jobs),
+  checks: expanded.has(CHECKS_ID) ? null : passedChecks(jobs),
   stale: stale === null ? null : describeError(stale)
 });
-function extraView(state, expanded, now) {
+function extraView(state, expanded, now, run = null) {
   if (state === null)
     return { kind: "none" };
   switch (state.status) {
     case "loading":
       return { kind: "loading" };
     case "ok":
-      return shown2(state.value, expanded, now, null);
+      return shown2(state.value, runJobs(state.value.jobs, run), expanded, now, null);
     case "error":
-      return state.last === null ? { kind: "error", message: describeError(state.error) } : shown2(state.last, expanded, now, state.error);
+      return state.last === null ? { kind: "error", message: describeError(state.error) } : shown2(state.last, runJobs(state.last.jobs, run), expanded, now, state.error);
     default:
       throw new Error("unknown detail state");
   }
 }
 var jobOrder = (view) => view.kind === "ok" && view.checks === null ? view.groups.flatMap((group) => group.jobs) : [];
+
+// src/core/card.ts
+var COUNTED = {
+  failure: "failed",
+  canceled: "canceled",
+  running: "running",
+  queued: "queued",
+  manual: "manual",
+  success: "passed",
+  neutral: "neutral",
+  skipped: "skipped"
+};
+function jobCounts(jobs) {
+  const counts = new Map;
+  for (const { state } of jobs)
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  if (counts.size === 0)
+    return null;
+  return sorted([...counts], ([a], [b]) => byCiRank(a, b)).map(([state, count]) => `${count} ${COUNTED[state]}`).join(", ");
+}
+var sizeText = ({ additions, deletions, files }) => `+${additions} −${deletions}, ${files === 1 ? "1 file" : `${files} files`}`;
+var line = (text, tone = "plain") => ({ text, tone });
+var LOADING = line("Loading…", "muted");
+function ciLines(jobs, none = "No checks") {
+  const counts = jobCounts(jobs);
+  if (counts === null)
+    return [line(none, "muted")];
+  const failing = jobs.filter((job) => job.state === "failure").map((job) => job.name);
+  return [
+    line(`CI: ${counts}`),
+    ...failing.length === 0 ? [] : [line(`Failing: ${someNames(failing)}`, "bad")]
+  ];
+}
+var WAITS = new Set([
+  "draft",
+  "review_required",
+  "checks_running",
+  "other"
+]);
+function mergeLine(pr, detail) {
+  const blockers = mergeBlockers(pr, detail);
+  const text = `Merge: ${mergeText(pr, detail)}`;
+  if (blockers.length > 0)
+    return line(text, blockers.every(({ kind }) => WAITS.has(kind)) ? "wait" : "bad");
+  return line(text, pr.mergeable === "clean" ? "good" : "muted");
+}
+function prLines(pr, detail, restack) {
+  const comments = detail?.discussions.length ?? 0;
+  const facts = [
+    ...pr.review === "none" ? [] : [REVIEW_TEXT[pr.review]],
+    ...detail === null || detail.size === null ? [] : [sizeText(detail.size)],
+    ...comments === 0 ? [] : [comments === 1 ? "1 comment" : `${comments} comments`]
+  ];
+  return [
+    line(`${pr.head.branch} → ${pr.base}`, "muted"),
+    mergeLine(pr, detail),
+    ...facts.length === 0 ? [] : [line(facts.join(" · "))],
+    ...detail === null ? [LOADING] : ciLines(detail.jobs),
+    ...restack === null ? [] : [line(`Restack: ${restack}`, "wait")]
+  ];
+}
+function cardView(row, pr, detail) {
+  switch (row.kind) {
+    case "pr":
+      return pr === null ? null : {
+        ref: `${row.repo}${row.numberLabel}`,
+        title: row.title,
+        lines: prLines(pr, detail, row.restack)
+      };
+    case "branch":
+      return {
+        ref: row.repo,
+        title: row.branch,
+        lines: detail === null ? [LOADING] : ciLines(detail.jobs)
+      };
+    case "run":
+      return {
+        ref: row.repo,
+        title: row.subject,
+        lines: [
+          line(`${row.workflow} · ${row.event.replaceAll("_", " ")}`, "muted"),
+          ...detail === null ? [LOADING] : ciLines(runJobs(detail.jobs, row.run), "No job ran")
+        ]
+      };
+    case "inbox":
+      return {
+        ref: row.repo,
+        title: row.title,
+        lines: [line(row.reason.replaceAll("_", " "), "muted")]
+      };
+    default:
+      throw new Error("unknown row");
+  }
+}
+
+// src/core/target.ts
+function targetOf(accounts, row) {
+  for (const { account, state } of accounts) {
+    const listing = shownValue(state);
+    if (listing === null)
+      continue;
+    switch (row.kind) {
+      case "inbox":
+        if (account.id === row.account)
+          return { key: row.id, account, subject: { kind: "inbox" }, unread: [row.thread] };
+        break;
+      case "pr":
+      case "branch":
+      case "run": {
+        const pr = listing.prs.find((candidate) => candidate.key === row.key);
+        if (pr !== undefined) {
+          const unread = listing.inbox.filter((item) => item.subject.kind === "pr" && item.subject.key === row.key).map((item) => item.id);
+          const stack = stackFacts(listing, pr);
+          return { key: row.key, account, subject: { kind: "pr", pr, stack }, unread };
+        }
+        const branch = listing.branches.find((candidate) => branchKey(candidate.ref) === row.key);
+        if (branch !== undefined)
+          return { key: row.key, account, subject: { kind: "branch", branch }, unread: [] };
+        break;
+      }
+      default:
+        throw new Error("unknown row");
+    }
+  }
+  return null;
+}
+var prOf = (target) => target?.subject.kind === "pr" ? target.subject.pr : null;
 
 // src/core/prefetch.ts
 var PREFETCH_PER_ACCOUNT = 15;
@@ -7722,6 +7746,135 @@ var ForgePropsSchema = object({
 }).catch({});
 function parseProps(value) {
   return ForgePropsSchema.parse(value);
+}
+
+// src/core/runs.ts
+var SECTIONS = [
+  ["failed", "Failed"],
+  ["running", "Running"],
+  ["waiting", "Waiting"],
+  ["canceled", "Canceled"],
+  ["passed", "Passed"],
+  ["skipped", "Skipped"]
+];
+var SECTION_OF = {
+  failure: "failed",
+  running: "running",
+  queued: "waiting",
+  manual: "waiting",
+  canceled: "canceled",
+  success: "passed",
+  neutral: "skipped",
+  skipped: "skipped"
+};
+var UNFINISHED = new Set(["running", "waiting"]);
+var movedAt = (run) => UNFINISHED.has(SECTION_OF[run.state]) ? run.createdAt : run.updatedAt;
+function latestRuns(runs) {
+  const latest = new Map;
+  for (const run of runs) {
+    const key = [run.head, run.workflow, run.event].join("\x00");
+    const seen = latest.get(key);
+    if (seen === undefined || seen.id < run.id)
+      latest.set(key, run);
+  }
+  const once = new Map;
+  for (const run of latest.values())
+    if (!once.has(run.id))
+      once.set(run.id, run);
+  return [...once.values()];
+}
+var headsOf = (listing) => new Map([
+  ...listing.branches.map(({ ref }) => [
+    branchKey(ref),
+    {
+      repo: ref.repo.path,
+      subject: ref.branch,
+      filtered: [],
+      on: (repos) => spaceTracks(repos, ref)
+    }
+  ]),
+  ...listing.prs.map((pr) => [
+    pr.key,
+    {
+      repo: pr.repo.path,
+      subject: `${numberLabel(pr)} ${pr.title}`,
+      filtered: [pr.author, pr.head.branch],
+      on: (repos) => onSpaceBranch(pr, repos)
+    }
+  ])
+]);
+function note(account, state) {
+  switch (state.status) {
+    case "loading":
+      return `${account.id}: reading runs…`;
+    case "error":
+      return `${account.id}: ${describeError(state.error)}`;
+    case "ok":
+      return null;
+    default:
+      throw new Error("unknown runs state");
+  }
+}
+function runsView({ accounts, hidden, spaces, filter, now }, runsOf) {
+  const known = knownSpaces(spaces);
+  const wanted = filter.trim().toLowerCase();
+  const notes = [];
+  const unsupported = [];
+  const found = [];
+  for (const { account, state } of accounts) {
+    if (hidden.has(account.id))
+      continue;
+    const listing = shownValue(state);
+    if (listing === null && state.status === "error")
+      continue;
+    const runs = runsOf(account);
+    if (runs === null) {
+      unsupported.push(account.id);
+      continue;
+    }
+    const said = note(account, runs);
+    if (said !== null)
+      notes.push(said);
+    const heads = listing === null ? new Map : headsOf(listing);
+    for (const run of latestRuns(shownValue(runs) ?? [])) {
+      const head = heads.get(run.head);
+      if (head === undefined)
+        continue;
+      const { repo, subject, filtered, on } = head;
+      if (!matches(wanted, repo, subject, run.workflow, ...filtered))
+        continue;
+      found.push({
+        run,
+        row: {
+          kind: "run",
+          id: `run:${account.id}:${run.id}`,
+          key: run.head,
+          run: run.id,
+          repo,
+          workflow: run.workflow,
+          subject,
+          event: run.event,
+          ci: run.state,
+          url: run.url,
+          age: age(movedAt(run), now),
+          spaces: chipsOf(known, on)
+        }
+      });
+    }
+  }
+  if (unsupported.length > 0)
+    notes.push(`${unsupported.join(", ")}: GitHub only for now.`);
+  const newest = sorted(found, (a, b) => byTime(movedAt(b.run), movedAt(a.run)));
+  const sections = SECTIONS.flatMap(([id, title]) => {
+    const rows = newest.filter(({ run }) => SECTION_OF[run.state] === id).map(({ row }) => row);
+    return rows.length === 0 ? [] : [{ id, title, rows, note: null }];
+  });
+  return {
+    accounts: accounts.map((entry) => chip(entry, hidden.has(entry.account.id), now)),
+    notes,
+    sections,
+    rows: sections.flatMap((section) => section.rows)
+  };
 }
 
 // src/core/selection.ts
@@ -7887,6 +8040,8 @@ var listKey = (key, state) => {
     return { kind: "fold", root: stack.root, row: stack.rootRow };
   if (is(state, "filter", key))
     return { kind: "filter" };
+  if (is(state, "view", key))
+    return { kind: "view" };
   if (key === "0")
     return { kind: "accounts", index: null };
   const index = digit(key);
@@ -7930,6 +8085,7 @@ var COMMANDS = [
   "open",
   "switch",
   "filter",
+  "view",
   "browser",
   "space",
   "refresh",
@@ -7962,6 +8118,7 @@ var PLACES = {
   open: MAIN,
   switch: MAIN,
   filter: MAIN,
+  view: MAIN,
   browser: BOTH,
   space: MAIN,
   refresh: BOTH,
@@ -7992,6 +8149,7 @@ var DEFAULT_KEYS = {
   open: ["enter"],
   switch: ["tab"],
   filter: ["/"],
+  view: ["p"],
   browser: ["o"],
   space: ["s"],
   refresh: ["r"],
@@ -8652,6 +8810,7 @@ function createForgejo(now) {
         rules: null
       });
     },
+    runs: null,
     async branchDetail(account, http, ref) {
       const combined = await get(http, statusApi(account, ref.repo.path, ref.branch), CombinedSchema);
       if (!combined.ok)
@@ -8791,11 +8950,22 @@ var CHECK_FIELDS = `checkSuites(first: 50) {
   nodes {
     app { name }
     repository { nameWithOwner }
-    workflowRun { databaseId workflow { name } }
+    workflowRun { databaseId event workflow { name } }
     checkRuns(first: 100) { nodes { databaseId name status conclusion detailsUrl url } }
   }
 }
 status { contexts { context state targetUrl } }`;
+var RUN_FIELDS = `checkSuites(first: 50) {
+  nodes {
+    status conclusion
+    workflowRun { databaseId event url createdAt updatedAt workflow { name } }
+  }
+}`;
+var RUNS_QUERY = `query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequest { id commits(last: 1) { nodes { commit { ${RUN_FIELDS} } } } }
+  }
+}`;
 var COMMENT_FIELDS = "author { login } body createdAt url";
 var RULE_FIELDS = `refUpdateRule { requiredStatusCheckContexts requiresConversationResolution }
         rules(first: 50) {
@@ -8889,7 +9059,11 @@ var ChecksSchema = object({
     nodes: array(object({
       app: object({ name: string2() }).nullable(),
       repository: object({ nameWithOwner: string2() }),
-      workflowRun: object({ databaseId: number2().int(), workflow: object({ name: string2() }) }).nullable(),
+      workflowRun: object({
+        databaseId: number2().int(),
+        event: string2(),
+        workflow: object({ name: string2() })
+      }).nullable(),
       checkRuns: object({ nodes: array(CheckRunSchema) })
     }))
   }),
@@ -8897,6 +9071,31 @@ var ChecksSchema = object({
     contexts: array(object({ context: string2(), state: string2(), targetUrl: string2().nullable() }))
   }).nullable()
 });
+var RunSuitesSchema = object({
+  nodes: array(object({
+    status: string2(),
+    conclusion: string2().nullable(),
+    workflowRun: object({
+      databaseId: number2().int(),
+      event: string2(),
+      url: string2(),
+      createdAt: string2(),
+      updatedAt: string2(),
+      workflow: object({ name: string2() })
+    }).nullable()
+  }))
+});
+var RunsSchema = object({
+  nodes: array(object({
+    id: string2(),
+    commits: object({
+      nodes: array(object({ commit: object({ checkSuites: RunSuitesSchema }) }))
+    })
+  }).nullable())
+});
+var BranchRunsSchema = record(string2(), object({
+  ref: object({ target: object({ checkSuites: RunSuitesSchema.optional() }) }).nullable()
+}).nullable());
 var CommentSchema2 = object({
   author: object({ login: string2() }).nullable(),
   body: string2(),
@@ -9202,6 +9401,43 @@ async function branchCi(account, http, refs) {
     return target?.url === undefined ? [] : [{ ref, url: target.url, ci: toCi2(target.statusCheckRollup, target.url) }];
   }));
 }
+var branchRunsQuery = (count) => perRepoQuery(count, (i) => `    ref(qualifiedName: $b${i}) {
+      target { ... on Commit { ${RUN_FIELDS} } }
+    }`);
+var toRuns = (head, suites) => suites.nodes.flatMap(({ workflowRun: run, ...suite }) => run === null ? [] : [
+  {
+    id: run.databaseId,
+    head,
+    workflow: run.workflow.name,
+    event: run.event,
+    state: runState(suite),
+    url: run.url,
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt
+  }
+]);
+async function runs(account, http, prs, refs) {
+  const keys = new Map(prs.map((pr) => [pr.id, pr.key]));
+  const [onPrs, onBranches] = await Promise.all([
+    inChunks([...keys.keys()], NODES_CHUNK, (ids) => graphql(account, http, RUNS_QUERY, { ids }, RunsSchema)),
+    inChunks(refs, BRANCH_CHUNK, (chunk) => graphql(account, http, branchRunsQuery(chunk.length), perRepoVariables(chunk, (name) => `refs/heads/${name}`), BranchRunsSchema))
+  ]);
+  if (!onPrs.ok)
+    return onPrs;
+  if (!onBranches.ok)
+    return onBranches;
+  return ok([
+    ...onPrs.value.flatMap(([, { nodes }]) => nodes.flatMap((node) => {
+      const head = node === null ? undefined : keys.get(node.id);
+      const commit = node?.commits.nodes[0]?.commit;
+      return head === undefined || commit === undefined ? [] : toRuns(head, commit.checkSuites);
+    })),
+    ...byAlias(onBranches.value).flatMap(([ref, repo]) => {
+      const suites = repo?.ref?.target.checkSuites;
+      return suites === undefined ? [] : toRuns(branchKey(ref), suites);
+    })
+  ]);
+}
 function runState(run) {
   if (run.status !== "COMPLETED")
     return RUN_STATUS[run.status] ?? "queued";
@@ -9217,7 +9453,7 @@ function toJobs2(account, checks, statusUrl) {
     const workflow = suite.workflowRun;
     const group = workflow?.workflow.name ?? suite.app?.name ?? "Checks";
     for (const run of suite.checkRuns.nodes) {
-      const key = `${group}\x00${run.name}`;
+      const key = `${group}\x00${workflow?.event ?? ""}\x00${run.name}`;
       const seen = latest.get(key);
       if (seen !== undefined && seen.runId > run.databaseId)
         continue;
@@ -9422,6 +9658,7 @@ function createGithub(now) {
     branchCi,
     detail,
     branchDetail,
+    runs,
     log,
     merge: merge2,
     async approve(account, http, pr) {
@@ -9952,6 +10189,7 @@ var gitlab = {
   branchCi: branchCi2,
   detail: detail2,
   branchDetail: branchDetail2,
+  runs: null,
   log: log2,
   async merge(account, http, pr, method, deleteBranch) {
     if (pr.head.sha === "")
@@ -10110,7 +10348,7 @@ function createTokens(exec, now) {
 }
 
 // src/core/config.ts
-var SECTIONS = [
+var SECTIONS2 = [
   "this_space",
   "review_requested",
   "mine",
@@ -10192,7 +10430,7 @@ var ConfigSchema = strictObject({
       seen.add(account.id);
     }
   }),
-  sections: array(_enum(SECTIONS)).default([...SECTIONS]).transform((sections) => [...new Set(sections)]),
+  sections: array(_enum(SECTIONS2)).default([...SECTIONS2]).transform((sections) => [...new Set(sections)]),
   watch: array(WatchSchema).default([]),
   clones: string2().refine((clones) => clones.includes("{path}"), "must contain {path}").default("~/src/{host}/{path}"),
   agent: strictObject({ argv: ArgvSchema }).optional(),
@@ -10644,6 +10882,7 @@ function createForge() {
   let tokens = createTokens(herdrExec, Date.now);
   const readGit = createGitReader(herdrExec);
   const accounts = createStore(Date.now);
+  const runs = createStore(Date.now);
   const gits = createStore(Date.now);
   const accountsOf = () => config.kind === "ok" ? config.config.accounts : [];
   const spaces = () => liveSpaces().map(({ id, name, folder, machine }) => {
@@ -10661,11 +10900,35 @@ function createForge() {
         throw new Error("unknown entry state");
     }
   });
+  const pollRuns = (copy, current, request) => {
+    const { now, visible, force } = request;
+    if (!visible || !request.runs) {
+      runs.tick(copy, now);
+      return;
+    }
+    const jobs = current.accounts.flatMap((account) => {
+      const load = adapterFor(account.forge).runs;
+      const listing = shownValue(accounts.state(account.id));
+      if (load === null || listing === null)
+        return [];
+      const { prs, branches } = listing;
+      const heads = [...prs.map((pr) => pr.head.sha), ...branches.map((branch) => branch.url)];
+      return [
+        {
+          key: account.id,
+          signature: [configVersion, refreshes.get(account.id) ?? 0, ...heads].join("\x00"),
+          load: async () => load(account, authedHttp(herdrFetch, tokens, account), prs, branches.map((branch) => branch.ref))
+        }
+      ];
+    });
+    runs.poll(copy, jobs, { now, maxAgeMs: current.pollSeconds * 1000, force });
+  };
   return {
     configPath,
     accounts,
+    runs: (account) => adapterFor(account.forge).runs === null ? null : runs.state(account.id),
     config: () => config,
-    version: () => accounts.version + gits.version + configVersion,
+    version: () => accounts.version + runs.version + gits.version + configVersion,
     async reloadConfig() {
       reads += 1;
       const read = reads;
@@ -10711,7 +10974,9 @@ function createForge() {
     refresh(account) {
       refreshes.set(account, (refreshes.get(account) ?? 0) + 1);
     },
-    poll(copy, current, { now, visible, force }) {
+    poll(copy, current, request) {
+      const { now, visible, force } = request;
+      pollRuns(copy, current, request);
       showBadge(badgeText(current.badge, current.accounts.flatMap((account) => shownValue(accounts.state(account.id)) ?? [])));
       const folders = new Map(liveSpaces().filter(({ folder }) => folder !== "").map(({ folder, machine, branch }) => [
         spaceKey(folder, machine),
@@ -11538,6 +11803,7 @@ var HELP = [
   [["open"], "Open the detail; on a check, its log"],
   [["switch"], "Switch between the list and the detail"],
   [["filter"], "Filter by repo, title, author, #N or !N"],
+  [["view"], "Switch between the PRs and the Actions runs"],
   [["browser"], "Open in the browser"],
   [["space"], "Go to the space on this PR's branch"],
   [["refresh"], "Refresh now (in a log: read it again)"],
@@ -11659,6 +11925,9 @@ function branchRow(row, show, t) {
 function inboxRow(row, t) {
   return h_flex4().gap(8).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div6().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
+function runRow(row, show, t) {
+  return h_flex4().gap(8).child(ciCell(row.ci, t)).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div6().flex_none().max_w(160).truncate().text_color(t.foreground).child(row.workflow)).child(div6().flex_1().min_w(0).truncate().text_color(t.muted_foreground).child(row.subject)).children(spaceChips(row.spaces, show, t)).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+}
 function content(item, handlers, t) {
   switch (item.kind) {
     case "pr":
@@ -11667,6 +11936,8 @@ function content(item, handlers, t) {
       return branchRow(item, handlers.space, t);
     case "inbox":
       return inboxRow(item, t);
+    case "run":
+      return runRow(item, handlers.space, t);
     default:
       throw new Error("unknown row");
   }
@@ -11677,7 +11948,7 @@ function rowElement(item, handlers, t) {
   return withCard(item.id, row, card?.row === item.id ? card.view : null, (open, cx) => hover(item, open, cx), t);
 }
 function sections(view, handlers, t) {
-  const children = [];
+  const children = view.notes.map((note) => div6().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(note));
   let selectedChild = -1;
   for (const section of view.sections) {
     children.push(h_flex4().px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(section.title).child(String(section.rows.length)));
@@ -11690,7 +11961,7 @@ function sections(view, handlers, t) {
       children.push(rowElement(item, handlers, t));
     }
   }
-  if (view.rows.length === 0) {
+  if (view.rows.length === 0 && view.notes.length === 0) {
     children.push(v_flex5().p(14).text_color(t.muted_foreground).child("Nothing here."));
   }
   return { children, selectedChild };
@@ -11754,7 +12025,12 @@ function configScreen(config, path, t) {
       throw new Error("unknown config state");
   }
 }
-var header = (accounts, pick, fetches, t) => h_flex6().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(chips(accounts, pick, t)).child(div8().flex_1()).children(fetches === null ? [] : [div8().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)]);
+var TABS = [
+  ["prs", "PRs"],
+  ["runs", "Actions"]
+];
+var tabs = (shown, pick, t) => h_flex6().flex_none().gap(2).children(TABS.map(([tab, label]) => div8().id(`tab:${tab}`).px(8).h(20).flex().items_center().rounded(5).text_size(12).cursor_pointer().text_color(tab === shown ? t.foreground : t.muted_foreground).when(tab === shown, (el) => el.bg(t.secondary).font_semibold()).on_click((_event, cx) => pick(tab, cx)).child(label)));
+var header = (tab, pickTab, accounts, pick, fetches, t) => h_flex6().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(tabs(tab, pickTab, t)).child(chips(accounts, pick, t)).child(div8().flex_1()).children(fetches === null ? [] : [div8().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)]);
 var listColumn = (filter, typing, scroll, rows, t) => v_flex7().flex_1().min_w(0).h_full().child(h_flex6().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(typing ? t.ring : t.border).child(Input.new(filter).flex_1().h_full().text_size(12.5))).child(v_flex7().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(scroll).pb(8).children(rows));
 var besides = (list, pane, paneFocused, t) => h_flex6().flex_1().min_h(0).child(list).child(div8().w(380).flex_none().h_full().border_l(1).border_color(paneFocused ? t.ring : t.border).child(pane));
 
@@ -11873,7 +12149,9 @@ var zoom = () => {
 class Forge extends View {
   handles = null;
   screen = { kind: "list" };
+  tab = "prs";
   selection = NO_SELECTION;
+  parked = NO_SELECTION;
   pending = null;
   overlay = null;
   filter = "";
@@ -12026,7 +12304,8 @@ class Forge extends View {
       const visible = window()?.visible ?? false;
       if (this.keepsCache)
         tendCache(config.config.accounts, now);
-      forge.poll(this, config.config, { now, visible, force });
+      const runs = this.tab === "runs";
+      forge.poll(this, config.config, { now, visible, force, runs });
       this.pollDetail(now, config.config.pollSeconds * 1000, visible, force);
     }
     if (this.drawnFrom() !== this.drawn || now - this.drawnAt >= REDRAW_MS)
@@ -12075,6 +12354,7 @@ class Forge extends View {
   }
   list(config, now) {
     const from = [
+      this.tab,
       sharedForge().version(),
       spacesSignature(),
       this.filter,
@@ -12084,7 +12364,8 @@ class Forge extends View {
     ].join("\x00");
     if (this.listed?.from !== from) {
       const input = this.listInput(config);
-      this.listed = { from, input, view: listView(input) };
+      const view = this.tab === "prs" ? listView(input) : runsView(input, (account) => sharedForge().runs(account));
+      this.listed = { from, input, view };
     }
     return this.listed;
   }
@@ -12106,6 +12387,19 @@ class Forge extends View {
       folds: readState().folds,
       now: Date.now()
     };
+  }
+  show(tab, cx) {
+    if (tab === this.tab)
+      return;
+    this.tab = tab;
+    [this.selection, this.parked] = [this.parked, this.selection];
+    this.pending = null;
+    this.hovered = null;
+    this.cursor = null;
+    this.keyFocus = "list";
+    this.screen = { kind: "list" };
+    this.tick(cx, false);
+    cx.notify();
   }
   narrow() {
     return this.width < NARROW;
@@ -12274,6 +12568,9 @@ class Forge extends View {
       case "filter":
         handles.input.focus();
         return;
+      case "view":
+        this.show(this.tab === "prs" ? "runs" : "prs", cx);
+        return;
       case "help":
         this.help = !this.help;
         return;
@@ -12336,7 +12633,7 @@ class Forge extends View {
       this.expanded.clear();
     }
     this.source = source;
-    const fetched = extraView(source === null ? null : this.loader.details.state(source.key), this.expanded, now);
+    const fetched = extraView(source === null ? null : this.loader.details.state(source.key), this.expanded, now, selected?.kind === "run" ? selected.run : null);
     if (this.keyFocus === "detail" && findJob(fetched, this.cursor) === null)
       this.cursor = jobOrder(fetched)[0]?.id ?? null;
     const { writes } = this;
@@ -12358,7 +12655,7 @@ class Forge extends View {
       composer: writes.offered.comment ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t) : null
     }, t);
     const layout = this.layout(input, view, selected, pane, handles, t);
-    return v_flex8().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched)).child(header(view.accounts, (id, one, clickCx) => {
+    return v_flex8().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched)).child(header(this.tab, (tab, clickCx) => this.show(tab, clickCx), view.accounts, (id, one, clickCx) => {
       this.pickAccount(view, id, one);
       clickCx.notify();
     }, this.dev ? fetchCount() : null, t)).child(layout);

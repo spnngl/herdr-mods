@@ -89,6 +89,8 @@ export type KeyCommand =
   /** Folds or unfolds the stack whose bottom PR is `root`; the selection moves to `row`. */
   | { readonly kind: "fold"; readonly root: PrKey; readonly row: string }
   | { readonly kind: "filter" }
+  /** The other tab: PRs, or Actions. */
+  | { readonly kind: "view" }
   | { readonly kind: "help" }
   /** Shows only the account at `index` in the header, or every account when `null`. */
   | { readonly kind: "accounts"; readonly index: number | null };
@@ -231,6 +233,7 @@ const listKey = (key: string, state: KeyState): KeyCommand | null => {
   if (is(state, "fold", key) && stack !== null && stack.rootRow !== null)
     return { kind: "fold", root: stack.root, row: stack.rootRow };
   if (is(state, "filter", key)) return { kind: "filter" };
+  if (is(state, "view", key)) return { kind: "view" };
   if (key === "0") return { kind: "accounts", index: null };
   const index = digit(key);
   if (index >= 0 && index < state.accounts) return { kind: "accounts", index };

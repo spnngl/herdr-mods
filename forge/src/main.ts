@@ -21,6 +21,7 @@ import type { Config } from "./core/config";
 import { pipelineRefs } from "./core/listing";
 import { nearbySources } from "./core/prefetch";
 import { parseProps } from "./core/props";
+import { runsView } from "./core/runs";
 import { NO_SELECTION, current, move, select } from "./core/selection";
 import type { Selection } from "./core/selection";
 import { CHECKS_ID, detailSource, extraView, jobOrder } from "./core/detail";
@@ -49,6 +50,7 @@ import { ROW_HEIGHT, sections } from "./ui/list";
 import type { ListHandlers } from "./ui/list";
 import { log } from "./ui/log";
 import { besides, configScreen, header, listColumn, message } from "./ui/screens";
+import type { Tab } from "./ui/screens";
 import { Writes, selectSpace } from "./writes";
 
 /** Under this width (logical px) the detail replaces the list instead of sitting beside it. */
@@ -83,7 +85,10 @@ const zoom = (): number => {
 export default class Forge extends View {
   private handles: Handles | null = null;
   private screen: Screen = { kind: "list" };
+  private tab: Tab = "prs";
   private selection: Selection = NO_SELECTION;
+  /** The other tab's selection, for when it shows again. */
+  private parked: Selection = NO_SELECTION;
   /** A PR to select once the store lists it, from the `select` prop. */
   private pending: string | null = null;
   /** The overlay this copy is shown in, when it is a window. */
@@ -277,7 +282,8 @@ export default class Forge extends View {
     if (config.kind === "ok") {
       const visible = window()?.visible ?? false;
       if (this.keepsCache) tendCache(config.config.accounts, now);
-      forge.poll(this, config.config, { now, visible, force });
+      const runs = this.tab === "runs";
+      forge.poll(this, config.config, { now, visible, force, runs });
       this.pollDetail(now, config.config.pollSeconds * 1000, visible, force);
     }
     if (this.drawnFrom() !== this.drawn || now - this.drawnAt >= REDRAW_MS) cx.notify();
@@ -336,6 +342,7 @@ export default class Forge extends View {
   /** The list, built again when what it shows changed, and every `REDRAW_MS` for its ages. */
   private list(config: Config, now: number): { input: ListInput; view: ListView } {
     const from = [
+      this.tab,
       sharedForge().version(),
       spacesSignature(),
       this.filter,
@@ -345,7 +352,11 @@ export default class Forge extends View {
     ].join("\0");
     if (this.listed?.from !== from) {
       const input = this.listInput(config);
-      this.listed = { from, input, view: listView(input) };
+      const view =
+        this.tab === "prs"
+          ? listView(input)
+          : runsView(input, (account) => sharedForge().runs(account));
+      this.listed = { from, input, view };
     }
     return this.listed;
   }
@@ -368,6 +379,19 @@ export default class Forge extends View {
       folds: readState().folds,
       now: Date.now(),
     };
+  }
+
+  private show(tab: Tab, cx: Context): void {
+    if (tab === this.tab) return;
+    this.tab = tab;
+    [this.selection, this.parked] = [this.parked, this.selection];
+    this.pending = null;
+    this.hovered = null;
+    this.cursor = null;
+    this.keyFocus = "list";
+    this.screen = { kind: "list" };
+    this.tick(cx, false);
+    cx.notify();
   }
 
   private narrow(): boolean {
@@ -552,6 +576,9 @@ export default class Forge extends View {
       case "filter":
         handles.input.focus();
         return;
+      case "view":
+        this.show(this.tab === "prs" ? "runs" : "prs", cx);
+        return;
       case "help":
         this.help = !this.help;
         return;
@@ -621,6 +648,7 @@ export default class Forge extends View {
       source === null ? null : this.loader.details.state(source.key),
       this.expanded,
       now,
+      selected?.kind === "run" ? selected.run : null,
     );
     if (this.keyFocus === "detail" && findJob(fetched, this.cursor) === null)
       this.cursor = jobOrder(fetched)[0]?.id ?? null;
@@ -669,6 +697,8 @@ export default class Forge extends View {
       .on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched))
       .child(
         header(
+          this.tab,
+          (tab, clickCx) => this.show(tab, clickCx),
           view.accounts,
           (id, one, clickCx) => {
             this.pickAccount(view, id, one);

@@ -69,7 +69,11 @@ const run = (databaseId: number, name: string, fields: Record<string, unknown> =
 
 interface Suite {
   readonly app?: string | null;
-  readonly workflow?: { readonly id: number; readonly name: string } | null;
+  readonly workflow?: {
+    readonly id: number;
+    readonly name: string;
+    readonly event?: string;
+  } | null;
   readonly runs: readonly unknown[];
   readonly repo?: string;
 }
@@ -78,7 +82,13 @@ const suite = ({ app = "GitHub Actions", workflow = null, runs, repo = "Org/Repo
   app: app === null ? null : { name: app },
   repository: { nameWithOwner: repo },
   workflowRun:
-    workflow === null ? null : { databaseId: workflow.id, workflow: { name: workflow.name } },
+    workflow === null
+      ? null
+      : {
+          databaseId: workflow.id,
+          event: workflow.event ?? "pull_request",
+          workflow: { name: workflow.name },
+        },
   checkRuns: { nodes: runs },
 });
 
@@ -330,6 +340,17 @@ describe("detail", () => {
       expect(jobs.map((job) => [job.id, job.state])).toEqual([["check:5", "success"]]);
       expect(jobs[0]?.control).toMatchObject({ runId: 12 });
     }
+  });
+
+  test("keeps the job of a push beside the pull request's", async () => {
+    const push = { id: 12, name: "CI", event: "push" };
+    const jobs = await jobsOf(
+      checks([
+        suite({ workflow: CI, runs: [run(1, "build", { conclusion: "FAILURE" })] }),
+        suite({ workflow: push, runs: [run(5, "build")] }),
+      ]),
+    );
+    expect(new Set(jobs.map((job) => job.state))).toEqual(new Set(["failure", "success"]));
   });
 
   test("keeps jobs of the same name in different workflows", async () => {

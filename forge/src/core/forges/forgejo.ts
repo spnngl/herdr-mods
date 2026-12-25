@@ -603,6 +603,7 @@ export function createForgejo(now: () => number): Adapter {
         rules: null,
       });
     },
+    runs: null,
     async branchDetail(account, http, ref) {
       const combined = await get(
         http,

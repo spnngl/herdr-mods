@@ -1,5 +1,5 @@
 import { div } from "gpui-kit";
-import type { Color, Element } from "gpui-kit";
+import type { Color, Context, Element } from "gpui-kit";
 import { Input, h_flex, v_flex } from "gpui-base";
 import type { InputState, ScrollHandle, Theme } from "gpui-base";
 import type { ConfigState } from "../core/config";
@@ -53,8 +53,40 @@ export function configScreen(
   }
 }
 
-/** The account chips, and the dev window's fetch count when given. */
+/** What the list shows: the PRs and the rest of the listing, or the workflow runs. */
+export type Tab = "prs" | "runs";
+
+const TABS: readonly (readonly [tab: Tab, label: string])[] = [
+  ["prs", "PRs"],
+  ["runs", "Actions"],
+];
+
+const tabs = (shown: Tab, pick: (tab: Tab, cx: Context) => void, t: Theme): Element =>
+  h_flex()
+    .flex_none()
+    .gap(2)
+    .children(
+      TABS.map(([tab, label]) =>
+        div()
+          .id(`tab:${tab}`)
+          .px(8)
+          .h(20)
+          .flex()
+          .items_center()
+          .rounded(5)
+          .text_size(12)
+          .cursor_pointer()
+          .text_color(tab === shown ? t.foreground : t.muted_foreground)
+          .when(tab === shown, (el) => el.bg(t.secondary).font_semibold())
+          .on_click((_event, cx) => pick(tab, cx))
+          .child(label),
+      ),
+    );
+
+/** The tabs, the account chips, and the dev window's fetch count when given. */
 export const header = (
+  tab: Tab,
+  pickTab: (tab: Tab, cx: Context) => void,
   accounts: readonly AccountChip[],
   pick: PickAccount,
   fetches: number | null,
@@ -66,6 +98,7 @@ export const header = (
     .items_center()
     .border_b(1)
     .border_color(t.border)
+    .child(tabs(tab, pickTab, t))
     .child(chips(accounts, pick, t))
     .child(div().flex_1())
     .children(

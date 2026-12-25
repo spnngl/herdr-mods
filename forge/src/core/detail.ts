@@ -98,6 +98,12 @@ function jobGroup(name: string, members: readonly Job[]): JobGroup {
   };
 }
 
+/** The jobs of `run` alone, or all of them without one. */
+export const runJobs = (jobs: readonly Job[], run: number | null): readonly Job[] =>
+  run === null
+    ? jobs
+    : jobs.filter((job) => job.control.kind === "run" && job.control.runId === run);
+
 /** Groups already made, by the jobs they show: a render must not sort them again. */
 const grouped = new WeakMap<readonly Job[], JobGroup[]>();
 
@@ -235,6 +241,7 @@ export function passedChecks(jobs: readonly Job[]): string | null {
 
 const shown = (
   detail: Detail,
+  jobs: readonly Job[],
   expanded: ReadonlySet<string>,
   now: number,
   stale: ForgeError | null,
@@ -242,27 +249,28 @@ const shown = (
   kind: "ok",
   body: detail.body,
   discussions: discussionViews(detail.discussions, expanded, now),
-  groups: jobGroups(detail.jobs),
-  checks: expanded.has(CHECKS_ID) ? null : passedChecks(detail.jobs),
+  groups: jobGroups(jobs),
+  checks: expanded.has(CHECKS_ID) ? null : passedChecks(jobs),
   stale: stale === null ? null : describeError(stale),
 });
 
-/** `state` is `null` for a row with no detail to fetch. */
+/** `state` is `null` for a row with no detail to fetch; `run` lists only that run's jobs. */
 export function extraView(
   state: EntryState<Detail, ForgeError> | null,
   expanded: ReadonlySet<string>,
   now: number,
+  run: number | null = null,
 ): ExtraView {
   if (state === null) return { kind: "none" };
   switch (state.status) {
     case "loading":
       return { kind: "loading" };
     case "ok":
-      return shown(state.value, expanded, now, null);
+      return shown(state.value, runJobs(state.value.jobs, run), expanded, now, null);
     case "error":
       return state.last === null
         ? { kind: "error", message: describeError(state.error) }
-        : shown(state.last, expanded, now, state.error);
+        : shown(state.last, runJobs(state.last.jobs, run), expanded, now, state.error);
     default:
       state satisfies never;
       throw new Error("unknown detail state");

@@ -15,7 +15,7 @@ PR out into a worktree, or hand it to a coding agent with a written prompt.
 Theme colors throughout, plus green `#3fae6a` and amber `#d9a33f`. Text 13 px,
 secondary text 11–12 px in the muted foreground.
 
-- **Top row:** one chip per account (its `id`), 11 px, bordered. Loading:
+- **Top row:** the tabs `PRs` and `Actions`, then one chip per account (its `id`), 11 px, bordered. Loading:
   `gh …` muted. Polling: `gh ↻`. Failed: destructive border and text,
   `gh ⚠ <message> · retry in N min`, one line, truncated. A hidden
   account's chip is dimmed to 40%.
@@ -35,12 +35,18 @@ secondary text 11–12 px in the muted foreground.
   root has `▾`/`▸`.
 - **A pipeline row:** CI glyph, repo, branch, its state. **An inbox row:**
   repo, title, reason (`review requested`, `mention`, `pull`), age.
+- **The Actions tab** lists workflow runs, GitHub only for now, in sections
+  that hide when empty: Failed, Running, Waiting, Canceled, Passed, Skipped,
+  newest first. A row: CI glyph, repo, workflow, `#12 title` or the branch,
+  age. Only the latest run of each workflow and event on the head of a listed
+  PR or of a Pipelines branch. Its detail is its PR's, with that run's checks
+  only. Lines over the sections say which accounts have no runs, and why.
 - **A card** opens right of a row, over the detail, once the pointer rests
   300 ms on it: ref, whole title, `head → base`, `Merge:` what blocks it
   (green ready, amber waiting, red for you to fix), review, `+51 −11, 4
   files`, comments, checks by state, the failing ones by name. `Loading…`
   until the detail is there. A pipeline shows its checks, an inbox row its
-  whole title and reason.
+  whole title and reason, a run its workflow, event and own checks.
 - **Detail** (right, 380 px, bordered left; its own screen when narrow): the
   ref and title, facts (Author, Branch `head → base`, Review, Merge, CI, You
   are, Spaces, Stack, Restack, Updated, Unread), a row of bordered buttons
@@ -67,7 +73,8 @@ secondary text 11–12 px in the muted foreground.
 - vim keys and the arrows: `j`/`k` move, `l` (or `tab`) moves the keys into
   the detail and `h` back, `G`/`home` go to the ends, `ctrl-d`/`ctrl-u` half a
   page; in the detail they pick a check, `enter` opens its log, `h` closes it.
-  `esc` steps back (and closes the window from its list), `/` filters, `o`
+  `esc` steps back (and closes the window from its list), `/` filters, `p`
+  switches between PRs and Actions, `o`
   opens the browser, `s` selects the space on the PR's branch, `z` folds a
   stack.
 - Every key but the digits can change in `forge.json`'s `"keys"`; a key two
