@@ -2,7 +2,7 @@
 
 // src/main.ts
 import { View } from "gpui-kit";
-import { InputState, ScrollHandle, TextareaState, v_flex as v_flex7 } from "gpui-base";
+import { InputState, ScrollHandle, TextareaState, v_flex as v_flex8 } from "gpui-base";
 import {
   appHome as appHome2,
   checking,
@@ -6227,6 +6227,100 @@ function rollupCi(states) {
   return worst;
 }
 
+// src/core/blockers.ts
+var REQUIRED_STATE = {
+  success: "passed",
+  neutral: "passed",
+  skipped: "passed",
+  failure: "failed",
+  canceled: "failed",
+  manual: "manual",
+  running: "running",
+  queued: "running"
+};
+var pending = (job) => REQUIRED_STATE[job.state] === "running";
+var CUT = "...";
+var isCheck = (required, name) => required.endsWith(CUT) ? name.startsWith(required.slice(0, -CUT.length)) : name === required;
+function requiredChecks(required, jobs) {
+  if (required === "all")
+    return jobs.map((job) => ({ name: job.name, state: REQUIRED_STATE[job.state] })).filter(({ state }) => state !== "manual");
+  const unreported = jobs.some(pending) ? "running" : "missing";
+  return required.map((name) => {
+    const state = rollupCi(jobs.filter((job) => isCheck(name, job.name)).map((job) => job.state));
+    return { name, state: state === null ? unreported : REQUIRED_STATE[state] };
+  });
+}
+function mergeBlockers(pr, detail) {
+  if (pr.mergeable === "clean" || pr.mergeable === "unknown")
+    return pr.draft ? [{ kind: "draft" }] : [];
+  const rules = detail?.rules ?? null;
+  const checks = requiredChecks(rules?.checks ?? [], detail?.jobs ?? []);
+  const named = (state) => checks.filter((check) => check.state === state).map((check) => check.name);
+  const failed = named("failed");
+  const manual = named("manual");
+  const missing = named("missing");
+  const running = named("running");
+  const open = rules?.threads === true ? (detail?.discussions ?? []).filter((item) => item.kind === "thread" && !item.resolved) : [];
+  const found = [];
+  if (pr.mergeable === "conflicts")
+    found.push({ kind: "conflicts" });
+  if (failed.length > 0)
+    found.push({ kind: "checks_failed", names: failed });
+  if (manual.length > 0)
+    found.push({ kind: "checks_manual", names: manual });
+  if (pr.review === "changes_requested")
+    found.push({ kind: "changes_requested" });
+  if (pr.draft)
+    found.push({ kind: "draft" });
+  if (pr.review === "required")
+    found.push({ kind: "review_required" });
+  if (open.length > 0)
+    found.push({ kind: "threads", count: open.length });
+  if (missing.length > 0)
+    found.push({ kind: "checks_missing", names: missing });
+  if (pr.mergeable === "behind")
+    found.push({ kind: "behind", base: pr.base });
+  if (running.length > 0)
+    found.push({ kind: "checks_running", names: running });
+  return found.length === 0 ? [{ kind: "other", rules: rules !== null }] : found;
+}
+var NAMES = 3;
+var someNames = (names) => names.length <= NAMES ? names.join(", ") : `${names.slice(0, NAMES).join(", ")} +${names.length - NAMES}`;
+function blockerText(blocker) {
+  switch (blocker.kind) {
+    case "conflicts":
+      return "conflicts";
+    case "checks_failed":
+      return `failed: ${someNames(blocker.names)}`;
+    case "checks_manual":
+      return `needs a go: ${someNames(blocker.names)}`;
+    case "changes_requested":
+      return "changes requested";
+    case "draft":
+      return "draft";
+    case "review_required":
+      return "needs a review";
+    case "threads":
+      return blocker.count === 1 ? "1 open thread" : `${blocker.count} open threads`;
+    case "checks_missing":
+      return `did not run: ${someNames(blocker.names)}`;
+    case "behind":
+      return `behind ${blocker.base}`;
+    case "checks_running":
+      return `waiting for ${someNames(blocker.names)}`;
+    case "other":
+      return blocker.rules ? "blocked by another rule" : "blocked";
+    default:
+      throw new Error("unknown blocker");
+  }
+}
+function mergeText(pr, detail) {
+  const blockers = mergeBlockers(pr, detail);
+  if (blockers.length > 0)
+    return blockers.map(blockerText).join(" · ");
+  return pr.mergeable === "clean" ? "ready" : "unknown";
+}
+
 // src/core/links.ts
 function globToRegExp(glob) {
   const source = glob.toLowerCase().split("**").map((part) => part.split("*").map((literal) => literal.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")).join(".*");
@@ -6810,15 +6904,8 @@ var REVIEW_TEXT = {
   required: "review required",
   none: "none"
 };
-var MERGEABLE_TEXT = {
-  clean: "ready",
-  conflicts: "conflicts",
-  blocked: "blocked",
-  behind: "behind its base",
-  unknown: "unknown"
-};
 var spaceNames = (spaces) => spaces.length === 0 ? "none" : spaces.map((space) => space.name).join(", ");
-function prDetail(pr, row, now) {
+function prDetail(pr, row, detail, now) {
   const head = pr.head.repo;
   const fork = head === null ? "deleted fork:" : sameRepoHead(pr) ? "" : `${head.path}:`;
   return {
@@ -6829,7 +6916,7 @@ function prDetail(pr, row, now) {
       { label: "Author", value: pr.author },
       { label: "Branch", value: `${fork}${pr.head.branch} → ${pr.base}` },
       { label: "Review", value: REVIEW_TEXT[pr.review] },
-      { label: "Merge", value: MERGEABLE_TEXT[pr.mergeable] },
+      { label: "Merge", value: mergeText(pr, detail) },
       { label: "CI", value: ciState(pr.ci) ?? "none" },
       {
         label: "You are",
@@ -6843,7 +6930,7 @@ function prDetail(pr, row, now) {
     ]
   };
 }
-function detailView(row, pr, now) {
+function detailView(row, pr, detail, now) {
   switch (row.kind) {
     case "inbox":
       return {
@@ -6866,7 +6953,7 @@ function detailView(row, pr, now) {
         ]
       };
     case "pr":
-      return pr === null ? null : prDetail(pr, row, now);
+      return pr === null ? null : prDetail(pr, row, detail, now);
     default:
       throw new Error("unknown row");
   }
@@ -7338,6 +7425,91 @@ function jobActions(job) {
     default:
       job.state;
       throw new Error("unknown CI state");
+  }
+}
+
+// src/core/card.ts
+var COUNTED = {
+  failure: "failed",
+  canceled: "canceled",
+  running: "running",
+  queued: "queued",
+  manual: "manual",
+  success: "passed",
+  neutral: "neutral",
+  skipped: "skipped"
+};
+function jobCounts(jobs) {
+  const counts = new Map;
+  for (const { state } of jobs)
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  if (counts.size === 0)
+    return null;
+  return sorted([...counts], ([a], [b]) => byCiRank(a, b)).map(([state, count]) => `${count} ${COUNTED[state]}`).join(", ");
+}
+var sizeText = ({ additions, deletions, files }) => `+${additions} −${deletions}, ${files === 1 ? "1 file" : `${files} files`}`;
+var line = (text, tone = "plain") => ({ text, tone });
+var LOADING = line("Loading…", "muted");
+function ciLines(jobs) {
+  const counts = jobCounts(jobs);
+  if (counts === null)
+    return [line("No checks", "muted")];
+  const failing = jobs.filter((job) => job.state === "failure").map((job) => job.name);
+  return [
+    line(`CI: ${counts}`),
+    ...failing.length === 0 ? [] : [line(`Failing: ${someNames(failing)}`, "bad")]
+  ];
+}
+var WAITS = new Set([
+  "draft",
+  "review_required",
+  "checks_running",
+  "other"
+]);
+function mergeLine(pr, detail) {
+  const blockers = mergeBlockers(pr, detail);
+  const text = `Merge: ${mergeText(pr, detail)}`;
+  if (blockers.length > 0)
+    return line(text, blockers.every(({ kind }) => WAITS.has(kind)) ? "wait" : "bad");
+  return line(text, pr.mergeable === "clean" ? "good" : "muted");
+}
+function prLines(pr, detail, restack) {
+  const comments = detail?.discussions.length ?? 0;
+  const facts = [
+    ...pr.review === "none" ? [] : [REVIEW_TEXT[pr.review]],
+    ...detail === null || detail.size === null ? [] : [sizeText(detail.size)],
+    ...comments === 0 ? [] : [comments === 1 ? "1 comment" : `${comments} comments`]
+  ];
+  return [
+    line(`${pr.head.branch} → ${pr.base}`, "muted"),
+    mergeLine(pr, detail),
+    ...facts.length === 0 ? [] : [line(facts.join(" · "))],
+    ...detail === null ? [LOADING] : ciLines(detail.jobs),
+    ...restack === null ? [] : [line(`Restack: ${restack}`, "wait")]
+  ];
+}
+function cardView(row, pr, detail) {
+  switch (row.kind) {
+    case "pr":
+      return pr === null ? null : {
+        ref: `${row.repo}${row.numberLabel}`,
+        title: row.title,
+        lines: prLines(pr, detail, row.restack)
+      };
+    case "branch":
+      return {
+        ref: row.repo,
+        title: row.branch,
+        lines: detail === null ? [LOADING] : ciLines(detail.jobs)
+      };
+    case "inbox":
+      return {
+        ref: row.repo,
+        title: row.title,
+        lines: [line(row.reason.replaceAll("_", " "), "muted")]
+      };
+    default:
+      throw new Error("unknown row");
   }
 }
 
@@ -8136,6 +8308,17 @@ var PullSchema = object({
   base: object({ ref: string2(), repo: MergeOptionsSchema }),
   requested_reviewers: array(UserSchema).nullable().catch(null)
 });
+var OnePullSchema = PullSchema.extend({
+  additions: number2().nullish(),
+  deletions: number2().nullish(),
+  changed_files: number2().nullish()
+});
+function toSize(pull) {
+  const { additions, deletions, changed_files: files } = pull;
+  if (typeof additions !== "number" || typeof deletions !== "number" || typeof files !== "number")
+    return null;
+  return { additions, deletions, files };
+}
 var PullStateSchema = object({ state: _enum(["open", "closed"]), merged: boolean2() });
 var ReviewSchema = object({
   id: number2(),
@@ -8418,7 +8601,7 @@ function createForgejo(now) {
     async detail(account, http, pr) {
       const api = `${repoApi(account, pr.repo.path)}/pulls/${pr.number}`;
       const [pull, comments, reviews, combined] = await Promise.all([
-        get(http, api, PullSchema),
+        get(http, api, OnePullSchema),
         get(http, `${repoApi(account, pr.repo.path)}/issues/${pr.number}/comments`, array(CommentSchema)),
         everyPage(http, `${api}/reviews`, ReviewSchema),
         get(http, statusApi(account, pr.repo.path, pr.head.sha), CombinedSchema)
@@ -8464,7 +8647,9 @@ function createForgejo(now) {
       return ok({
         body: pull.value.body ?? "",
         discussions: sorted(discussions, (a, b) => byTime(openedAt(a), openedAt(b))),
-        jobs: toJobs(combined.value, pr.url)
+        jobs: toJobs(combined.value, pr.url),
+        size: toSize(pull.value),
+        rules: null
       });
     },
     async branchDetail(account, http, ref) {
@@ -8474,7 +8659,13 @@ function createForgejo(now) {
       if (combined.value.sha === "")
         return err({ kind: "http", status: 404, message: "the branch is gone" });
       const url = `${webOrigin(account)}/${ref.repo.path}/commit/${combined.value.sha}`;
-      return ok({ body: null, discussions: [], jobs: toJobs(combined.value, url) });
+      return ok({
+        body: null,
+        discussions: [],
+        jobs: toJobs(combined.value, url),
+        size: null,
+        rules: null
+      });
     },
     log: async (_account, _ports, job) => ({ kind: "browser", url: job.url, error: null }),
     async merge(account, http, pr, method, deleteBranch) {
@@ -8606,10 +8797,22 @@ var CHECK_FIELDS = `checkSuites(first: 50) {
 }
 status { contexts { context state targetUrl } }`;
 var COMMENT_FIELDS = "author { login } body createdAt url";
+var RULE_FIELDS = `refUpdateRule { requiredStatusCheckContexts requiresConversationResolution }
+        rules(first: 50) {
+          nodes {
+            parameters {
+              ... on RequiredStatusChecksParameters { requiredStatusChecks { context } }
+              ... on PullRequestParameters { requiredReviewThreadResolution }
+            }
+          }
+        }`;
 var DETAIL_QUERY = `query($id: ID!) {
   node(id: $id) {
     ... on PullRequest {
-      body
+      body additions deletions changedFiles
+      baseRef {
+        ${RULE_FIELDS}
+      }
       comments(last: ${DISCUSSION_ITEMS}) { nodes { id ${COMMENT_FIELDS} } }
       reviews(last: ${DISCUSSION_ITEMS}) { nodes { id state ${COMMENT_FIELDS} } }
       reviewThreads(last: ${DISCUSSION_ITEMS}) {
@@ -8700,9 +8903,27 @@ var CommentSchema2 = object({
   createdAt: string2(),
   url: string2()
 });
+var BaseRefSchema = object({
+  refUpdateRule: object({
+    requiredStatusCheckContexts: array(string2().nullable()).nullable(),
+    requiresConversationResolution: boolean2()
+  }).nullable(),
+  rules: object({
+    nodes: array(object({
+      parameters: object({
+        requiredStatusChecks: array(object({ context: string2() })).optional(),
+        requiredReviewThreadResolution: boolean2().optional()
+      }).nullable()
+    }))
+  }).nullable()
+});
 var DetailSchema = object({
   node: object({
     body: string2(),
+    additions: number2().int(),
+    deletions: number2().int(),
+    changedFiles: number2().int(),
+    baseRef: BaseRefSchema.nullable(),
     comments: object({ nodes: array(CommentSchema2.extend({ id: string2() })) }),
     reviews: object({
       nodes: array(CommentSchema2.extend({ id: string2(), state: string2() }))
@@ -9066,6 +9287,20 @@ function toDiscussions(node) {
   }
   return sorted(items, (a, b) => byTime(openedAt(a), openedAt(b)));
 }
+function toRules(base) {
+  if (base === null)
+    return null;
+  const classic = base.refUpdateRule;
+  const rulesets = (base.rules?.nodes ?? []).flatMap(({ parameters }) => parameters ?? []);
+  const names = [
+    ...(classic?.requiredStatusCheckContexts ?? []).filter((name) => name !== null),
+    ...rulesets.flatMap((rule) => rule.requiredStatusChecks ?? []).map((check) => check.context)
+  ];
+  return {
+    checks: [...new Set(names)],
+    threads: classic?.requiresConversationResolution === true || rulesets.some((rule) => rule.requiredReviewThreadResolution === true)
+  };
+}
 async function detail(account, http, pr) {
   const answer = await graphql(account, http, DETAIL_QUERY, { id: pr.id }, DetailSchema);
   if (!answer.ok)
@@ -9077,7 +9312,9 @@ async function detail(account, http, pr) {
   return ok({
     body: node.body,
     discussions: toDiscussions(node),
-    jobs: commit === undefined ? [] : toJobs2(account, commit, `${pr.url}/checks`)
+    jobs: commit === undefined ? [] : toJobs2(account, commit, `${pr.url}/checks`),
+    size: { additions: node.additions, deletions: node.deletions, files: node.changedFiles },
+    rules: toRules(node.baseRef)
   });
 }
 async function branchDetail(account, http, ref) {
@@ -9088,7 +9325,13 @@ async function branchDetail(account, http, ref) {
   const target = answer.value.repository?.ref?.target ?? null;
   if (target === null)
     return err({ kind: "http", status: 404, message: "the branch is gone" });
-  return ok({ body: null, discussions: [], jobs: toJobs2(account, target, target.url) });
+  return ok({
+    body: null,
+    discussions: [],
+    jobs: toJobs2(account, target, target.url),
+    size: null,
+    rules: null
+  });
 }
 var REDIRECT_REFUSED = /^cross-origin redirect from \S+ to (\S+) refused because/;
 async function log(account, ports, job) {
@@ -9247,8 +9490,10 @@ var PIPELINE_FIELDS = `id status path
           }`;
 var DETAIL_QUERY2 = `query($p: ID!, $i: String!) {
   project(fullPath: $p) {
+    onlyAllowMergeIfPipelineSucceeds onlyAllowMergeIfAllDiscussionsAreResolved
     mergeRequest(iid: $i) {
       description
+      diffStatsSummary { additions deletions fileCount }
       discussions(last: ${DISCUSSION_ITEMS2}) {
         nodes {
           id resolvable resolved
@@ -9356,8 +9601,11 @@ var DiscussionSchema = object({
 });
 var DetailSchema2 = object({
   project: object({
+    onlyAllowMergeIfPipelineSucceeds: boolean2().nullable(),
+    onlyAllowMergeIfAllDiscussionsAreResolved: boolean2().nullable(),
     mergeRequest: object({
       description: string2().nullable(),
+      diffStatsSummary: object({ additions: number2(), deletions: number2(), fileCount: number2() }).nullable(),
       discussions: object({ nodes: array(DiscussionSchema) }),
       headPipeline: DetailPipelineSchema.nullable()
     }).nullable()
@@ -9641,13 +9889,20 @@ async function detail2(account, http, pr) {
   const answer = await graphql2(account, http, DETAIL_QUERY2, { p: pr.repo.path, i: String(pr.number) }, DetailSchema2);
   if (!answer.ok)
     return answer;
-  const mr = answer.value.project?.mergeRequest ?? null;
-  if (mr === null)
+  const { project } = answer.value;
+  const mr = project?.mergeRequest ?? null;
+  if (project === null || mr === null)
     return err({ kind: "http", status: 404, message: "the PR is gone" });
+  const diff = mr.diffStatsSummary;
   return ok({
     body: mr.description ?? "",
     discussions: toDiscussions2(mr.discussions.nodes, pr.url),
-    jobs: toJobs3(account, pr.repo, mr.headPipeline)
+    jobs: toJobs3(account, pr.repo, mr.headPipeline),
+    size: diff === null ? null : { additions: diff.additions, deletions: diff.deletions, files: diff.fileCount },
+    rules: {
+      checks: project.onlyAllowMergeIfPipelineSucceeds === true ? "all" : [],
+      threads: project.onlyAllowMergeIfAllDiscussionsAreResolved === true
+    }
   });
 }
 async function branchDetail2(account, http, ref) {
@@ -9660,7 +9915,9 @@ async function branchDetail2(account, http, ref) {
   return ok({
     body: null,
     discussions: [],
-    jobs: toJobs3(account, ref.repo, commit.latestPipeline)
+    jobs: toJobs3(account, ref.repo, commit.latestPipeline),
+    size: null,
+    rules: null
   });
 }
 async function log2(account, ports, job) {
@@ -10696,25 +10953,25 @@ function createDetailLoader() {
       for (const [other, { at }] of copies)
         if (now - at >= COPY_TIMEOUT)
           copies.delete(other);
-      const shown = [...copies.values()].map((live) => live.wanted);
-      const selected = shown.flatMap((one) => one.selected ?? []);
-      kept = byKey([...selected, ...kept]).slice(0, KEPT);
-      const ahead = [...shown.flatMap((one) => one.nearby), ...prefetched(), ...kept];
+      const wants = [...copies.values()].map((live) => live.wanted);
+      const shown = wants.flatMap((one) => one.shown);
+      kept = byKey([...shown, ...kept]).slice(0, KEPT);
+      const ahead = [...wants.flatMap((one) => one.nearby), ...prefetched(), ...kept];
       const detailJobs = byKey([
-        ...selected.map((source) => detailJob(source, maxAgeMs, false)),
+        ...shown.map((source) => detailJob(source, maxAgeMs, false)),
         ...ahead.map((source) => detailJob(source, Number.POSITIVE_INFINITY, true))
       ]);
-      const logsRead = [...selected, ...ahead].flatMap((source) => {
+      const logsRead = [...shown, ...ahead].flatMap((source) => {
         const detail = shownValue(details.state(source.key));
         return detail === null ? [] : logsAhead(source, detail).map((job) => ({ source, job }));
       });
-      const opened = shown.flatMap((one) => one.log === null ? [] : [one.log]);
+      const opened = wants.flatMap((one) => one.log === null ? [] : [one.log]);
       const logJobs = byKey([
         ...opened.map((log) => logJob(log, false)),
         ...logsRead.map((log) => logJob(log, true))
       ]);
       held = {
-        details: byKey([...selected, ...ahead]),
+        details: byKey([...shown, ...ahead]),
         logs: [
           ...new Map([...opened, ...logsRead].map((log) => [logKey2(log.source.key, log.job), log])).values()
         ]
@@ -10974,7 +11231,9 @@ var DetailSchema3 = object({
       }),
       object({ kind: literal("external") })
     ])
-  }))
+  })),
+  size: object({ additions: number2(), deletions: number2(), files: number2() }).nullable(),
+  rules: object({ checks: union([literal("all"), array(string2())]), threads: boolean2() }).nullable()
 });
 var entry = (value) => object({ key: string2(), signature: string2(), at: number2(), value });
 var CacheSchema = object({
@@ -11263,7 +11522,7 @@ function detail3(shown, fetched, handlers, slots, t) {
   if (shown === null) {
     return v_flex2().p(16).text_color(t.muted_foreground).child("Select a pull request.");
   }
-  return v_flex2().id(`forge-detail:${shown.url}`).size_full().overflow_y_scroll().p(16).gap(10).min_w(0).child(div3().text_size(12).text_color(t.muted_foreground).child(shown.ref)).child(div3().text_size(15).font_semibold().text_color(t.foreground).child(shown.title)).child(v_flex2().gap(4).text_size(12).children(shown.facts.map((fact) => h_flex2().gap(8).child(div3().w(72).flex_none().text_color(t.muted_foreground).child(fact.label)).child(div3().flex_1().min_w(0).truncate().text_color(t.foreground).child(fact.value))))).child(slots.actions).children(slots.status === null ? [] : [slots.status]).children(extra(fetched, handlers, slots, t));
+  return v_flex2().id(`forge-detail:${shown.url}`).size_full().overflow_y_scroll().p(16).gap(10).min_w(0).child(div3().text_size(12).text_color(t.muted_foreground).child(shown.ref)).child(div3().text_size(15).font_semibold().text_color(t.foreground).child(shown.title)).child(v_flex2().gap(4).text_size(12).children(shown.facts.map((fact) => h_flex2().items_start().gap(8).child(div3().w(72).flex_none().text_color(t.muted_foreground).child(fact.label)).child(div3().flex_1().min_w(0).text_color(t.foreground).child(fact.value))))).child(slots.actions).children(slots.status === null ? [] : [slots.status]).children(extra(fetched, handlers, slots, t));
 }
 
 // src/ui/help.ts
@@ -11316,8 +11575,35 @@ var closing = (keys) => {
 var help = (keys, t) => v_flex3().id("forge-help").flex_1().min_h(0).overflow_y_scroll().p(16).gap(6).child(div4().text_color(t.muted_foreground).child(closing(keys))).children(helpRows(keys).map(({ keys: shown, does }) => h_flex3().gap(12).child(div4().w(110).flex_none().font_family(t.typography.mono).child(shown)).child(div4().flex_1().min_w(0).child(does))));
 
 // src/ui/list.ts
+import { div as div6 } from "gpui-kit";
+import { h_flex as h_flex4, v_flex as v_flex5 } from "gpui-base";
+
+// src/ui/card.ts
 import { div as div5 } from "gpui-kit";
-import { h_flex as h_flex4, v_flex as v_flex4 } from "gpui-base";
+import { HoverCard, v_flex as v_flex4 } from "gpui-base";
+var OPEN_DELAY = 300;
+var CLOSE_DELAY = 100;
+var WIDTH = 380;
+function toneColor(tone, t) {
+  switch (tone) {
+    case "plain":
+      return t.foreground;
+    case "muted":
+      return t.muted_foreground;
+    case "good":
+      return GREEN;
+    case "wait":
+      return AMBER;
+    case "bad":
+      return t.destructive;
+    default:
+      throw new Error("unknown tone");
+  }
+}
+var card = (view, t) => v_flex4().w(WIDTH).p(12).gap(5).rounded(8).border_1().border_color(t.border).bg(t.surface).shadow_lg().text_size(12).text_color(t.surface_foreground).child(div5().text_size(11).text_color(t.muted_foreground).child(view.ref)).child(div5().text_size(13).font_semibold().child(view.title)).children(view.lines.map((line) => div5().text_color(toneColor(line.tone, t)).child(line.text)));
+var withCard = (id, row, view, change, t) => HoverCard.new(`card:${id}`).anchor("left_center").open_delay(OPEN_DELAY).close_delay(CLOSE_DELAY).on_open_change(change).trigger(row).content(view === null ? div5() : card(view, t));
+
+// src/ui/list.ts
 var STACK_INDENT = 14;
 var FOLD_WIDTH = 12;
 var ROW_HEIGHT = 30;
@@ -11330,7 +11616,7 @@ function chip2(account, pick, t) {
       return base.text_color(t.foreground).child(account.busy ? `${account.id} ↻` : account.id);
     case "error": {
       const retry = account.retryInMin > 0 ? ` · retry in ${account.retryInMin} min` : "";
-      return base.text_color(t.destructive).border_color(t.destructive).child(div5().min_w(0).truncate().child(`${account.id} ⚠ ${account.message}${retry}`));
+      return base.text_color(t.destructive).border_color(t.destructive).child(div6().min_w(0).truncate().child(`${account.id} ⚠ ${account.message}${retry}`));
     }
     default:
       throw new Error("unknown account chip");
@@ -11339,12 +11625,12 @@ function chip2(account, pick, t) {
 function chips(accounts, pick, t) {
   return h_flex4().gap(6).flex_wrap().children(accounts.map((account) => chip2(account, pick, t)));
 }
-var tag = (text, color) => div5().flex_none().text_size(11).text_color(color).child(text);
+var tag = (text, color) => div6().flex_none().text_size(11).text_color(color).child(text);
 function ciCell(state, t) {
   const ci = state === null ? null : ciMark(state, t);
-  return div5().w(12).flex_none().text_color(ci?.color ?? t.muted_foreground).child(ci?.glyph ?? " ");
+  return div6().w(12).flex_none().text_color(ci?.color ?? t.muted_foreground).child(ci?.glyph ?? " ");
 }
-var spaceChips = (spaces, show, t) => spaces.map((space) => div5().id(`space:${space.id}`).flex_none().px(5).rounded(4).text_size(11).bg(t.secondary).text_color(t.secondary_foreground).cursor_pointer().on_click((_event, cx) => {
+var spaceChips = (spaces, show, t) => spaces.map((space) => div6().id(`space:${space.id}`).flex_none().px(5).rounded(4).text_size(11).bg(t.secondary).text_color(t.secondary_foreground).cursor_pointer().on_click((_event, cx) => {
   cx.stop_propagation();
   show(space.id);
 }).child(space.name));
@@ -11353,10 +11639,10 @@ function stackCell(stack, fold, t) {
     return [];
   if (stack.fold === null)
     return [
-      div5().flex_none().w(FOLD_WIDTH + stack.depth * STACK_INDENT).text_right().text_color(t.muted_foreground).child("└")
+      div6().flex_none().w(FOLD_WIDTH + stack.depth * STACK_INDENT).text_right().text_color(t.muted_foreground).child("└")
     ];
   return [
-    div5().id(`fold:${stack.root}`).flex_none().w(FOLD_WIDTH).text_color(t.muted_foreground).cursor_pointer().on_click((_event, cx) => {
+    div6().id(`fold:${stack.root}`).flex_none().w(FOLD_WIDTH).text_color(t.muted_foreground).cursor_pointer().on_click((_event, cx) => {
       cx.stop_propagation();
       fold(stack, cx);
     }).child(stack.fold.folded ? "▸" : "▾")
@@ -11365,13 +11651,13 @@ function stackCell(stack, fold, t) {
 function prRow(row, { space: show, fold }, t) {
   const { stack } = row;
   const hidden = stack?.fold?.hidden ?? 0;
-  return h_flex4().gap(8).child(ciCell(row.ci, t)).children(stackCell(stack, fold, t)).child(div5().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}${row.numberLabel}`)).children(stack === null ? [] : [tag(stack.position, t.muted_foreground)]).child(div5().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.restack !== null, (el) => el.child(tag("restack", AMBER))).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div5().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+  return h_flex4().gap(8).child(ciCell(row.ci, t)).children(stackCell(stack, fold, t)).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(`${row.repo}${row.numberLabel}`)).children(stack === null ? [] : [tag(stack.position, t.muted_foreground)]).child(div6().flex_1().min_w(0).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.restack !== null, (el) => el.child(tag("restack", AMBER))).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).child(tag(row.author, t.muted_foreground)).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 function branchRow(row, show, t) {
-  return h_flex4().gap(8).child(ciCell(row.ci, t)).child(div5().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div5().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch)).children(spaceChips(row.spaces, show, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
+  return h_flex4().gap(8).child(ciCell(row.ci, t)).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div6().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch)).children(spaceChips(row.spaces, show, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
 }
 function inboxRow(row, t) {
-  return h_flex4().gap(8).child(div5().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div5().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div5().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+  return h_flex4().gap(8).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div6().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 function content(item, handlers, t) {
   switch (item.kind) {
@@ -11386,8 +11672,9 @@ function content(item, handlers, t) {
   }
 }
 function rowElement(item, handlers, t) {
-  const { selected, click } = handlers;
-  return div5().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content(item, handlers, t).w_full());
+  const { selected, click, card, hover } = handlers;
+  const row = div6().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content(item, handlers, t).w_full());
+  return withCard(item.id, row, card?.row === item.id ? card.view : null, (open, cx) => hover(item, open, cx), t);
 }
 function sections(view, handlers, t) {
   const children = [];
@@ -11395,7 +11682,7 @@ function sections(view, handlers, t) {
   for (const section of view.sections) {
     children.push(h_flex4().px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(section.title).child(String(section.rows.length)));
     if (section.rows.length === 0 && section.note !== null) {
-      children.push(div5().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(section.note));
+      children.push(div6().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(section.note));
     }
     for (const item of section.rows) {
       if (item.id === handlers.selected?.id)
@@ -11404,15 +11691,15 @@ function sections(view, handlers, t) {
     }
   }
   if (view.rows.length === 0) {
-    children.push(v_flex4().p(14).text_color(t.muted_foreground).child("Nothing here."));
+    children.push(v_flex5().p(14).text_color(t.muted_foreground).child("Nothing here."));
   }
   return { children, selectedChild };
 }
 
 // src/ui/log.ts
-import { div as div6 } from "gpui-kit";
-import { h_flex as h_flex5, v_flex as v_flex5 } from "gpui-base";
-function toneColor(tone, t) {
+import { div as div7 } from "gpui-kit";
+import { h_flex as h_flex5, v_flex as v_flex6 } from "gpui-base";
+function toneColor2(tone, t) {
   switch (tone) {
     case "error":
       return t.destructive;
@@ -11429,32 +11716,32 @@ function toneColor(tone, t) {
 function body(view, handlers, keys, t) {
   switch (view.kind) {
     case "loading":
-      return div6().p(12).text_size(12).text_color(t.muted_foreground).child("Reading the log…");
+      return div7().p(12).text_size(12).text_color(t.muted_foreground).child("Reading the log…");
     case "browser":
-      return v_flex5().p(12).gap(8).text_size(12).child(div6().text_color(t.muted_foreground).child(view.message === null ? "The forge serves no log for this job." : `The log could not be read: ${view.message}`)).child(h_flex5().child(button("forge-log-browser", withKey("Open in browser", keys, "browser"), (cx) => handlers.open(view.url, cx), t)));
+      return v_flex6().p(12).gap(8).text_size(12).child(div7().text_color(t.muted_foreground).child(view.message === null ? "The forge serves no log for this job." : `The log could not be read: ${view.message}`)).child(h_flex5().child(button("forge-log-browser", withKey("Open in browser", keys, "browser"), (cx) => handlers.open(view.url, cx), t)));
     case "text":
-      return v_flex5().id("forge-log-lines").flex_1().min_h(0).overflow_y_scroll().track_scroll(handlers.scroll).p(12).font_family(t.typography.mono).text_size(11.5).children(view.lines.map((line) => div6().text_color(toneColor(line.tone, t)).when(line.tone === "group", (el) => el.font_semibold()).child(line.text === "" ? " " : line.text)));
+      return v_flex6().id("forge-log-lines").flex_1().min_h(0).overflow_y_scroll().track_scroll(handlers.scroll).p(12).font_family(t.typography.mono).text_size(11.5).children(view.lines.map((line) => div7().text_color(toneColor2(line.tone, t)).when(line.tone === "group", (el) => el.font_semibold()).child(line.text === "" ? " " : line.text)));
     default:
       throw new Error("unknown log view");
   }
 }
 function log3(job, view, handlers, actions, status, keys, t) {
   const mark = ciMark(job.state, t);
-  return v_flex5().flex_1().min_h(0).child(h_flex5().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", withKey("← Back", keys, "back"), handlers.back, t)).child(div6().flex_none().text_color(mark.color).child(mark.glyph)).child(div6().flex_1().min_w(0).truncate().font_semibold().child(job.name)).children(view.kind === "text" ? [
+  return v_flex6().flex_1().min_h(0).child(h_flex5().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", withKey("← Back", keys, "back"), handlers.back, t)).child(div7().flex_none().text_color(mark.color).child(mark.glyph)).child(div7().flex_1().min_w(0).truncate().font_semibold().child(job.name)).children(view.kind === "text" ? [
     button("forge-log-copy", withKey("Copy", keys, "copy"), (cx) => cx.write_to_clipboard(view.copy), t)
-  ] : []).children(actions === null ? [] : [actions]).child(button("forge-log-open", withKey("Open", keys, "browser"), (cx) => handlers.open(job.url, cx), t))).children(status === null ? [] : [div6().px(12).pt(8).child(status)]).child(body(view, handlers, keys, t));
+  ] : []).children(actions === null ? [] : [actions]).child(button("forge-log-open", withKey("Open", keys, "browser"), (cx) => handlers.open(job.url, cx), t))).children(status === null ? [] : [div7().px(12).pt(8).child(status)]).child(body(view, handlers, keys, t));
 }
 
 // src/ui/screens.ts
-import { div as div7 } from "gpui-kit";
-import { Input, h_flex as h_flex6, v_flex as v_flex6 } from "gpui-base";
+import { div as div8 } from "gpui-kit";
+import { Input, h_flex as h_flex6, v_flex as v_flex7 } from "gpui-base";
 var EXAMPLE = JSON.stringify({
   accounts: [
     { id: "gh", forge: "github", host: "github.com", token_command: ["gh", "auth", "token"] }
   ]
 }, null, 2);
-var message2 = (text, t) => div7().p(16).text_color(t.muted_foreground).child(text);
-var configNote = (text, mono, color, t) => v_flex6().p(16).gap(8).child(text).child(div7().font_family(t.typography.mono).text_size(12).text_color(color).child(mono));
+var message2 = (text, t) => div8().p(16).text_color(t.muted_foreground).child(text);
+var configNote = (text, mono, color, t) => v_flex7().p(16).gap(8).child(text).child(div8().font_family(t.typography.mono).text_size(12).text_color(color).child(mono));
 function configScreen(config, path, t) {
   switch (config.kind) {
     case "loading":
@@ -11467,9 +11754,9 @@ function configScreen(config, path, t) {
       throw new Error("unknown config state");
   }
 }
-var header = (accounts, pick, fetches, t) => h_flex6().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(chips(accounts, pick, t)).child(div7().flex_1()).children(fetches === null ? [] : [div7().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)]);
-var listColumn = (filter, typing, scroll, rows, t) => v_flex6().flex_1().min_w(0).h_full().child(h_flex6().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(typing ? t.ring : t.border).child(Input.new(filter).flex_1().h_full().text_size(12.5))).child(v_flex6().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(scroll).pb(8).children(rows));
-var besides = (list, pane, paneFocused, t) => h_flex6().flex_1().min_h(0).child(list).child(div7().w(380).flex_none().h_full().border_l(1).border_color(paneFocused ? t.ring : t.border).child(pane));
+var header = (accounts, pick, fetches, t) => h_flex6().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(chips(accounts, pick, t)).child(div8().flex_1()).children(fetches === null ? [] : [div8().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)]);
+var listColumn = (filter, typing, scroll, rows, t) => v_flex7().flex_1().min_w(0).h_full().child(h_flex6().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(typing ? t.ring : t.border).child(Input.new(filter).flex_1().h_full().text_size(12.5))).child(v_flex7().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(scroll).pb(8).children(rows));
+var besides = (list, pane, paneFocused, t) => h_flex6().flex_1().min_h(0).child(list).child(div8().w(380).flex_none().h_full().border_l(1).border_color(paneFocused ? t.ring : t.border).child(pane));
 
 // src/writes.ts
 import { run as run2 } from "herdr";
@@ -11607,6 +11894,7 @@ class Forge extends View {
   source = null;
   sourceAt = 0;
   nearby = [];
+  hovered = null;
   listed = null;
   scrolledLog = null;
   scrolledTo = null;
@@ -11753,7 +12041,12 @@ class Forge extends View {
     if (source !== null && force)
       loader.refresh(source.key);
     const settled = source !== null && now - this.sourceAt >= DETAIL_DELAY;
-    loader.poll(this, { selected: settled ? source : null, nearby: settled ? this.nearby : [], log: openLog }, { now, maxAgeMs, visible });
+    const hovered = this.hovered?.source ?? null;
+    loader.poll(this, {
+      shown: [...settled ? [source] : [], ...hovered === null ? [] : [hovered]],
+      nearby: settled ? this.nearby : [],
+      log: openLog
+    }, { now, maxAgeMs, visible });
   }
   pickJob(picked, cx) {
     const { source } = this;
@@ -12002,7 +12295,7 @@ class Forge extends View {
     this.drawn = this.drawnFrom();
     const forge = sharedForge();
     const config = forge.config();
-    const root = v_flex7().id("forge").size_full().bg(t.background).text_color(t.foreground).text_size(13).on_size_change((size, sizeCx) => {
+    const root = v_flex8().id("forge").size_full().bg(t.background).text_color(t.foreground).text_size(13).on_size_change((size, sizeCx) => {
       const width = size.width / zoom();
       this.height = size.height / zoom();
       if (width === this.width)
@@ -12052,7 +12345,7 @@ class Forge extends View {
       detail: this.fetchedDetail(),
       agent: config.agent !== null
     });
-    const shown = selected === null ? null : detailView(selected, prOf(target), now);
+    const shown = selected === null ? null : detailView(selected, prOf(target), this.fetchedDetail(), now);
     const cursorJob = this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
     const pane = () => detail3(shown, fetched, {
       pickJob: (job, clickCx) => this.pickJob(job, clickCx),
@@ -12064,13 +12357,13 @@ class Forge extends View {
       jobs: cursorJob === null ? null : writes.jobButtons(cursorJob, t),
       composer: writes.offered.comment ? composer(handles.comment, this.composing, (clickCx) => this.sendComment(clickCx), t) : null
     }, t);
-    const layout = this.layout(view, selected, pane, handles, t);
-    return v_flex7().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched)).child(header(view.accounts, (id, one, clickCx) => {
+    const layout = this.layout(input, view, selected, pane, handles, t);
+    return v_flex8().flex_1().min_h(0).track_focus(handles.focus).on_key_down((event, keyCx) => this.keyDown(event, keyCx, handles, view, selected, fetched)).child(header(view.accounts, (id, one, clickCx) => {
       this.pickAccount(view, id, one);
       clickCx.notify();
     }, this.dev ? fetchCount() : null, t)).child(layout);
   }
-  layout(view, selected, pane, handles, t) {
+  layout(input, view, selected, pane, handles, t) {
     const { openLog } = this;
     if (this.help)
       return help(this.keys, t);
@@ -12091,10 +12384,29 @@ class Forge extends View {
         open: (url, clickCx) => clickCx.open_url(url)
       }, this.writes.jobButtons(job, t), this.writes.status(t), this.keys, t);
     }
-    const body = this.narrow() && this.screen.kind === "detail" ? pane() : this.listPane(view, selected, handles, t);
+    const body = this.narrow() && this.screen.kind === "detail" ? pane() : this.listPane(input, view, selected, handles, t);
     return this.narrow() ? body : besides(body, pane(), this.keyFocus === "detail", t);
   }
-  listPane(view, selected, handles, t) {
+  hover(input, row, open, cx) {
+    if (open) {
+      const target = targetOf(input.accounts, row);
+      this.hovered = { row: row.id, source: target === null ? null : detailSource(target) };
+      this.tick(cx, false);
+    } else if (this.hovered?.row === row.id)
+      this.hovered = null;
+    cx.notify();
+  }
+  card(input, view) {
+    const { hovered } = this;
+    const row = view.rows.find((one) => one.id === hovered?.row);
+    if (hovered === null || row === undefined)
+      return null;
+    const { source } = hovered;
+    const fetched = source === null ? null : shownValue(this.loader.details.state(source.key));
+    const shown = cardView(row, prOf(targetOf(input.accounts, row)), fetched);
+    return shown === null ? null : { row: row.id, view: shown };
+  }
+  listPane(input, view, selected, handles, t) {
     const click = (row, cx) => {
       this.selection = select(view.rows, row);
       this.pending = null;
@@ -12104,7 +12416,9 @@ class Forge extends View {
       selected,
       click,
       space: selectSpace,
-      fold: (stack, cx) => this.fold(stack.root, stack.rootRow, view, cx)
+      fold: (stack, cx) => this.fold(stack.root, stack.rootRow, view, cx),
+      card: this.card(input, view),
+      hover: (row, open, cx) => this.hover(input, row, open, cx)
     }, t);
     const scrollTo = selectedChild >= 0 ? selected?.id ?? null : null;
     if (scrollTo !== null && scrollTo !== this.scrolledTo)

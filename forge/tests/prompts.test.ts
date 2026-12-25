@@ -46,6 +46,8 @@ const detail = (fields: Partial<Detail> = {}): Detail => ({
   body: null,
   discussions: [],
   jobs: [],
+  size: null,
+  rules: null,
   ...fields,
 });
 

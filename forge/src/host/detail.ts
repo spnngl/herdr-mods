@@ -22,16 +22,16 @@ export interface OpenLog {
 
 /** What one copy shows. */
 export interface Wanted {
-  /** The selected row's detail, kept fresher than `maxAgeMs`. */
-  readonly selected: DetailSource | null;
-  /** The rows around it, fetched ahead. */
+  /** The details on screen, the selected row's and the hovered one's: kept fresher than `maxAgeMs`. */
+  readonly shown: readonly DetailSource[];
+  /** The rows around the selection, fetched ahead. */
   readonly nearby: readonly DetailSource[];
   readonly log: OpenLog | null;
 }
 
 export interface LoaderPoll {
   readonly now: number;
-  /** The selected details are kept fresher than this. */
+  /** The details on screen are kept fresher than this. */
   readonly maxAgeMs: number;
   /** Nothing is fetched ahead while Herdr's window is hidden. */
   readonly visible: boolean;
@@ -45,7 +45,7 @@ export interface DetailLoader {
    * Keeps what every live copy wants loaded, `copy`'s `wanted` included, and
    * marks `copy` alive. Fetches ahead, a few at a time, the rows around each
    * selection, the PRs each account's listing says wait on you, and the
-   * failing logs of your PRs. A detail not selected is fetched again only
+   * failing logs of your PRs. A detail not on screen is fetched again only
    * once its signature changes; a log, only when refreshed.
    */
   poll(copy: Copy, wanted: Wanted, options: LoaderPoll): void;
@@ -141,25 +141,25 @@ function createDetailLoader(): DetailLoader {
     poll(copy, wanted, { now, maxAgeMs, visible }) {
       copies.set(copy, { wanted, at: now });
       for (const [other, { at }] of copies) if (now - at >= COPY_TIMEOUT) copies.delete(other);
-      const shown = [...copies.values()].map((live) => live.wanted);
-      const selected = shown.flatMap((one) => one.selected ?? []);
-      kept = byKey([...selected, ...kept]).slice(0, KEPT);
-      const ahead = [...shown.flatMap((one) => one.nearby), ...prefetched(), ...kept];
+      const wants = [...copies.values()].map((live) => live.wanted);
+      const shown = wants.flatMap((one) => one.shown);
+      kept = byKey([...shown, ...kept]).slice(0, KEPT);
+      const ahead = [...wants.flatMap((one) => one.nearby), ...prefetched(), ...kept];
       const detailJobs = byKey([
-        ...selected.map((source) => detailJob(source, maxAgeMs, false)),
+        ...shown.map((source) => detailJob(source, maxAgeMs, false)),
         ...ahead.map((source) => detailJob(source, Number.POSITIVE_INFINITY, true)),
       ]);
-      const logsRead = [...selected, ...ahead].flatMap((source) => {
+      const logsRead = [...shown, ...ahead].flatMap((source) => {
         const detail = shownValue(details.state(source.key));
         return detail === null ? [] : logsAhead(source, detail).map((job) => ({ source, job }));
       });
-      const opened = shown.flatMap((one) => (one.log === null ? [] : [one.log]));
+      const opened = wants.flatMap((one) => (one.log === null ? [] : [one.log]));
       const logJobs = byKey([
         ...opened.map((log) => logJob(log, false)),
         ...logsRead.map((log) => logJob(log, true)),
       ]);
       held = {
-        details: byKey([...selected, ...ahead]),
+        details: byKey([...shown, ...ahead]),
         logs: [
           ...new Map(
             [...opened, ...logsRead].map((log) => [logKey(log.source.key, log.job), log]),

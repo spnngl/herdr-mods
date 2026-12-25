@@ -5,6 +5,7 @@
 // forge.dev.json. `just forge forgejo` starts a local forge to aim it at.
 import { parseConfig } from "../src/core/config";
 import { createTokens } from "../src/core/auth";
+import { mergeText } from "../src/core/blockers";
 import { adapterFor } from "../src/core/forges/adapter";
 import { authedHttp } from "../src/core/http";
 import { logLines } from "../src/core/log";
@@ -61,7 +62,9 @@ else {
     );
     if (!detail.ok) failed("detail", detail.error);
     else {
-      const { body, discussions, jobs } = detail.value;
+      const { body, discussions, jobs, size, rules } = detail.value;
+      console.log(`  merge: ${mergeText(first, detail.value)}`);
+      console.log(`  size ${JSON.stringify(size)}, rules ${JSON.stringify(rules)}`);
       console.log(`  body ${body?.length ?? 0} chars, ${discussions.length} discussions`);
       for (const job of jobs.slice(0, SHOWN_JOBS))
         console.log(`  job ${job.group ?? "-"} / ${job.name}: ${job.state}`);

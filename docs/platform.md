@@ -255,6 +255,21 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
 - `keys.json` sections `layout:<name>` apply while that layout shows; a share
   folder may carry a `keys.json` for the agent to merge.
 
+## Hover cards
+
+herdr-app 0.1.21. The first, second and fourth points were seen in the app.
+
+- `HoverCard` calls `on_open_change`, though `types/gpui-kit.d.ts:946` says it
+  never does (`vendor/gpui-kit/crates/base/src/hover_card.rs`, `set_open`).
+- Its content is an element, not a function: build the open card only, and
+  `notify()` updates it in place.
+- The card blocks the mouse and stays open while the pointer is on it
+  (`popup.rs`, `occlude`). Under a row of a list it would hold a pointer
+  moving down.
+- `anchor("left_center")` puts it right of its trigger. The anchor names the
+  card's own side, and the card is moved to fit in the window.
+- The theme has no popover colors: use `surface`.
+
 ## Development window
 
 `just forge dev` runs a second Herdr on its own home and core session, like

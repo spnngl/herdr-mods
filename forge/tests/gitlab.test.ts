@@ -1,7 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { gitlab, graphqlUrl } from "../src/core/forges/gitlab";
 import { prKey } from "../src/core/model";
-import type { ControlledJob, ForgeError, Job, PullRequest, Role } from "../src/core/model";
+import type {
+  ControlledJob,
+  ForgeError,
+  Job,
+  MergeRules,
+  PullRequest,
+  Role,
+} from "../src/core/model";
 import type { Exec, Fetch, Http, HttpRequest } from "../src/core/ports";
 import { err, ok } from "../src/core/result";
 import { account } from "./accounts";
@@ -606,13 +613,21 @@ const pipeline = (jobs: unknown[]) => ({
   jobs: { nodes: jobs },
 });
 
-async function detailOf(fields: Record<string, unknown>, on = gl) {
+async function detailOf(
+  fields: Record<string, unknown>,
+  on = gl,
+  project: Record<string, unknown> = {},
+) {
   const { http, seen } = server(() =>
     json({
       data: {
         project: {
+          onlyAllowMergeIfPipelineSucceeds: null,
+          onlyAllowMergeIfAllDiscussionsAreResolved: null,
+          ...project,
           mergeRequest: {
             description: "Body",
+            diffStatsSummary: null,
             discussions: { nodes: [] },
             headPipeline: null,
             ...fields,
@@ -641,6 +656,31 @@ describe("gitlab.detail", () => {
     expect(body).toBe("Body");
     expect(seen[0]?.variables).toEqual({ p: "group/sub/repo", i: "7" });
   });
+
+  test("reads the size of the diff", async () => {
+    const diffStatsSummary = { additions: 37, deletions: 25, fileCount: 1 };
+    expect((await detailOf({ diffStatsSummary })).size).toEqual({
+      additions: 37,
+      deletions: 25,
+      files: 1,
+    });
+    expect((await detailOf({})).size).toBeNull();
+  });
+
+  test.each([
+    [null, null, { checks: [], threads: false }],
+    [true, false, { checks: "all", threads: false }],
+    [false, true, { checks: [], threads: true }],
+  ] satisfies [boolean | null, boolean | null, MergeRules][])(
+    "a project with pipeline %p and threads %p asks for %j",
+    async (passes, resolved, rules) => {
+      const project = {
+        onlyAllowMergeIfPipelineSucceeds: passes,
+        onlyAllowMergeIfAllDiscussionsAreResolved: resolved,
+      };
+      expect((await detailOf({}, gl, project)).rules).toEqual(rules);
+    },
+  );
 
   test("reads an empty description as empty", async () => {
     expect((await detailOf({ description: null })).body).toBe("");
@@ -785,7 +825,16 @@ describe("gitlab.detail", () => {
   });
 
   test.each([
-    ["the MR", { project: { mergeRequest: null } }],
+    [
+      "the MR",
+      {
+        project: {
+          onlyAllowMergeIfPipelineSucceeds: true,
+          onlyAllowMergeIfAllDiscussionsAreResolved: true,
+          mergeRequest: null,
+        },
+      },
+    ],
     ["the project", { project: null }],
   ])("says when %s is gone", async (_, data) => {
     const { http } = server(() => json({ data }));
@@ -842,7 +891,7 @@ describe("gitlab.branchDetail", () => {
       }),
     );
     expect(await gitlab.branchDetail(gl, http, MAIN)).toEqual(
-      ok({ body: null, discussions: [], jobs: [] }),
+      ok({ body: null, discussions: [], jobs: [], size: null, rules: null }),
     );
   });
 

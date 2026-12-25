@@ -35,6 +35,12 @@ secondary text 11–12 px in the muted foreground.
   root has `▾`/`▸`.
 - **A pipeline row:** CI glyph, repo, branch, its state. **An inbox row:**
   repo, title, reason (`review requested`, `mention`, `pull`), age.
+- **A card** opens right of a row, over the detail, once the pointer rests
+  300 ms on it: ref, whole title, `head → base`, `Merge:` what blocks it
+  (green ready, amber waiting, red for you to fix), review, `+51 −11, 4
+  files`, comments, checks by state, the failing ones by name. `Loading…`
+  until the detail is there. A pipeline shows its checks, an inbox row its
+  whole title and reason.
 - **Detail** (right, 380 px, bordered left; its own screen when narrow): the
   ref and title, facts (Author, Branch `head → base`, Review, Merge, CI, You
   are, Spaces, Stack, Restack, Updated, Unread), a row of bordered buttons

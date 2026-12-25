@@ -801,6 +801,8 @@ describe("branches", () => {
     expect(await adapter.branchDetail(fj, http, { repo: REPO, branch: "main" })).toEqual(
       ok({
         body: null,
+        size: null,
+        rules: null,
         discussions: [],
         jobs: [
           {
@@ -821,7 +823,7 @@ describe("branches", () => {
     forge.status["org/repo@main"] = combined("", null, "cafe");
     const { adapter, http } = fake(forge);
     expect(await adapter.branchDetail(fj, http, { repo: REPO, branch: "main" })).toEqual(
-      ok({ body: null, discussions: [], jobs: [] }),
+      ok({ body: null, discussions: [], jobs: [], size: null, rules: null }),
     );
   });
 
@@ -910,6 +912,8 @@ describe("detail", () => {
     expect(await adapter.detail(fj, http, PR)).toEqual(
       ok({
         body: "Body 1",
+        size: null,
+        rules: null,
         discussions: [
           {
             kind: "review",
