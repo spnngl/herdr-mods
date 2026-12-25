@@ -93,8 +93,10 @@ const PIPELINE_FIELDS = `id status path
 
 const DETAIL_QUERY = `query($p: ID!, $i: String!) {
   project(fullPath: $p) {
+    onlyAllowMergeIfPipelineSucceeds onlyAllowMergeIfAllDiscussionsAreResolved
     mergeRequest(iid: $i) {
       description
+      diffStatsSummary { additions deletions fileCount }
       discussions(last: ${DISCUSSION_ITEMS}) {
         nodes {
           id resolvable resolved
@@ -243,9 +245,14 @@ type GitlabDiscussion = z.infer<typeof DiscussionSchema>;
 const DetailSchema = z.object({
   project: z
     .object({
+      onlyAllowMergeIfPipelineSucceeds: z.boolean().nullable(),
+      onlyAllowMergeIfAllDiscussionsAreResolved: z.boolean().nullable(),
       mergeRequest: z
         .object({
           description: z.string().nullable(),
+          diffStatsSummary: z
+            .object({ additions: z.number(), deletions: z.number(), fileCount: z.number() })
+            .nullable(),
           discussions: z.object({ nodes: z.array(DiscussionSchema) }),
           headPipeline: DetailPipelineSchema.nullable(),
         })
@@ -693,12 +700,23 @@ async function detail(
     DetailSchema,
   );
   if (!answer.ok) return answer;
-  const mr = answer.value.project?.mergeRequest ?? null;
-  if (mr === null) return err({ kind: "http", status: 404, message: "the PR is gone" });
+  const { project } = answer.value;
+  const mr = project?.mergeRequest ?? null;
+  if (project === null || mr === null)
+    return err({ kind: "http", status: 404, message: "the PR is gone" });
+  const diff = mr.diffStatsSummary;
   return ok({
     body: mr.description ?? "",
     discussions: toDiscussions(mr.discussions.nodes, pr.url),
     jobs: toJobs(account, pr.repo, mr.headPipeline),
+    size:
+      diff === null
+        ? null
+        : { additions: diff.additions, deletions: diff.deletions, files: diff.fileCount },
+    rules: {
+      checks: project.onlyAllowMergeIfPipelineSucceeds === true ? "all" : [],
+      threads: project.onlyAllowMergeIfAllDiscussionsAreResolved === true,
+    },
   });
 }
 
@@ -721,6 +739,8 @@ async function branchDetail(
     body: null,
     discussions: [],
     jobs: toJobs(account, ref.repo, commit.latestPipeline),
+    size: null,
+    rules: null,
   });
 }
 

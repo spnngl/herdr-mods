@@ -59,6 +59,11 @@ Measured on github.com, 2026-12-02, with about 30 open PRs.
   and review threads, and the head commit checks (`checkSuites(first: 50)`,
   `checkRuns(first: 100)`, `status.contexts`). About 1 s, 3 to 30 KB. A
   branch row asks the same checks of `ref(qualifiedName:).target`.
+- What a merge needs is in two places, and forge adds them up:
+  `baseRef.refUpdateRule` (classic protection) and `baseRef.rules`
+  (rulesets). GitHub cuts a long check name there and ends it with `...`.
+- A required check nobody reported may still come: a job that `needs` others
+  is created only once they end.
 - A workflow re-run, or another event, adds a check suite with the same
   workflow and job names; keep the job with the highest `databaseId`.
   Suites without a `workflowRun` belong to other apps (Netlify, Advanced
@@ -98,6 +103,8 @@ Measured on a self-hosted GitLab CE 19.6, 2026-12-02.
 - GitLab scores each query and refuses one over 300. One role list of 50 MRs
   with the list fields scores about 67, five branch lookups about 210: hence
   one request per role and five projects a query.
+- What a merge needs is on the project: `onlyAllowMergeIfPipelineSucceeds`
+  and `onlyAllowMergeIfAllDiscussionsAreResolved`.
 - A missing project answers `null` with no error.
 - `glab` has no `auth token`; `glab config get token --host <host>` prints
   the token. It works as `Authorization: Bearer`.
@@ -141,6 +148,8 @@ allowed and a missing `draft` or `dismissed` as false, for older servers.
 - `mergeable` is `false` for every draft, and for a moment after a push
   while Forgejo checks the new head: forge shows a draft as blocked, and
   reads a young unmergeable PR again instead of keeping it.
+- Only a repo admin can read branch protection, so forge cannot name what
+  blocks a PR beyond its review, draft and conflicts.
 - Notifications have no reason; forge shows the subject type (`pull`,
   `issue`).
 - Reviews: `REQUEST_REVIEW` entries stand for asked reviewers; `COMMENT`

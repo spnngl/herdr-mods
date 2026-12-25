@@ -35,6 +35,8 @@ const LISTING: Listing = {
 const comment = { author: "me", body: "Hi", createdAt: "2026-12-01T12:00:00Z", url: "u" };
 const DETAIL: Detail = {
   body: "Body",
+  size: { additions: 5, deletions: 1, files: 2 },
+  rules: { checks: ["build"], threads: true },
   discussions: [
     { kind: "comment", id: "c1", comment },
     { kind: "review", id: "r1", verdict: "approved", comment },

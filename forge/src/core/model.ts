@@ -268,6 +268,21 @@ export type Discussion =
 export const openedAt = (item: Discussion): string =>
   item.kind === "thread" ? item.comments[0].createdAt : item.comment.createdAt;
 
+/** How much a PR changes. */
+export interface DiffSize {
+  readonly additions: number;
+  readonly deletions: number;
+  readonly files: number;
+}
+
+/** What a PR's base branch asks before a merge, beside reviews. */
+export interface MergeRules {
+  /** The checks that must pass, by name; `all` where the whole pipeline must. */
+  readonly checks: "all" | readonly string[];
+  /** Every thread must be resolved. */
+  readonly threads: boolean;
+}
+
 /** What the list does not carry: fetched for the selected row. */
 export interface Detail {
   /** Markdown; `null` for a branch, which has none. */
@@ -275,6 +290,10 @@ export interface Detail {
   /** Oldest first. */
   readonly discussions: readonly Discussion[];
   readonly jobs: readonly Job[];
+  /** `null` for a branch, or a forge that does not say. */
+  readonly size: DiffSize | null;
+  /** `null` for a branch, or a forge that does not say. */
+  readonly rules: MergeRules | null;
 }
 
 /** A job's log, or why to read it in the browser. */

@@ -202,11 +202,10 @@ export function detail(
           .children(
             shown.facts.map((fact) =>
               h_flex()
+                .items_start()
                 .gap(8)
                 .child(div().w(72).flex_none().text_color(t.muted_foreground).child(fact.label))
-                .child(
-                  div().flex_1().min_w(0).truncate().text_color(t.foreground).child(fact.value),
-                ),
+                .child(div().flex_1().min_w(0).text_color(t.foreground).child(fact.value)),
             ),
           ),
       )

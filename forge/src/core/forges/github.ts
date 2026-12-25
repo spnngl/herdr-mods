@@ -17,6 +17,7 @@ import type {
   LogResult,
   Mergeable,
   MergeMethod,
+  MergeRules,
   PrKey,
   PrState,
   PullRequest,
@@ -117,10 +118,24 @@ status { contexts { context state targetUrl } }`;
 
 const COMMENT_FIELDS = "author { login } body createdAt url";
 
+// Classic protection fills `refUpdateRule`, rulesets fill `rules`: a branch can have both.
+const RULE_FIELDS = `refUpdateRule { requiredStatusCheckContexts requiresConversationResolution }
+        rules(first: 50) {
+          nodes {
+            parameters {
+              ... on RequiredStatusChecksParameters { requiredStatusChecks { context } }
+              ... on PullRequestParameters { requiredReviewThreadResolution }
+            }
+          }
+        }`;
+
 const DETAIL_QUERY = `query($id: ID!) {
   node(id: $id) {
     ... on PullRequest {
-      body
+      body additions deletions changedFiles
+      baseRef {
+        ${RULE_FIELDS}
+      }
       comments(last: ${DISCUSSION_ITEMS}) { nodes { id ${COMMENT_FIELDS} } }
       reviews(last: ${DISCUSSION_ITEMS}) { nodes { id state ${COMMENT_FIELDS} } }
       reviewThreads(last: ${DISCUSSION_ITEMS}) {
@@ -253,11 +268,40 @@ const CommentSchema = z.object({
   url: z.string(),
 });
 
+const BaseRefSchema = z.object({
+  refUpdateRule: z
+    .object({
+      requiredStatusCheckContexts: z.array(z.string().nullable()).nullable(),
+      requiresConversationResolution: z.boolean(),
+    })
+    .nullable(),
+  rules: z
+    .object({
+      nodes: z.array(
+        z.object({
+          // Empty for a kind of rule the query does not read.
+          parameters: z
+            .object({
+              requiredStatusChecks: z.array(z.object({ context: z.string() })).optional(),
+              requiredReviewThreadResolution: z.boolean().optional(),
+            })
+            .nullable(),
+        }),
+      ),
+    })
+    .nullable(),
+});
+
 const DetailSchema = z.object({
   // A PR deleted since the listing is `null`.
   node: z
     .object({
       body: z.string(),
+      additions: z.number().int(),
+      deletions: z.number().int(),
+      changedFiles: z.number().int(),
+      // A base branch deleted since.
+      baseRef: BaseRefSchema.nullable(),
       comments: z.object({ nodes: z.array(CommentSchema.extend({ id: z.string() })) }),
       reviews: z.object({
         nodes: z.array(CommentSchema.extend({ id: z.string(), state: z.string() })),
@@ -765,6 +809,23 @@ function toDiscussions(node: DetailNode): Discussion[] {
   return sorted(items, (a, b) => byTime(openedAt(a), openedAt(b)));
 }
 
+/** What classic protection and every ruleset ask of the base branch, together. */
+function toRules(base: z.infer<typeof BaseRefSchema> | null): MergeRules | null {
+  if (base === null) return null;
+  const classic = base.refUpdateRule;
+  const rulesets = (base.rules?.nodes ?? []).flatMap(({ parameters }) => parameters ?? []);
+  const names = [
+    ...(classic?.requiredStatusCheckContexts ?? []).filter((name) => name !== null),
+    ...rulesets.flatMap((rule) => rule.requiredStatusChecks ?? []).map((check) => check.context),
+  ];
+  return {
+    checks: [...new Set(names)],
+    threads:
+      classic?.requiresConversationResolution === true ||
+      rulesets.some((rule) => rule.requiredReviewThreadResolution === true),
+  };
+}
+
 async function detail(
   account: Account,
   http: Http,
@@ -779,6 +840,8 @@ async function detail(
     body: node.body,
     discussions: toDiscussions(node),
     jobs: commit === undefined ? [] : toJobs(account, commit, `${pr.url}/checks`),
+    size: { additions: node.additions, deletions: node.deletions, files: node.changedFiles },
+    rules: toRules(node.baseRef),
   });
 }
 
@@ -798,7 +861,13 @@ async function branchDetail(
   if (!answer.ok) return answer;
   const target = answer.value.repository?.ref?.target ?? null;
   if (target === null) return err({ kind: "http", status: 404, message: "the branch is gone" });
-  return ok({ body: null, discussions: [], jobs: toJobs(account, target, target.url) });
+  return ok({
+    body: null,
+    discussions: [],
+    jobs: toJobs(account, target, target.url),
+    size: null,
+    rules: null,
+  });
 }
 
 /** Herdr's fetch will not take a token to another origin; it names where it was sent. */

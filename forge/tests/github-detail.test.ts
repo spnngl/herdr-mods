@@ -93,13 +93,25 @@ interface Node {
   readonly reviews?: readonly unknown[];
   readonly threads?: readonly unknown[];
   readonly commit?: unknown;
+  readonly baseRef?: unknown;
 }
 
-const detailAnswer = ({ body = "", comments = [], reviews = [], threads = [], commit }: Node) =>
+const detailAnswer = ({
+  body = "",
+  comments = [],
+  reviews = [],
+  threads = [],
+  commit,
+  baseRef = null,
+}: Node) =>
   json({
     data: {
       node: {
         body,
+        additions: 5,
+        deletions: 1,
+        changedFiles: 2,
+        baseRef,
         comments: { nodes: comments },
         reviews: { nodes: reviews },
         reviewThreads: { nodes: threads },
@@ -124,6 +136,51 @@ describe("detail", () => {
     expect(seen[0]?.url).toBe("https://api.github.com/graphql");
     expect(bodyOf(seen[0])).toMatchObject({ variables: { id: "PR_7" } });
     expect(JSON.stringify(bodyOf(seen[0]))).toContain("node(id: $id)");
+  });
+
+  test.each([
+    ["a deleted base", null, null],
+    ["no rule", { refUpdateRule: null, rules: null }, { checks: [], threads: false }],
+    [
+      "classic protection",
+      {
+        refUpdateRule: {
+          requiredStatusCheckContexts: ["ci", null],
+          requiresConversationResolution: true,
+        },
+        rules: { nodes: [] },
+      },
+      { checks: ["ci"], threads: true },
+    ],
+    [
+      "classic protection without checks",
+      {
+        refUpdateRule: { requiredStatusCheckContexts: null, requiresConversationResolution: false },
+        rules: null,
+      },
+      { checks: [], threads: false },
+    ],
+    [
+      "both, naming a check once",
+      {
+        refUpdateRule: {
+          requiredStatusCheckContexts: ["ci"],
+          requiresConversationResolution: false,
+        },
+        rules: {
+          nodes: [
+            { parameters: null },
+            { parameters: {} },
+            { parameters: { requiredStatusChecks: [{ context: "ci" }, { context: "lint" }] } },
+            { parameters: { requiredReviewThreadResolution: true } },
+          ],
+        },
+      },
+      { checks: ["ci", "lint"], threads: true },
+    ],
+  ])("reads the rules of %s", async (_name, baseRef, rules) => {
+    const detail = await github.detail(gh, server(detailAnswer({ baseRef })).http, PR);
+    expect(detail).toMatchObject(ok({ rules }));
   });
 
   test("maps the body and the conversation, oldest first", async () => {
@@ -154,6 +211,8 @@ describe("detail", () => {
     expect(await github.detail(gh, server(answer).http, PR)).toEqual(
       ok({
         body: "Hello",
+        size: { additions: 5, deletions: 1, files: 2 },
+        rules: null,
         jobs: [],
         discussions: [
           {

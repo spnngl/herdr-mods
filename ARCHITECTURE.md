@@ -46,7 +46,9 @@ load, with what the account showed last (`core/notify.ts`, remembered in
 shared state): the changes become toasts, so two copies never post the
 same one, and a restart posts nothing old. The selected row → its target
 (`core/target.ts`: account, PR, branch or inbox item) → its detail and job
-logs, and the writes it offers. Details are also fetched ahead, two at a
+logs, and the writes it offers. The row under the pointer gets its detail
+the same way, for its card (`core/card.ts`). Why a PR cannot merge is worked
+out from both (`core/blockers.ts`). Details are also fetched ahead, two at a
 time and only while Herdr is visible (`core/prefetch.ts`): the rows around
 each selection, the PRs that wait on you or are assigned to you, and the
 failing job logs of your PRs (which the Fix CI prompt then reuses). A
@@ -65,7 +67,7 @@ handoff in a space) → refresh.
   with `satisfies never`.
 - One poller per module, and one store per kind (accounts, spaces' git,
   details, logs), shared by every copy of the mod (window, tab, panel). The
-  detail store keeps what each live copy selects.
+  detail store keeps what each live copy selects or hovers.
 - Persisted state lives in `shared("forge.state")`. Every mod can read it,
   and `setShared` re-renders every mod: write on change only (through
   `host/state.ts`), and no secret in it.

@@ -12,7 +12,9 @@ import type {
   SpaceChip,
   StackCell,
 } from "../core/view";
+import type { CardView } from "../core/card";
 import type { AccountId } from "../core/model";
+import { withCard } from "./card";
 import { AMBER, GREEN, ciMark } from "./style";
 
 /** Indent per stack level, after the fold toggle's room. */
@@ -29,6 +31,10 @@ export interface ListHandlers {
   readonly space: (id: string) => void;
   /** Folds or unfolds the stack under a bottom PR. */
   readonly fold: (stack: StackCell, cx: Context) => void;
+  /** The row whose card is open, and what it shows. */
+  readonly card: { readonly row: string; readonly view: CardView } | null;
+  /** The pointer rests on a row, or left it. */
+  readonly hover: (row: Row, open: boolean, cx: Context) => void;
 }
 
 /** Picks an account: alone, or with ⌘ or ctrl, hides or shows just it. */
@@ -208,8 +214,8 @@ function content(item: Row, handlers: ListHandlers, t: Theme): Element {
 }
 
 function rowElement(item: Row, handlers: ListHandlers, t: Theme): Element {
-  const { selected, click } = handlers;
-  return div()
+  const { selected, click, card, hover } = handlers;
+  const row = div()
     .id(item.id)
     .h(ROW_HEIGHT)
     .flex()
@@ -223,6 +229,13 @@ function rowElement(item: Row, handlers: ListHandlers, t: Theme): Element {
     .hover((style) => style.bg(t.secondary))
     .on_click((_event, cx) => click(item, cx))
     .child(content(item, handlers, t).w_full());
+  return withCard(
+    item.id,
+    row,
+    card?.row === item.id ? card.view : null,
+    (open, cx) => hover(item, open, cx),
+    t,
+  );
 }
 
 /**

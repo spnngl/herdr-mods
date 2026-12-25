@@ -14,6 +14,7 @@ import {
   window,
 } from "herdr";
 import { disarm, unexpired } from "./core/actions";
+import { cardView } from "./core/card";
 import { shownValue } from "./core/store";
 import { prOf, targetOf } from "./core/target";
 import type { Config } from "./core/config";
@@ -45,6 +46,7 @@ import { composer } from "./ui/actions";
 import { detail } from "./ui/detail";
 import { help } from "./ui/help";
 import { ROW_HEIGHT, sections } from "./ui/list";
+import type { ListHandlers } from "./ui/list";
 import { log } from "./ui/log";
 import { besides, configScreen, header, listColumn, message } from "./ui/screens";
 import { Writes, selectSpace } from "./writes";
@@ -114,6 +116,8 @@ export default class Forge extends View {
   private sourceAt = 0;
   /** The details of the rows around the selection, as last rendered. */
   private nearby: readonly DetailSource[] = [];
+  /** The row whose card is open, and its detail source. */
+  private hovered: { readonly row: string; readonly source: DetailSource | null } | null = null;
   /** The list as last built, and what from: a key press or a move does not build it again. */
   private listed: {
     readonly from: string;
@@ -290,9 +294,14 @@ export default class Forge extends View {
     const { loader, source, openLog } = this;
     if (source !== null && force) loader.refresh(source.key);
     const settled = source !== null && now - this.sourceAt >= DETAIL_DELAY;
+    const hovered = this.hovered?.source ?? null;
     loader.poll(
       this,
-      { selected: settled ? source : null, nearby: settled ? this.nearby : [], log: openLog },
+      {
+        shown: [...(settled ? [source] : []), ...(hovered === null ? [] : [hovered])],
+        nearby: settled ? this.nearby : [],
+        log: openLog,
+      },
       { now, maxAgeMs, visible },
     );
   }
@@ -621,7 +630,8 @@ export default class Forge extends View {
       detail: this.fetchedDetail(),
       agent: config.agent !== null,
     });
-    const shown = selected === null ? null : detailView(selected, prOf(target), now);
+    const shown =
+      selected === null ? null : detailView(selected, prOf(target), this.fetchedDetail(), now);
     const cursorJob =
       this.keyFocus === "detail" && this.cursor !== null ? this.fetchedJob(this.cursor) : null;
     const pane = (): Element =>
@@ -650,7 +660,7 @@ export default class Forge extends View {
         },
         t,
       );
-    const layout = this.layout(view, selected, pane, handles, t);
+    const layout = this.layout(input, view, selected, pane, handles, t);
 
     return v_flex()
       .flex_1()
@@ -673,6 +683,7 @@ export default class Forge extends View {
 
   /** The log, or the list beside the detail pane, or a narrow copy's one screen. */
   private layout(
+    input: ListInput,
     view: ListView,
     selected: Row | null,
     pane: () => Element,
@@ -709,11 +720,38 @@ export default class Forge extends View {
     const body =
       this.narrow() && this.screen.kind === "detail"
         ? pane()
-        : this.listPane(view, selected, handles, t);
+        : this.listPane(input, view, selected, handles, t);
     return this.narrow() ? body : besides(body, pane(), this.keyFocus === "detail", t);
   }
 
-  private listPane(view: ListView, selected: Row | null, handles: Handles, t: Theme): Element {
+  /** Opens or closes a row's card, and fetches what it shows. */
+  private hover(input: ListInput, row: Row, open: boolean, cx: Context): void {
+    if (open) {
+      const target = targetOf(input.accounts, row);
+      this.hovered = { row: row.id, source: target === null ? null : detailSource(target) };
+      this.tick(cx, false);
+    } else if (this.hovered?.row === row.id) this.hovered = null;
+    cx.notify();
+  }
+
+  /** The open card, from the row as listed now. */
+  private card(input: ListInput, view: ListView): ListHandlers["card"] {
+    const { hovered } = this;
+    const row = view.rows.find((one) => one.id === hovered?.row);
+    if (hovered === null || row === undefined) return null;
+    const { source } = hovered;
+    const fetched = source === null ? null : shownValue(this.loader.details.state(source.key));
+    const shown = cardView(row, prOf(targetOf(input.accounts, row)), fetched);
+    return shown === null ? null : { row: row.id, view: shown };
+  }
+
+  private listPane(
+    input: ListInput,
+    view: ListView,
+    selected: Row | null,
+    handles: Handles,
+    t: Theme,
+  ): Element {
     const click = (row: Row, cx: Context) => {
       this.selection = select(view.rows, row);
       this.pending = null;
@@ -726,6 +764,8 @@ export default class Forge extends View {
         click,
         space: selectSpace,
         fold: (stack, cx) => this.fold(stack.root, stack.rootRow, view, cx),
+        card: this.card(input, view),
+        hover: (row, open, cx) => this.hover(input, row, open, cx),
       },
       t,
     );

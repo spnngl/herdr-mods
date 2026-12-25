@@ -163,6 +163,10 @@ const DetailSchema: z.ZodType<Detail> = z.object({
       ]),
     }),
   ),
+  size: z.object({ additions: z.number(), deletions: z.number(), files: z.number() }).nullable(),
+  rules: z
+    .object({ checks: z.union([z.literal("all"), z.array(z.string())]), threads: z.boolean() })
+    .nullable(),
 });
 
 const entry = <V>(value: z.ZodType<V>) =>

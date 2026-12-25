@@ -1,3 +1,4 @@
+import { mergeText } from "./blockers";
 import type { Section } from "./config";
 import type { SpaceRepos } from "./git";
 import { onSpaceBranch, spaceTracks } from "./links";
@@ -9,10 +10,10 @@ import type {
   BranchCi,
   BranchRef,
   CiState,
+  Detail,
   ForgeError,
   InboxItem,
   Listing,
-  Mergeable,
   PrKey,
   PullRequest,
   Restack,
@@ -441,25 +442,17 @@ export interface DetailView {
   readonly facts: readonly { readonly label: string; readonly value: string }[];
 }
 
-const REVIEW_TEXT: Readonly<Record<Review, string>> = {
+export const REVIEW_TEXT: Readonly<Record<Review, string>> = {
   approved: "approved",
   changes_requested: "changes requested",
   required: "review required",
   none: "none",
 };
 
-const MERGEABLE_TEXT: Readonly<Record<Mergeable, string>> = {
-  clean: "ready",
-  conflicts: "conflicts",
-  blocked: "blocked",
-  behind: "behind its base",
-  unknown: "unknown",
-};
-
 const spaceNames = (spaces: readonly SpaceChip[]): string =>
   spaces.length === 0 ? "none" : spaces.map((space) => space.name).join(", ");
 
-function prDetail(pr: PullRequest, row: PrRow, now: number): DetailView {
+function prDetail(pr: PullRequest, row: PrRow, detail: Detail | null, now: number): DetailView {
   const head = pr.head.repo;
   const fork = head === null ? "deleted fork:" : sameRepoHead(pr) ? "" : `${head.path}:`;
   return {
@@ -470,7 +463,7 @@ function prDetail(pr: PullRequest, row: PrRow, now: number): DetailView {
       { label: "Author", value: pr.author },
       { label: "Branch", value: `${fork}${pr.head.branch} → ${pr.base}` },
       { label: "Review", value: REVIEW_TEXT[pr.review] },
-      { label: "Merge", value: MERGEABLE_TEXT[pr.mergeable] },
+      { label: "Merge", value: mergeText(pr, detail) },
       { label: "CI", value: ciState(pr.ci) ?? "none" },
       {
         label: "You are",
@@ -487,8 +480,16 @@ function prDetail(pr: PullRequest, row: PrRow, now: number): DetailView {
   };
 }
 
-/** What the detail pane shows for `row`; `null` once its PR left the listings. */
-export function detailView(row: Row, pr: PullRequest | null, now: number): DetailView | null {
+/**
+ * What the detail pane shows for `row`; `null` once its PR left the listings.
+ * `detail` is `null` until fetched.
+ */
+export function detailView(
+  row: Row,
+  pr: PullRequest | null,
+  detail: Detail | null,
+  now: number,
+): DetailView | null {
   switch (row.kind) {
     case "inbox":
       return {
@@ -511,7 +512,7 @@ export function detailView(row: Row, pr: PullRequest | null, now: number): Detai
         ],
       };
     case "pr":
-      return pr === null ? null : prDetail(pr, row, now);
+      return pr === null ? null : prDetail(pr, row, detail, now);
     default:
       row satisfies never;
       throw new Error("unknown row");

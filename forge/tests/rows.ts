@@ -116,4 +116,4 @@ export const detailIn = (
   accounts: readonly AccountInput[],
   row: Row,
   now: number,
-): DetailView | null => detailView(row, prOf(targetOf(accounts, row)), now);
+): DetailView | null => detailView(row, prOf(targetOf(accounts, row)), null, now);

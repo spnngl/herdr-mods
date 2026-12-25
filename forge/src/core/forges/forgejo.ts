@@ -6,6 +6,7 @@ import type {
   Ci,
   CiState,
   Comment,
+  DiffSize,
   Discussion,
   ForgeError,
   InboxItem,
@@ -79,6 +80,20 @@ const PullSchema = z.object({
   requested_reviewers: z.array(UserSchema).nullable().catch(null),
 });
 type Pull = z.infer<typeof PullSchema>;
+
+/** One PR read alone; an older Forgejo does not count its lines. */
+const OnePullSchema = PullSchema.extend({
+  additions: z.number().nullish(),
+  deletions: z.number().nullish(),
+  changed_files: z.number().nullish(),
+});
+
+function toSize(pull: z.infer<typeof OnePullSchema>): DiffSize | null {
+  const { additions, deletions, changed_files: files } = pull;
+  if (typeof additions !== "number" || typeof deletions !== "number" || typeof files !== "number")
+    return null;
+  return { additions, deletions, files };
+}
 
 const PullStateSchema = z.object({ state: z.enum(["open", "closed"]), merged: z.boolean() });
 
@@ -534,7 +549,7 @@ export function createForgejo(now: () => number): Adapter {
     async detail(account, http, pr) {
       const api = `${repoApi(account, pr.repo.path)}/pulls/${pr.number}`;
       const [pull, comments, reviews, combined] = await Promise.all([
-        get(http, api, PullSchema),
+        get(http, api, OnePullSchema),
         get(
           http,
           `${repoApi(account, pr.repo.path)}/issues/${pr.number}/comments`,
@@ -583,6 +598,9 @@ export function createForgejo(now: () => number): Adapter {
         body: pull.value.body ?? "",
         discussions: sorted(discussions, (a, b) => byTime(openedAt(a), openedAt(b))),
         jobs: toJobs(combined.value, pr.url),
+        size: toSize(pull.value),
+        // Only a repo's admins can read its branch protection.
+        rules: null,
       });
     },
     async branchDetail(account, http, ref) {
@@ -595,7 +613,13 @@ export function createForgejo(now: () => number): Adapter {
       if (combined.value.sha === "")
         return err({ kind: "http", status: 404, message: "the branch is gone" });
       const url = `${webOrigin(account)}/${ref.repo.path}/commit/${combined.value.sha}`;
-      return ok({ body: null, discussions: [], jobs: toJobs(combined.value, url) });
+      return ok({
+        body: null,
+        discussions: [],
+        jobs: toJobs(combined.value, url),
+        size: null,
+        rules: null,
+      });
     },
     // Statuses are all forge knows of Forgejo CI: their pages show the logs.
     log: async (_account, _ports, job) => ({ kind: "browser", url: job.url, error: null }),

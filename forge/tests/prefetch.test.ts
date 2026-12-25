@@ -124,7 +124,13 @@ const job = (id: string, state: CiState, control: JobControl = run): Job => ({
   url: "",
   control,
 });
-const detailWith = (jobs: readonly Job[]): Detail => ({ body: null, discussions: [], jobs });
+const detailWith = (jobs: readonly Job[]): Detail => ({
+  body: null,
+  discussions: [],
+  jobs,
+  size: null,
+  rules: null,
+});
 const logIds = (one: PullRequest, jobs: readonly Job[]): string[] =>
   logsAhead(prSource(gh, one), detailWith(jobs)).map((found) => found.id);
 

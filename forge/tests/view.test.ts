@@ -474,7 +474,7 @@ describe("detailView", () => {
     [{ review: "none" }, "Review", "none"],
     [{ mergeable: "conflicts" }, "Merge", "conflicts"],
     [{ mergeable: "blocked" }, "Merge", "blocked"],
-    [{ mergeable: "behind" }, "Merge", "behind its base"],
+    [{ mergeable: "behind" }, "Merge", "behind main"],
     [{ mergeable: "unknown" }, "Merge", "unknown"],
   ] satisfies [Partial<PullRequest>, string, string][])(
     "%j shows %s %s",
