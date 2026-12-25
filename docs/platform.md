@@ -255,9 +255,18 @@ exec(command: string, args?: string[], options?: { cwd?: string; on?: string | n
 - `keys.json` sections `layout:<name>` apply while that layout shows; a share
   folder may carry a `keys.json` for the agent to merge.
 
-## Hover cards
+## Hover
 
-herdr-app 0.1.21. The first, second and fourth points were seen in the app.
+herdr-app 0.1.21.
+
+- `on_hover` is called when the pointer enters an element and when it leaves.
+- `.transition("height", { duration, easing })` animates natively, without a
+  render per frame. It needs a stable `id` and a height in pixels.
+- In a list, a row that shrinks alone pulls the next rows away from the
+  pointer. Grow every row by the same height, and keep one grown until another
+  is.
+
+`HoverCard`, which forge used first and dropped because it hides other rows:
 
 - `HoverCard` calls `on_open_change`, though `types/gpui-kit.d.ts:946` says it
   never does (`vendor/gpui-kit/crates/base/src/hover_card.rs`, `set_open`).

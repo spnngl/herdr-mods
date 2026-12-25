@@ -6708,10 +6708,10 @@ function ciStats(jobs, runs, past, now) {
 function statsText({ runners, waitMs, runnerMs, tookMs, left }) {
   const parts = [
     ...tookMs === null ? [] : [`took ${span(tookMs)}`],
+    ...left === null ? [] : [`done ${leftText(left)}`],
     ...runners === 0 ? [] : [runners === 1 ? "1 runner" : `${runners} runners`],
     ...waitMs === null || waitMs < MINUTE ? [] : [`waited ${span(waitMs)}`],
-    ...runnerMs === null ? [] : [`${span(runnerMs)} of runner time`],
-    ...left === null ? [] : [`done ${leftText(left)}`]
+    ...runnerMs === null ? [] : [`${span(runnerMs)} of runner time`]
   ];
   return parts.length === 0 ? null : parts.join(" · ");
 }
@@ -6742,6 +6742,15 @@ function mergeStatus(pr, detail, past, now) {
   const left = readyLeft(pr, detail, past, now);
   const text = mergeText(pr, detail);
   return left === null ? text : `${text} · ready ${leftText(left)}`;
+}
+function runProgress(run, past, now) {
+  const left = pending2(run) ? runLeft(run, past, now) : null;
+  if (left === null)
+    return null;
+  if (left.kind === "late")
+    return 1;
+  const elapsed = Math.max(now - Date.parse(run.createdAt), 0);
+  return elapsed / (elapsed + left.high);
 }
 function runTime(run, past, now) {
   if (pending2(run)) {
@@ -7679,7 +7688,8 @@ function jobActions(job) {
   }
 }
 
-// src/core/card.ts
+// src/core/grown.ts
+var GROWN_LINES = 3;
 var COUNTED = {
   failure: "failed",
   canceled: "canceled",
@@ -7690,88 +7700,93 @@ var COUNTED = {
   neutral: "neutral",
   skipped: "skipped"
 };
-function jobCounts(jobs) {
+function barOf(jobs) {
   const counts = new Map;
   for (const { state } of jobs)
     counts.set(state, (counts.get(state) ?? 0) + 1);
-  if (counts.size === 0)
-    return null;
-  return sorted([...counts], ([a], [b]) => byCiRank(a, b)).map(([state, count]) => `${count} ${COUNTED[state]}`).join(", ");
+  return sorted([...counts], ([a], [b]) => byCiRank(a, b)).map(([state, count]) => ({
+    state,
+    count
+  }));
+}
+function jobCounts(jobs) {
+  const failed = jobs.filter((job) => job.state === "failure").map((job) => job.name);
+  return barOf(jobs).map(({ state, count }) => {
+    const names = state === "failure" ? ` (${someNames(failed)})` : "";
+    return `${count} ${COUNTED[state]}${names}`;
+  }).join(", ");
 }
 var sizeText = ({ additions, deletions, files }) => `+${additions} −${deletions}, ${files === 1 ? "1 file" : `${files} files`}`;
 var line = (text, tone = "plain") => ({ text, tone });
-var LOADING = line("Loading…", "muted");
-function ciLines(detail, run, past, now) {
-  if (detail === null)
-    return [LOADING];
-  const jobs = runJobs(detail.jobs, run);
-  const counts = jobCounts(jobs);
-  if (counts === null)
-    return [line(run === null ? "No checks" : "No job ran", "muted")];
-  const stats = ciText(detail, run, past, now);
-  const failing = jobs.filter((job) => job.state === "failure").map((job) => job.name);
-  return [
-    line(`CI: ${counts}`),
-    ...failing.length === 0 ? [] : [line(`Failing: ${someNames(failing)}`, "bad")],
-    ...stats === null ? [] : [line(stats, "muted")]
-  ];
+function noJobs(run) {
+  if (run === null)
+    return "No checks";
+  return pending2({ state: run.ci }) ? "No job yet" : "No job ran";
 }
+function ciView(detail, row, past, now) {
+  if (detail === null)
+    return { bar: [], ci: line("Loading…", "muted"), times: null };
+  const run = row?.run ?? null;
+  const jobs = runJobs(detail.jobs, run);
+  if (jobs.length === 0)
+    return { bar: [], ci: line(noJobs(row), "muted"), times: null };
+  const failed = jobs.some((job) => job.state === "failure");
+  return {
+    bar: barOf(jobs),
+    ci: line(jobCounts(jobs), failed ? "bad" : "plain"),
+    times: ciText(detail, run, past, now)
+  };
+}
+var timesLine = (times) => times === null ? [] : [line(times)];
 var WAITS = new Set([
   "draft",
   "review_required",
   "checks_running",
   "other"
 ]);
-function mergeLine(pr, detail, past, now) {
+function mergeTone(pr, detail) {
   const blockers = mergeBlockers(pr, detail);
-  const text = `Merge: ${mergeStatus(pr, detail, past, now)}`;
   if (blockers.length > 0)
-    return line(text, blockers.every(({ kind }) => WAITS.has(kind)) ? "wait" : "bad");
-  return line(text, pr.mergeable === "clean" ? "good" : "muted");
+    return blockers.every(({ kind }) => WAITS.has(kind)) ? "wait" : "bad";
+  return pr.mergeable === "clean" ? "good" : "muted";
 }
-function prLines(pr, detail, restack, past, now) {
+function factsText(pr, detail) {
   const comments = detail?.discussions.length ?? 0;
-  const facts = [
+  return [
     ...pr.review === "none" ? [] : [REVIEW_TEXT[pr.review]],
     ...pr.size === null ? [] : [sizeText(pr.size)],
-    ...comments === 0 ? [] : [comments === 1 ? "1 comment" : `${comments} comments`]
-  ];
-  return [
-    line(`${pr.head.branch} → ${pr.base}`, "muted"),
-    mergeLine(pr, detail, past, now),
-    ...facts.length === 0 ? [] : [line(facts.join(" · "))],
-    ...ciLines(detail, null, past, now),
-    ...restack === null ? [] : [line(`Restack: ${restack}`, "wait")]
-  ];
+    ...comments === 0 ? [] : [comments === 1 ? "1 comment" : `${comments} comments`],
+    pr.author,
+    `${pr.head.branch} → ${pr.base}`
+  ].join(" · ");
 }
-function cardView(row, pr, detail, past, now) {
+function grownView(row, pr, detail, past, now) {
   switch (row.kind) {
-    case "pr":
-      return pr === null ? null : {
-        ref: `${row.repo}${row.numberLabel}`,
-        title: row.title,
-        lines: prLines(pr, detail, row.restack, past, now)
-      };
-    case "branch":
+    case "pr": {
+      if (pr === null)
+        return null;
+      const { bar, ci, times } = ciView(detail, null, past, now);
+      const checks = times === null ? ci : { ...ci, text: `${ci.text} · ${times}` };
+      const restack = row.restack === null ? "" : ` · restack: ${row.restack}`;
+      const merge = `Merge: ${mergeStatus(pr, detail, past, now)}${restack}`;
       return {
-        ref: row.repo,
-        title: row.branch,
-        lines: ciLines(detail, null, past, now)
+        bar,
+        lines: [line(merge, mergeTone(pr, detail)), checks, line(factsText(pr, detail), "muted")]
       };
-    case "run":
-      return {
-        ref: row.repo,
-        title: row.subject,
-        lines: [
-          line(`${row.workflow} · ${row.event.replaceAll("_", " ")}`, "muted"),
-          ...ciLines(detail, row.run, past, now)
-        ]
-      };
+    }
+    case "branch": {
+      const { bar, ci, times } = ciView(detail, null, past, now);
+      return { bar, lines: [ci, ...timesLine(times), line(row.repo, "muted")] };
+    }
+    case "run": {
+      const { bar, ci, times } = ciView(detail, row, past, now);
+      const from = line(`${row.event.replaceAll("_", " ")} · ${row.repo}`, "muted");
+      return { bar, lines: [ci, ...timesLine(times), from] };
+    }
     case "inbox":
       return {
-        ref: row.repo,
-        title: row.title,
-        lines: [line(row.reason.replaceAll("_", " "), "muted")]
+        bar: [],
+        lines: [line(row.reason.replaceAll("_", " ")), line(row.repo, "muted")]
       };
     default:
       throw new Error("unknown row");
@@ -8099,6 +8114,7 @@ function runsView({ accounts, hidden, spaces, filter, now }, runsOf, pastOf) {
           url: run.url,
           age: age(movedAt(run), now),
           time: runTime(run, pastOf(account), now),
+          progress: runProgress(run, pastOf(account), now),
           spaces: chipsOf(known, on)
         }
       });
@@ -11941,10 +11957,11 @@ function parseCache(text) {
   return { listing, details, logs };
 }
 function utf8Bytes(text) {
-  let bytes = 0;
-  for (const char of text) {
+  const wide = text.replaceAll(/[\0-\u007F]+/g, "");
+  let bytes = text.length - wide.length;
+  for (const char of wide) {
     const code = char.codePointAt(0) ?? 0;
-    bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+    bytes += code < 2048 ? 2 : code < 65536 ? 3 : 4;
   }
   return bytes;
 }
@@ -12307,14 +12324,15 @@ var help = (keys, t) => v_flex3().id("forge-help").flex_1().min_h(0).overflow_y_
 
 // src/ui/list.ts
 import { div as div6 } from "gpui-kit";
-import { h_flex as h_flex4, v_flex as v_flex5 } from "gpui-base";
+import { h_flex as h_flex5, v_flex as v_flex5 } from "gpui-base";
 
-// src/ui/card.ts
+// src/ui/grown.ts
 import { div as div5 } from "gpui-kit";
-import { HoverCard, v_flex as v_flex4 } from "gpui-base";
-var OPEN_DELAY = 300;
-var CLOSE_DELAY = 100;
-var WIDTH = 380;
+import { h_flex as h_flex4, v_flex as v_flex4 } from "gpui-base";
+var BAR_HEIGHT = 4;
+var LINE_HEIGHT = 17;
+var GAP = 4;
+var GROWN_PART = BAR_HEIGHT + GAP + GROWN_LINES * LINE_HEIGHT;
 function toneColor(tone, t) {
   switch (tone) {
     case "plain":
@@ -12331,15 +12349,22 @@ function toneColor(tone, t) {
       throw new Error("unknown tone");
   }
 }
-var card = (view, t) => v_flex4().w(WIDTH).p(12).gap(5).rounded(8).border_1().border_color(t.border).bg(t.surface).shadow_lg().text_size(12).text_color(t.surface_foreground).child(div5().text_size(11).text_color(t.muted_foreground).child(view.ref)).child(div5().text_size(13).font_semibold().child(view.title)).children(view.lines.map((line) => div5().text_color(toneColor(line.tone, t)).child(line.text)));
-var withCard = (id, row, view, change, t) => HoverCard.new(`card:${id}`).anchor("left_center").open_delay(OPEN_DELAY).close_delay(CLOSE_DELAY).on_open_change(change).trigger(row).content(view === null ? div5() : card(view, t));
+var track = (t) => div5().h_full().bg(t.muted_foreground).opacity(0.25);
+var jobsBar = (bar, t) => h_flex4().flex_none().w_full().h(BAR_HEIGHT).gap(1).rounded_full().overflow_hidden().when(bar.length === 0, (el) => el.child(track(t).w_full())).children(bar.map(({ state, count }) => div5().h_full().flex_basis(0).flex_grow(count).min_w(3).bg(ciMark(state, t).color)));
+var grownPart = (view, t) => v_flex4().w_full().min_w(0).child(jobsBar(view.bar, t)).child(div5().flex_none().h(GAP)).children(view.lines.map((line) => div5().flex_none().h(LINE_HEIGHT).line_height(`${LINE_HEIGHT}px`).text_size(11.5).truncate().text_color(toneColor(line.tone, t)).child(line.text)));
+var progressBar = (share, t) => h_flex4().w_full().h(3).rounded_full().overflow_hidden().child(div5().flex_none().h_full().w(`${Math.round(share * 100)}%`).bg(AMBER)).child(track(t).flex_1());
 
 // src/ui/list.ts
 var STACK_INDENT = 14;
 var FOLD_WIDTH = 12;
 var ROW_HEIGHT = 30;
+var RUN_HEIGHT = 46;
+var LINE = 18;
+var GROW_MS = 110;
+var GAP2 = 8;
+var BADGE = 16;
 function chip2(account, pick, t) {
-  const base = h_flex4().id(`account:${account.id}`).cursor_pointer().on_click((event, cx) => pick(account.id, event.modifiers.platform || event.modifiers.control, cx)).opacity(account.hidden ? 0.4 : 1).gap(4).px(6).h(20).items_center().rounded(5).border_1().max_w_full().overflow_hidden().border_color(t.border).text_size(11);
+  const base = h_flex5().id(`account:${account.id}`).cursor_pointer().on_click((event, cx) => pick(account.id, event.modifiers.platform || event.modifiers.control, cx)).opacity(account.hidden ? 0.4 : 1).gap(4).px(6).h(20).items_center().rounded(5).border_1().max_w_full().overflow_hidden().border_color(t.border).text_size(11);
   switch (account.status) {
     case "loading":
       return base.text_color(t.muted_foreground).child(`${account.id} …`);
@@ -12354,7 +12379,7 @@ function chip2(account, pick, t) {
   }
 }
 function chips(accounts, pick, t) {
-  return h_flex4().gap(6).flex_wrap().children(accounts.map((account) => chip2(account, pick, t)));
+  return h_flex5().gap(6).flex_wrap().children(accounts.map((account) => chip2(account, pick, t)));
 }
 var tag = (text, color) => div6().flex_none().text_size(11).text_color(color).child(text);
 function ciCell(state, t) {
@@ -12379,44 +12404,68 @@ function stackCell(stack, fold, t) {
     }).child(stack.fold.folded ? "▸" : "▾")
   ];
 }
-function prRow(row, { space: show, fold }, t) {
+var ageCell = (age, t) => div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(age);
+function title(text, color, grown) {
+  const cell = div6().flex_1().min_w(0).text_color(color).child(text);
+  return grown ? cell.whitespace_normal().max_h(LINE * 2).overflow_hidden() : cell.truncate();
+}
+var repoCell = (path, narrow, t) => div6().min_w(0).truncate().text_size(12).text_color(t.muted_foreground).child(narrow ? path.slice(path.lastIndexOf("/") + 1) : path);
+var prTags = (row, t) => [
+  ...row.conflicts ? [tag("conflicts", t.destructive)] : [],
+  ...row.review === "changes_requested" ? [tag("changes", t.destructive)] : [],
+  ...row.restack === null ? [] : [tag("restack", AMBER)],
+  ...row.review === "approved" ? [tag("approved", GREEN)] : [],
+  ...row.autoMerge ? [tag("auto-merge", GREEN)] : []
+];
+function prRow(row, grown, handlers, t) {
+  const { space: show, fold, narrow } = handlers;
   const { stack } = row;
   const hidden = stack?.fold?.hidden ?? 0;
-  return h_flex4().gap(8).child(ciCell(row.ci, t)).children(stackCell(stack, fold, t)).child(h_flex4().min_w(0).text_size(12).text_color(t.muted_foreground).child(div6().min_w(0).truncate().child(row.repo)).child(div6().flex_none().child(row.numberLabel))).children(stack === null ? [] : [tag(stack.position, t.muted_foreground)]).child(div6().flex_1().min_w(140).truncate().text_color(row.draft ? t.muted_foreground : t.foreground).when(row.actionable, (el) => el.font_semibold()).child(row.draft ? `[draft] ${row.title}` : row.title)).when(row.review === "approved", (el) => el.child(tag("approved", GREEN))).when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive))).when(row.autoMerge, (el) => el.child(tag("auto-merge", GREEN))).when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive))).when(row.restack !== null, (el) => el.child(tag("restack", AMBER))).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).children(row.lines === null ? [] : [tag(row.lines, t.muted_foreground)]).child(tag(row.author, t.muted_foreground)).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+  const tags = prTags(row, t).slice(0, narrow ? grown ? 0 : 1 : undefined);
+  return h_flex5().items_start().gap(GAP2).child(ciCell(row.ci, t)).children(stackCell(stack, fold, t)).child(h_flex5().min_w(0).child(repoCell(row.repo, narrow, t)).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.numberLabel))).children(stack === null ? [] : [tag(stack.position, t.muted_foreground)]).child(title(row.draft ? `[draft] ${row.title}` : row.title, row.draft ? t.muted_foreground : t.foreground, grown).min_w(140).when(row.actionable, (el) => el.font_semibold())).children(tags).when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground))).when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary))).children(spaceChips(row.spaces, show, t)).children(row.lines === null || narrow ? [] : [tag(row.lines, t.muted_foreground)]).children(narrow ? [] : [tag(row.author, t.muted_foreground)]).child(ageCell(row.age, t));
 }
-function branchRow(row, show, t) {
-  return h_flex4().gap(8).child(ciCell(row.ci, t)).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div6().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch)).children(spaceChips(row.spaces, show, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
+var branchRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(ciCell(row.ci, t)).child(repoCell(row.repo, handlers.narrow, t)).child(title(row.branch, t.foreground, grown)).children(spaceChips(row.spaces, handlers.space, t)).child(tag(row.ci ?? "no CI", t.muted_foreground));
+var inboxRow = (row, grown, { narrow }, t) => h_flex5().items_start().gap(GAP2).child(repoCell(row.repo, narrow, t)).child(title(row.title, t.foreground, grown).min_w(140)).children(narrow ? [] : [tag(row.reason.replaceAll("_", " "), t.muted_foreground)]).child(ageCell(row.age, t));
+function badge(state, t) {
+  const { glyph, color } = ciMark(state, t);
+  return div6().flex_none().w(BADGE).h(BADGE).mt(1).flex().items_center().justify_center().rounded_full().bg(color).text_size(10).font_semibold().text_color(t.background).child(glyph);
 }
-function inboxRow(row, t) {
-  return h_flex4().gap(8).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div6().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title)).child(tag(row.reason.replaceAll("_", " "), t.muted_foreground)).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
-}
-function runRow(row, show, t) {
-  return h_flex4().gap(8).child(ciCell(row.ci, t)).child(div6().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo)).child(div6().flex_none().max_w(160).truncate().text_color(t.foreground).child(row.workflow)).child(div6().flex_1().min_w(0).truncate().text_color(t.muted_foreground).child(row.subject)).children(spaceChips(row.spaces, show, t)).children(row.time === null ? [] : [div6().flex_none().text_size(11).text_color(t.muted_foreground).child(row.time)]).child(div6().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
-}
-function content(item, handlers, t) {
+var runRow = (row, grown, handlers, t) => h_flex5().items_start().gap(GAP2).child(badge(row.ci, t)).child(v_flex5().flex_1().min_w(0).child(h_flex5().gap(GAP2).child(title(row.workflow, t.foreground, false).font_semibold()).children(spaceChips(row.spaces, handlers.space, t)).children(row.time === null ? [] : [tag(row.time, t.muted_foreground)]).child(ageCell(row.age, t))).child(h_flex5().items_start().gap(6).child(repoCell(row.repo, handlers.narrow, t)).child(title(row.subject, t.muted_foreground, grown).min_w(140).text_size(12))).children(row.progress === null || grown ? [] : [progressBar(row.progress, t)]));
+function content(item, grown, handlers, t) {
   switch (item.kind) {
     case "pr":
-      return prRow(item, handlers, t);
+      return prRow(item, grown, handlers, t);
     case "branch":
-      return branchRow(item, handlers.space, t);
+      return branchRow(item, grown, handlers, t);
     case "inbox":
-      return inboxRow(item, t);
+      return inboxRow(item, grown, handlers, t);
     case "run":
-      return runRow(item, handlers.space, t);
+      return runRow(item, grown, handlers, t);
     default:
       throw new Error("unknown row");
   }
 }
 function rowElement(item, handlers, t) {
-  const { selected, click, card, hover } = handlers;
-  const row = div6().id(item.id).h(ROW_HEIGHT).flex().items_center().px(10).mx(4).rounded(6).text_size(13).cursor_pointer().when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_click((_event, cx) => click(item, cx)).child(content(item, handlers, t).w_full());
-  return withCard(item.id, row, card?.row === item.id ? card.view : null, (open, cx) => hover(item, open, cx), t);
+  const { selected, click, over } = handlers;
+  const view = handlers.grown?.row === item.id ? handlers.grown.view : null;
+  const rest = item.kind === "run" ? RUN_HEIGHT : ROW_HEIGHT;
+  const top = item.kind === "run" ? 3 : (ROW_HEIGHT - LINE) / 2;
+  return v_flex5().id(item.id).flex_none().h(view === null ? rest : rest + LINE + GROWN_PART).transition("height", { duration: GROW_MS, easing: "ease-out" }).overflow_hidden().pt(top).px(10).mx(4).rounded(6).text_size(13).line_height(`${LINE}px`).cursor_pointer().when(view !== null, (el) => el.bg(t.secondary)).when(item.id === selected?.id, (el) => el.bg(t.selection)).hover((style) => style.bg(t.secondary)).on_hover((hovered, cx) => over(item, hovered, cx)).on_click((_event, cx) => click(item, cx)).child(content(item, view !== null, handlers, t).w_full().flex_none()).children(view === null ? [] : [
+    div6().w_full().pt(4).pl(item.kind === "run" ? BADGE + GAP2 : 0).child(grownPart(view, t))
+  ]);
 }
+var sectionColor = (id, t) => {
+  if (id === "failed")
+    return t.destructive;
+  if (id === "running" || id === "waiting")
+    return AMBER;
+  return id === "passed" ? GREEN : t.muted_foreground;
+};
 function sections(view, handlers, t) {
   const children = view.notes.map((note) => div6().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(note));
   let selectedChild = -1;
   for (const section of view.sections) {
-    children.push(h_flex4().px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(t.muted_foreground).child(section.title).child(String(section.rows.length)));
+    children.push(h_flex5().px(14).pt(10).pb(4).gap(6).text_size(11).font_semibold().text_color(sectionColor(section.id, t)).child(section.title).child(String(section.rows.length)));
     if (section.rows.length === 0 && section.note !== null) {
       children.push(div6().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(section.note));
     }
@@ -12434,7 +12483,7 @@ function sections(view, handlers, t) {
 
 // src/ui/log.ts
 import { div as div7 } from "gpui-kit";
-import { h_flex as h_flex5, v_flex as v_flex6 } from "gpui-base";
+import { h_flex as h_flex6, v_flex as v_flex6 } from "gpui-base";
 function toneColor2(tone, t) {
   switch (tone) {
     case "error":
@@ -12454,7 +12503,7 @@ function body(view, handlers, keys, t) {
     case "loading":
       return div7().p(12).text_size(12).text_color(t.muted_foreground).child("Reading the log…");
     case "browser":
-      return v_flex6().p(12).gap(8).text_size(12).child(div7().text_color(t.muted_foreground).child(view.message === null ? "The forge serves no log for this job." : `The log could not be read: ${view.message}`)).child(h_flex5().child(button("forge-log-browser", withKey("Open in browser", keys, "browser"), (cx) => handlers.open(view.url, cx), t)));
+      return v_flex6().p(12).gap(8).text_size(12).child(div7().text_color(t.muted_foreground).child(view.message === null ? "The forge serves no log for this job." : `The log could not be read: ${view.message}`)).child(h_flex6().child(button("forge-log-browser", withKey("Open in browser", keys, "browser"), (cx) => handlers.open(view.url, cx), t)));
     case "text":
       return v_flex6().id("forge-log-lines").flex_1().min_h(0).overflow_y_scroll().track_scroll(handlers.scroll).p(12).font_family(t.typography.mono).text_size(11.5).children(view.lines.map((line) => div7().text_color(toneColor2(line.tone, t)).when(line.tone === "group", (el) => el.font_semibold()).child(line.text === "" ? " " : line.text)));
     default:
@@ -12463,14 +12512,14 @@ function body(view, handlers, keys, t) {
 }
 function log3(job, view, handlers, actions, status, keys, t) {
   const mark = ciMark(job.state, t);
-  return v_flex6().flex_1().min_h(0).child(h_flex5().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", withKey("← Back", keys, "back"), handlers.back, t)).child(div7().flex_none().text_color(mark.color).child(mark.glyph)).child(div7().flex_1().min_w(0).truncate().font_semibold().child(job.name)).children(view.kind === "text" ? [
+  return v_flex6().flex_1().min_h(0).child(h_flex6().p(10).gap(8).items_center().border_b(1).border_color(t.border).child(button("forge-log-back", withKey("← Back", keys, "back"), handlers.back, t)).child(div7().flex_none().text_color(mark.color).child(mark.glyph)).child(div7().flex_1().min_w(0).truncate().font_semibold().child(job.name)).children(view.kind === "text" ? [
     button("forge-log-copy", withKey("Copy", keys, "copy"), (cx) => cx.write_to_clipboard(view.copy), t)
   ] : []).children(actions === null ? [] : [actions]).child(button("forge-log-open", withKey("Open", keys, "browser"), (cx) => handlers.open(job.url, cx), t))).children(status === null ? [] : [div7().px(12).pt(8).child(status)]).child(body(view, handlers, keys, t));
 }
 
 // src/ui/screens.ts
 import { div as div8 } from "gpui-kit";
-import { Input, h_flex as h_flex6, v_flex as v_flex7 } from "gpui-base";
+import { Input, h_flex as h_flex7, v_flex as v_flex7 } from "gpui-base";
 var EXAMPLE = JSON.stringify({
   accounts: [
     { id: "gh", forge: "github", host: "github.com", token_command: ["gh", "auth", "token"] }
@@ -12494,10 +12543,13 @@ var TABS = [
   ["prs", "PRs"],
   ["runs", "Actions"]
 ];
-var tabs = (shown, pick, t) => h_flex6().flex_none().gap(2).children(TABS.map(([tab, label]) => div8().id(`tab:${tab}`).px(8).h(20).flex().items_center().rounded(5).text_size(12).cursor_pointer().text_color(tab === shown ? t.foreground : t.muted_foreground).when(tab === shown, (el) => el.bg(t.secondary).font_semibold()).on_click((_event, cx) => pick(tab, cx)).child(label)));
-var header = (tab, pickTab, accounts, pick, fetches, t) => h_flex6().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(tabs(tab, pickTab, t)).child(chips(accounts, pick, t)).child(div8().flex_1()).children(fetches === null ? [] : [div8().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)]);
-var listColumn = (filter, typing, scroll, rows, t) => v_flex7().flex_1().min_w(0).h_full().child(h_flex6().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(typing ? t.ring : t.border).child(Input.new(filter).flex_1().h_full().text_size(12.5))).child(v_flex7().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(scroll).pb(8).children(rows));
-var besides = (list, pane, paneFocused, t) => h_flex6().flex_1().min_h(0).child(list).child(div8().w(380).flex_none().h_full().border_l(1).border_color(paneFocused ? t.ring : t.border).child(pane));
+var tabs = (shown, pick, t) => h_flex7().flex_none().gap(2).children(TABS.map(([tab, label]) => div8().id(`tab:${tab}`).px(8).h(20).flex().items_center().rounded(5).text_size(12).cursor_pointer().text_color(tab === shown ? t.foreground : t.muted_foreground).when(tab === shown, (el) => el.bg(t.secondary).font_semibold()).on_click((_event, cx) => pick(tab, cx)).child(label)));
+var header = (tab, pickTab, accounts, pick, fetches, t) => h_flex7().p(10).gap(10).items_center().border_b(1).border_color(t.border).child(tabs(tab, pickTab, t)).child(chips(accounts, pick, t).flex_1().min_w(0)).children(fetches === null ? [] : [div8().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)]);
+var listColumn = (filter, typing, scroll, rows, leave, t) => v_flex7().flex_1().min_w(0).h_full().child(h_flex7().mx(10).my(8).h(30).px(8).items_center().rounded(6).border_1().border_color(typing ? t.ring : t.border).child(Input.new(filter).flex_1().h_full().text_size(12.5))).child(v_flex7().id("forge-rows").flex_1().min_h(0).overflow_y_scroll().track_scroll(scroll).on_hover((hovered, cx) => {
+  if (!hovered)
+    leave(cx);
+}).pb(8).children(rows));
+var besides = (list, pane, paneFocused, t) => h_flex7().flex_1().min_h(0).child(list).child(div8().w(380).flex_none().h_full().border_l(1).border_color(paneFocused ? t.ring : t.border).child(pane));
 
 // src/writes.ts
 import { run as run2 } from "herdr";
@@ -12604,6 +12656,7 @@ class Writes {
 var NARROW = 520;
 var REDRAW_MS = 30000;
 var DETAIL_DELAY = 200;
+var REST_MS = 80;
 var REPEATS = new Set(["move", "cursor", "menu"]);
 var findJob = (view, id) => jobOrder(view).find((job) => job.id === id) ?? null;
 var zoom = () => {
@@ -12637,7 +12690,8 @@ class Forge extends View {
   source = null;
   sourceAt = 0;
   nearby = [];
-  hovered = null;
+  over = null;
+  grown = null;
   listed = null;
   scrolledLog = null;
   scrolledTo = null;
@@ -12793,7 +12847,7 @@ class Forge extends View {
       const runs = state === null ? null : shownValue(state);
       return (runs ?? []).filter(pending2).map(({ workflowId }) => ({ account, workflowId }));
     });
-    const opened = [this.source, this.hovered?.source ?? null].flatMap((source) => {
+    const opened = [this.source, this.grown?.source ?? null].flatMap((source) => {
       const fetched = this.detailOf(source);
       if (source === null || fetched === null)
         return [];
@@ -12812,9 +12866,9 @@ class Forge extends View {
     if (source !== null && force)
       loader.refresh(source.key);
     const settled = source !== null && now - this.sourceAt >= DETAIL_DELAY;
-    const hovered = this.hovered?.source ?? null;
+    const grown = this.grown?.source ?? null;
     loader.poll(this, {
-      shown: [...settled ? [source] : [], ...hovered === null ? [] : [hovered]],
+      shown: [...settled ? [source] : [], ...grown === null ? [] : [grown]],
       nearby: settled ? this.nearby : [],
       log: openLog
     }, { now, maxAgeMs, visible });
@@ -12887,7 +12941,7 @@ class Forge extends View {
     this.tab = tab;
     [this.selection, this.parked] = [this.parked, this.selection];
     this.pending = null;
-    this.hovered = null;
+    this.grown = null;
     this.cursor = null;
     this.keyFocus = "list";
     this.screen = { kind: "list" };
@@ -12973,7 +13027,7 @@ class Forge extends View {
       accounts: this.listed?.view.accounts.length ?? 0,
       closes: this.overlay !== null && this.screen.kind === "list",
       keys: this.keys,
-      halfPage: Math.max(1, Math.floor(this.height / ROW_HEIGHT / 2))
+      halfPage: Math.max(1, Math.floor(this.height / (this.tab === "runs" ? RUN_HEIGHT : ROW_HEIGHT) / 2))
     };
   }
   pickAccount(view, id, one) {
@@ -13178,22 +13232,29 @@ class Forge extends View {
     const body = this.narrow() && this.screen.kind === "detail" ? pane() : this.listPane(input, view, selected, handles, t);
     return this.narrow() ? body : besides(body, pane(), this.keyFocus === "detail", t);
   }
-  hover(input, row, open, cx) {
-    if (open) {
+  hover(input, row, over, cx) {
+    if (!over) {
+      if (this.over === row.id)
+        this.over = null;
+      return;
+    }
+    this.over = row.id;
+    cx.timer.after(REST_MS, (timer) => {
+      if (this.over !== row.id || this.grown?.row === row.id)
+        return;
       const target = targetOf(input.accounts, row);
-      this.hovered = { row: row.id, source: target === null ? null : detailSource(target) };
-      this.tick(cx, false);
-    } else if (this.hovered?.row === row.id)
-      this.hovered = null;
-    cx.notify();
+      this.grown = { row: row.id, source: target === null ? null : detailSource(target) };
+      this.tick(timer, false);
+      timer.notify();
+    });
   }
-  card(input, view) {
-    const { hovered } = this;
-    const row = view.rows.find((one) => one.id === hovered?.row);
-    if (hovered === null || row === undefined)
+  grownRow(input, view) {
+    const { grown } = this;
+    const row = view.rows.find((one) => one.id === grown?.row);
+    if (grown === null || row === undefined)
       return null;
-    const { source } = hovered;
-    const shown = cardView(row, prOf(targetOf(input.accounts, row)), this.detailOf(source), this.pastOf(source), Date.now());
+    const { source } = grown;
+    const shown = grownView(row, prOf(targetOf(input.accounts, row)), this.detailOf(source), this.pastOf(source), Date.now());
     return shown === null ? null : { row: row.id, view: shown };
   }
   listPane(input, view, selected, handles, t) {
@@ -13207,14 +13268,20 @@ class Forge extends View {
       click,
       space: selectSpace,
       fold: (stack, cx) => this.fold(stack.root, stack.rootRow, view, cx),
-      card: this.card(input, view),
-      hover: (row, open, cx) => this.hover(input, row, open, cx)
+      grown: this.grownRow(input, view),
+      over: (row, over, cx) => this.hover(input, row, over, cx),
+      narrow: this.narrow()
     }, t);
     const scrollTo = selectedChild >= 0 ? selected?.id ?? null : null;
     if (scrollTo !== null && scrollTo !== this.scrolledTo)
       handles.scroll.scroll_to_item(selectedChild);
     this.scrolledTo = scrollTo;
-    return listColumn(handles.input, this.typing, handles.scroll, children, t);
+    const leave = (cx) => {
+      this.over = null;
+      this.grown = null;
+      cx.notify();
+    };
+    return listColumn(handles.input, this.typing, handles.scroll, children, leave, t);
   }
 }
 export {

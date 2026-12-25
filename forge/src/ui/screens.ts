@@ -99,20 +99,21 @@ export const header = (
     .border_b(1)
     .border_color(t.border)
     .child(tabs(tab, pickTab, t))
-    .child(chips(accounts, pick, t))
-    .child(div().flex_1())
+    // As wide as what is left, so a long error is cut instead of overflowing.
+    .child(chips(accounts, pick, t).flex_1().min_w(0))
     .children(
       fetches === null
         ? []
         : [div().text_size(11).text_color(t.muted_foreground).child(`fetches ${fetches}`)],
     );
 
-/** The filter field over the scrolling rows. */
+/** The filter field over the scrolling rows; `leave` runs when the pointer leaves those. */
 export const listColumn = (
   filter: InputState,
   typing: boolean,
   scroll: ScrollHandle,
   rows: Element[],
+  leave: (cx: Context) => void,
   t: Theme,
 ): Element =>
   v_flex()
@@ -138,6 +139,9 @@ export const listColumn = (
         .min_h(0)
         .overflow_y_scroll()
         .track_scroll(scroll)
+        .on_hover((hovered, cx) => {
+          if (!hovered) leave(cx);
+        })
         .pb(8)
         .children(rows),
     );

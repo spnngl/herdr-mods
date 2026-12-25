@@ -153,14 +153,14 @@ export function ciStats(
   };
 }
 
-/** `6 runners · waited 11m · 48m of runner time · done in 12m–29m`; `null` with nothing to say. */
+/** `done in 12m–29m · 6 runners · waited 11m · 48m of runner time`; `null` with nothing to say. */
 export function statsText({ runners, waitMs, runnerMs, tookMs, left }: CiStats): string | null {
   const parts = [
     ...(tookMs === null ? [] : [`took ${span(tookMs)}`]),
+    ...(left === null ? [] : [`done ${leftText(left)}`]),
     ...(runners === 0 ? [] : [runners === 1 ? "1 runner" : `${runners} runners`]),
     ...(waitMs === null || waitMs < MINUTE ? [] : [`waited ${span(waitMs)}`]),
     ...(runnerMs === null ? [] : [`${span(runnerMs)} of runner time`]),
-    ...(left === null ? [] : [`done ${leftText(left)}`]),
   ];
   return parts.length === 0 ? null : parts.join(" · ");
 }
@@ -217,6 +217,18 @@ export function mergeStatus(
   const left = readyLeft(pr, detail, past, now);
   const text = mergeText(pr, detail);
   return left === null ? text : `${text} · ready ${leftText(left)}`;
+}
+
+/**
+ * How far a pending run is, from 0 to 1, against the time nine in ten past
+ * runs took; `null` once it ended, or when that cannot be told.
+ */
+export function runProgress(run: Run, past: HistoryOf, now: number): number | null {
+  const left = pending(run) ? runLeft(run, past, now) : null;
+  if (left === null) return null;
+  if (left.kind === "late") return 1;
+  const elapsed = Math.max(now - Date.parse(run.createdAt), 0);
+  return elapsed / (elapsed + left.high);
 }
 
 /** How long a listed run took, or when it should be done; `null` when it cannot be told. */

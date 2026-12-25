@@ -22,6 +22,7 @@ import {
   readyLeft,
   runJobs,
   runLeft,
+  runProgress,
   runTime,
   span,
   statsText,
@@ -259,7 +260,7 @@ test("statsText leaves out what is unknown, and a wait under a minute", () => {
       runnerMs: 48 * MIN,
       left: { kind: "late" },
     }),
-  ).toBe("6 runners · waited 11m · 48m of runner time · done later than usual");
+  ).toBe("done later than usual · 6 runners · waited 11m · 48m of runner time");
   expect(statsText({ ...none, tookMs: 51 * MIN, runnerMs: 90 * MIN })).toBe(
     "took 51m · 1h 30m of runner time",
   );
@@ -318,6 +319,17 @@ const run = (state: CiState, fields: Partial<Run> = {}): Run => ({
   url: "u",
   updatedAt: ago(8),
   ...fields,
+});
+
+test("runProgress is the share of the longest usual time a pending run used", () => {
+  const history = past({ W1: minutes(30, 30, 30, 30, 40) });
+  // Created 20 minutes ago, and nine in ten took up to 40.
+  expect(runProgress(run("running"), history, NOW)).toBe(0.5);
+  expect(runProgress(run("queued", { createdAt: ago(0) }), history, NOW)).toBe(0);
+  expect(runProgress(run("queued", { createdAt: ago(-1) }), history, NOW)).toBe(0);
+  expect(runProgress(run("running", { createdAt: ago(41) }), history, NOW)).toBe(1);
+  expect(runProgress(run("success"), history, NOW)).toBeNull();
+  expect(runProgress(run("running"), NO_HISTORY, NOW)).toBeNull();
 });
 
 test("runTime is what a run took, or when it should be done", () => {

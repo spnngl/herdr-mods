@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as fc from "fast-check";
-import { cardView } from "../src/core/card";
+import { grownView } from "../src/core/grown";
 import { spaceRepos } from "../src/core/git";
 import { branchKey, prKey } from "../src/core/model";
 import type { CiState, ForgeError, Run } from "../src/core/model";
@@ -184,6 +184,7 @@ describe("runsView", () => {
         url: "https://run/1",
         age: "1h",
         time: "took 1h",
+        progress: null,
         spaces: [{ id: "s1", name: "space s1" }],
       },
       expect.objectContaining({ id: "run:gh:2", subject: "main", event: "push", spaces: [] }),
@@ -198,8 +199,8 @@ describe("runsView", () => {
       (of) => (id) => (of.id === gh.id && id === "W1" ? past : null),
     );
     expect(shown.rows).toMatchObject([
-      { run: 1, time: "done in 1h" },
-      { run: 2, time: null },
+      { run: 1, time: "done in 1h", progress: 2 / 3 },
+      { run: 2, time: null, progress: null },
     ]);
   });
 
@@ -297,7 +298,7 @@ describe("a run's row", () => {
     });
   });
 
-  test("has a card that counts its own jobs", () => {
+  test("grows to count its own jobs", () => {
     const jobs = [job(1, 1, "failure"), job(2, 1, "success"), job(3, 2, "failure")];
     const detail = {
       body: null,
@@ -307,19 +308,20 @@ describe("a run's row", () => {
       rules: null,
       changes: [],
     };
-    expect(cardView(rowOf({}), null, detail, NO_HISTORY, NOW)).toEqual({
-      ref: "org/repo",
-      title: "#1 Title 1",
+    expect(grownView(rowOf({}), null, detail, NO_HISTORY, NOW)).toEqual({
+      bar: [
+        { state: "failure", count: 1 },
+        { state: "success", count: 1 },
+      ],
       lines: [
-        { text: "w1 · pull request", tone: "muted" },
-        { text: "CI: 1 failed, 1 passed", tone: "plain" },
-        { text: "Failing: j1", tone: "bad" },
+        { text: "1 failed (j1), 1 passed", tone: "bad" },
+        { text: "pull request · org/repo", tone: "muted" },
       ],
     });
-    expect(cardView(rowOf({}), null, null, NO_HISTORY, NOW)?.lines.at(-1)?.text).toBe("Loading…");
+    expect(grownView(rowOf({}), null, null, NO_HISTORY, NOW)?.lines[0]?.text).toBe("Loading…");
     const others = { ...detail, jobs: [job(3, 2, "failure")] };
-    expect(cardView(rowOf({}), null, others, NO_HISTORY, NOW)?.lines.at(-1)?.text).toBe(
-      "No job ran",
-    );
+    expect(grownView(rowOf({}), null, others, NO_HISTORY, NOW)?.lines[0]?.text).toBe("No job ran");
+    const started = rowOf({ state: "running" });
+    expect(grownView(started, null, others, NO_HISTORY, NOW)?.lines[0]?.text).toBe("No job yet");
   });
 });

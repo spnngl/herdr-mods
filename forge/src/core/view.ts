@@ -124,6 +124,8 @@ export interface RunRow {
   readonly age: string;
   /** How long it took, or when it should be done; `null` when that cannot be told. */
   readonly time: string | null;
+  /** How far a pending run is, 0 to 1; `null` when that cannot be told. */
+  readonly progress: number | null;
   /** The spaces on the PR's branch, or that track the branch. */
   readonly spaces: readonly SpaceChip[];
 }

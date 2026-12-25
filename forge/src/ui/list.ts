@@ -10,20 +10,30 @@ import type {
   PrRow,
   Row,
   RunRow,
+  SectionView,
   SpaceChip,
   StackCell,
 } from "../core/view";
-import type { CardView } from "../core/card";
-import type { AccountId } from "../core/model";
-import { withCard } from "./card";
+import type { GrownView } from "../core/grown";
+import type { AccountId, CiState } from "../core/model";
+import { GROWN_PART, grownPart, progressBar } from "./grown";
 import { AMBER, GREEN, ciMark } from "./style";
 
 /** Indent per stack level, after the fold toggle's room. */
 const STACK_INDENT = 14;
 const FOLD_WIDTH = 12;
 
-/** A list row's height, logical px. */
+/** A row's height at rest, logical px. */
 export const ROW_HEIGHT = 30;
+/** The same for a workflow run, which takes two lines. */
+export const RUN_HEIGHT = 46;
+const LINE = 18;
+/** How long a row takes to grow, and the one before it to shrink, ms. */
+const GROW_MS = 110;
+/** Between the cells of a row. */
+const GAP = 8;
+/** The disc of a run's state. */
+const BADGE = 16;
 
 export interface ListHandlers {
   readonly selected: Row | null;
@@ -32,10 +42,12 @@ export interface ListHandlers {
   readonly space: (id: string) => void;
   /** Folds or unfolds the stack under a bottom PR. */
   readonly fold: (stack: StackCell, cx: Context) => void;
-  /** The row whose card is open, and what it shows. */
-  readonly card: { readonly row: string; readonly view: CardView } | null;
-  /** The pointer rests on a row, or left it. */
-  readonly hover: (row: Row, open: boolean, cx: Context) => void;
+  /** The row that is grown, and what it shows. */
+  readonly grown: { readonly row: string; readonly view: GrownView } | null;
+  /** The pointer came over a row, or left it. */
+  readonly over: (row: Row, over: boolean, cx: Context) => void;
+  /** A side panel: a row keeps its state, its title and one tag. */
+  readonly narrow: boolean;
 }
 
 /** Picks an account: alone, or with ⌘ or ctrl, hides or shows just it. */
@@ -146,120 +158,214 @@ function stackCell(stack: StackCell | null, fold: ListHandlers["fold"], t: Theme
   ];
 }
 
-function prRow(row: PrRow, { space: show, fold }: ListHandlers, t: Theme): Element {
+const ageCell = (age: string, t: Theme): Element =>
+  div().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(age);
+
+/** `text` on one line, or on two while its row is grown. */
+function title(text: string, color: Color, grown: boolean): Element {
+  const cell = div().flex_1().min_w(0).text_color(color).child(text);
+  return grown
+    ? cell
+        .whitespace_normal()
+        .max_h(LINE * 2)
+        .overflow_hidden()
+    : cell.truncate();
+}
+
+const repoCell = (path: string, narrow: boolean, t: Theme): Element =>
+  div()
+    .min_w(0)
+    .truncate()
+    .text_size(12)
+    .text_color(t.muted_foreground)
+    // A side panel has no room for the groups a repo is in.
+    .child(narrow ? path.slice(path.lastIndexOf("/") + 1) : path);
+
+/** What to know of a PR beside its title, what needs you first. */
+const prTags = (row: PrRow, t: Theme): Element[] => [
+  ...(row.conflicts ? [tag("conflicts", t.destructive)] : []),
+  ...(row.review === "changes_requested" ? [tag("changes", t.destructive)] : []),
+  ...(row.restack === null ? [] : [tag("restack", AMBER)]),
+  ...(row.review === "approved" ? [tag("approved", GREEN)] : []),
+  ...(row.autoMerge ? [tag("auto-merge", GREEN)] : []),
+];
+
+function prRow(row: PrRow, grown: boolean, handlers: ListHandlers, t: Theme): Element {
+  const { space: show, fold, narrow } = handlers;
   const { stack } = row;
   const hidden = stack?.fold?.hidden ?? 0;
+  // Narrow, one tag; none once grown, where the merge line says it.
+  const tags = prTags(row, t).slice(0, narrow ? (grown ? 0 : 1) : undefined);
   return h_flex()
-    .gap(8)
+    .items_start()
+    .gap(GAP)
     .child(ciCell(row.ci, t))
     .children(stackCell(stack, fold, t))
     .child(
       // The repo is cut, never the number, once the title is at its least width.
       h_flex()
         .min_w(0)
-        .text_size(12)
-        .text_color(t.muted_foreground)
-        .child(div().min_w(0).truncate().child(row.repo))
-        .child(div().flex_none().child(row.numberLabel)),
+        .child(repoCell(row.repo, narrow, t))
+        .child(
+          div().flex_none().text_size(12).text_color(t.muted_foreground).child(row.numberLabel),
+        ),
     )
     .children(stack === null ? [] : [tag(stack.position, t.muted_foreground)])
     .child(
-      div()
-        .flex_1()
+      title(
+        row.draft ? `[draft] ${row.title}` : row.title,
+        row.draft ? t.muted_foreground : t.foreground,
+        grown,
+      )
         .min_w(140)
-        .truncate()
-        .text_color(row.draft ? t.muted_foreground : t.foreground)
-        .when(row.actionable, (el) => el.font_semibold())
-        .child(row.draft ? `[draft] ${row.title}` : row.title),
+        .when(row.actionable, (el) => el.font_semibold()),
     )
-    .when(row.review === "approved", (el) => el.child(tag("approved", GREEN)))
-    .when(row.review === "changes_requested", (el) => el.child(tag("changes", t.destructive)))
-    .when(row.autoMerge, (el) => el.child(tag("auto-merge", GREEN)))
-    .when(row.conflicts, (el) => el.child(tag("conflicts", t.destructive)))
-    .when(row.restack !== null, (el) => el.child(tag("restack", AMBER)))
+    .children(tags)
     .when(hidden > 0, (el) => el.child(tag(`+${hidden}`, t.muted_foreground)))
     .when(row.unread > 0, (el) => el.child(tag(`● ${row.unread}`, t.primary)))
     .children(spaceChips(row.spaces, show, t))
-    .children(row.lines === null ? [] : [tag(row.lines, t.muted_foreground)])
-    .child(tag(row.author, t.muted_foreground))
-    .child(div().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+    .children(row.lines === null || narrow ? [] : [tag(row.lines, t.muted_foreground)])
+    .children(narrow ? [] : [tag(row.author, t.muted_foreground)])
+    .child(ageCell(row.age, t));
 }
 
-function branchRow(row: BranchRow, show: ListHandlers["space"], t: Theme): Element {
-  return h_flex()
-    .gap(8)
+const branchRow = (row: BranchRow, grown: boolean, handlers: ListHandlers, t: Theme): Element =>
+  h_flex()
+    .items_start()
+    .gap(GAP)
     .child(ciCell(row.ci, t))
-    .child(div().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo))
-    .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.branch))
-    .children(spaceChips(row.spaces, show, t))
+    .child(repoCell(row.repo, handlers.narrow, t))
+    .child(title(row.branch, t.foreground, grown))
+    .children(spaceChips(row.spaces, handlers.space, t))
     .child(tag(row.ci ?? "no CI", t.muted_foreground));
+
+const inboxRow = (row: InboxRow, grown: boolean, { narrow }: ListHandlers, t: Theme): Element =>
+  h_flex()
+    .items_start()
+    .gap(GAP)
+    .child(repoCell(row.repo, narrow, t))
+    .child(title(row.title, t.foreground, grown).min_w(140))
+    .children(narrow ? [] : [tag(row.reason.replaceAll("_", " "), t.muted_foreground)])
+    .child(ageCell(row.age, t));
+
+/** A run's state as a filled disc: seen before it is read. */
+function badge(state: CiState, t: Theme): Element {
+  const { glyph, color } = ciMark(state, t);
+  return div()
+    .flex_none()
+    .w(BADGE)
+    .h(BADGE)
+    .mt(1)
+    .flex()
+    .items_center()
+    .justify_center()
+    .rounded_full()
+    .bg(color)
+    .text_size(10)
+    .font_semibold()
+    .text_color(t.background)
+    .child(glyph);
 }
 
-function inboxRow(row: InboxRow, t: Theme): Element {
-  return h_flex()
-    .gap(8)
-    .child(div().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo))
-    .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.title))
-    .child(tag(row.reason.replaceAll("_", " "), t.muted_foreground))
-    .child(div().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
-}
+/** The workflow and its time, over what it ran on; how far it is, under them. */
+const runRow = (row: RunRow, grown: boolean, handlers: ListHandlers, t: Theme): Element =>
+  h_flex()
+    .items_start()
+    .gap(GAP)
+    .child(badge(row.ci, t))
+    .child(
+      v_flex()
+        .flex_1()
+        .min_w(0)
+        .child(
+          h_flex()
+            .gap(GAP)
+            .child(title(row.workflow, t.foreground, false).font_semibold())
+            .children(spaceChips(row.spaces, handlers.space, t))
+            .children(row.time === null ? [] : [tag(row.time, t.muted_foreground)])
+            .child(ageCell(row.age, t)),
+        )
+        .child(
+          h_flex()
+            .items_start()
+            .gap(6)
+            .child(repoCell(row.repo, handlers.narrow, t))
+            .child(title(row.subject, t.muted_foreground, grown).min_w(140).text_size(12)),
+        )
+        .children(row.progress === null || grown ? [] : [progressBar(row.progress, t)]),
+    );
 
-function runRow(row: RunRow, show: ListHandlers["space"], t: Theme): Element {
-  return h_flex()
-    .gap(8)
-    .child(ciCell(row.ci, t))
-    .child(div().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo))
-    .child(div().flex_none().max_w(160).truncate().text_color(t.foreground).child(row.workflow))
-    .child(div().flex_1().min_w(0).truncate().text_color(t.muted_foreground).child(row.subject))
-    .children(spaceChips(row.spaces, show, t))
-    .children(
-      row.time === null
-        ? []
-        : [div().flex_none().text_size(11).text_color(t.muted_foreground).child(row.time)],
-    )
-    .child(div().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
-}
-
-function content(item: Row, handlers: ListHandlers, t: Theme): Element {
+function content(item: Row, grown: boolean, handlers: ListHandlers, t: Theme): Element {
   switch (item.kind) {
     case "pr":
-      return prRow(item, handlers, t);
+      return prRow(item, grown, handlers, t);
     case "branch":
-      return branchRow(item, handlers.space, t);
+      return branchRow(item, grown, handlers, t);
     case "inbox":
-      return inboxRow(item, t);
+      return inboxRow(item, grown, handlers, t);
     case "run":
-      return runRow(item, handlers.space, t);
+      return runRow(item, grown, handlers, t);
     default:
       item satisfies never;
       throw new Error("unknown row");
   }
 }
 
+/**
+ * A row. All the rows of a list grow by the same height, at the same speed:
+ * as one shrinks and the next grows, that one stays under the pointer.
+ */
 function rowElement(item: Row, handlers: ListHandlers, t: Theme): Element {
-  const { selected, click, card, hover } = handlers;
-  const row = div()
-    .id(item.id)
-    .h(ROW_HEIGHT)
-    .flex()
-    .items_center()
-    .px(10)
-    .mx(4)
-    .rounded(6)
-    .text_size(13)
-    .cursor_pointer()
-    .when(item.id === selected?.id, (el) => el.bg(t.selection))
-    .hover((style) => style.bg(t.secondary))
-    .on_click((_event, cx) => click(item, cx))
-    .child(content(item, handlers, t).w_full());
-  return withCard(
-    item.id,
-    row,
-    card?.row === item.id ? card.view : null,
-    (open, cx) => hover(item, open, cx),
-    t,
+  const { selected, click, over } = handlers;
+  const view = handlers.grown?.row === item.id ? handlers.grown.view : null;
+  const rest = item.kind === "run" ? RUN_HEIGHT : ROW_HEIGHT;
+  // A row at rest is centered; growing must not move its first line.
+  const top = item.kind === "run" ? 3 : (ROW_HEIGHT - LINE) / 2;
+  return (
+    v_flex()
+      .id(item.id)
+      .flex_none()
+      // Room for the title's second line, then the part under it.
+      .h(view === null ? rest : rest + LINE + GROWN_PART)
+      .transition("height", { duration: GROW_MS, easing: "ease-out" })
+      .overflow_hidden()
+      .pt(top)
+      .px(10)
+      .mx(4)
+      .rounded(6)
+      .text_size(13)
+      .line_height(`${LINE}px`)
+      .cursor_pointer()
+      .when(view !== null, (el) => el.bg(t.secondary))
+      .when(item.id === selected?.id, (el) => el.bg(t.selection))
+      .hover((style) => style.bg(t.secondary))
+      .on_hover((hovered, cx) => over(item, hovered, cx))
+      .on_click((_event, cx) => click(item, cx))
+      .child(
+        content(item, view !== null, handlers, t)
+          .w_full()
+          .flex_none(),
+      )
+      .children(
+        view === null
+          ? []
+          : [
+              div()
+                .w_full()
+                .pt(4)
+                .pl(item.kind === "run" ? BADGE + GAP : 0)
+                .child(grownPart(view, t)),
+            ],
+      )
   );
 }
+
+/** The Actions tab's sections have the color of their runs. */
+const sectionColor = (id: SectionView["id"], t: Theme): Color => {
+  if (id === "failed") return t.destructive;
+  if (id === "running" || id === "waiting") return AMBER;
+  return id === "passed" ? GREEN : t.muted_foreground;
+};
 
 /**
  * The sections and their rows, all direct children of one scroll area, and
@@ -283,7 +389,7 @@ export function sections(
         .gap(6)
         .text_size(11)
         .font_semibold()
-        .text_color(t.muted_foreground)
+        .text_color(sectionColor(section.id, t))
         .child(section.title)
         .child(String(section.rows.length)),
     );
