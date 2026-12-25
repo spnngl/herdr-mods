@@ -36,21 +36,29 @@ secondary text 11–12 px in the muted foreground.
   root has `▾`/`▸`.
 - **A pipeline row:** CI glyph, repo, branch, its state. **An inbox row:**
   repo, title, reason (`review requested`, `mention`, `pull`), age.
+- **Below 520 px** a PR row keeps the last part of the repo's path, one tag,
+  and no diff or author: the grown row has them.
 - **The Actions tab** lists workflow runs, GitHub only for now, in sections
-  that hide when empty: Failed, Running, Waiting, Canceled, Passed, Skipped,
-  newest first. A row: CI glyph, repo, workflow, `#12 title` or the branch,
-  age. Only the latest run of each workflow and event on the head of a listed
+  that hide when empty: Failed (title in destructive), Running and Waiting
+  (amber), Canceled, Passed (green), Skipped, newest first. A row is 46 px, on
+  two lines: a 16 px disc in the state's color with its glyph, the workflow in
+  semibold, `took 51m` or `done in 12m–29m`, the age; then, muted, the repo
+  and `#12 title` or the branch. A pending run has a 3 px amber bar under
+  them, filled to its share of the time nine in ten past runs took. Only the latest run of each workflow and event on the head of a listed
   PR or of a Pipelines branch. Its detail is its PR's, with that run's checks
-  only. Lines over the sections say which accounts have no runs, and why. A
-  row also says `took 51m`, or `done in 12m–29m` while it is pending.
-- **A card** opens right of a row, over the detail, once the pointer rests
-  300 ms on it: ref, whole title, `head → base`, `Merge:` what blocks it
-  (green ready, amber waiting, red for you to fix), review, `+51 −11, 4
-  files`, comments, checks by state, the failing ones by name. `Loading…`
-  until the detail is there. A pipeline shows its checks, an inbox row its
-  whole title and reason, a run its workflow, event and own checks.
-- **CI times**, GitHub only for now, in the card and the detail: `6 runners ·
-  waited 11m · 48m of runner time · done in 12m–29m`, and `took 51m` once all
+  only. Lines over the sections say which accounts have no runs, and why.
+- **A row grows in place** once the pointer rests 80 ms on it, in 110 ms: its
+  title takes two lines, then a 4 px bar has a part per check state, as wide
+  as its count, over at most three lines of 11.5 px. A PR: `Merge:` what
+  blocks it (green ready, amber waiting, red for you to fix); `1 failed
+  (lint), 6 running` and the CI times; review, `+51 −11, 4 files`, comments,
+  author, `head → base`. A pipeline or a run: its own checks, the CI times,
+  where it comes from. An inbox row: reason, repo. `Loading…` until the detail
+  is there. All rows of a list grow by the same height, and one stays grown
+  until another is or the pointer leaves the list, so the row under the
+  pointer never slides away.
+- **CI times**, GitHub only for now, in the grown row and the detail: `done in
+  12m–29m · 6 runners · waited 11m · 48m of runner time`, and `took 51m` once all
   ended. `Merge:` adds `ready in 12m–29m` when only required checks keep it.
   An estimate is always a range, from half to nine in ten of the workflow's
   past runs; `later than usual` past that, nothing under five past runs.

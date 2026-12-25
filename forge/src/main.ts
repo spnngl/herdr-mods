@@ -14,7 +14,7 @@ import {
   window,
 } from "herdr";
 import { disarm, unexpired } from "./core/actions";
-import { cardView } from "./core/card";
+import { grownView } from "./core/grown";
 import { NO_HISTORY, pending, pendingRuns } from "./core/stats";
 import type { HistoryOf } from "./core/stats";
 import { shownValue } from "./core/store";
@@ -50,7 +50,7 @@ import { spacesSignature } from "./host/spaces";
 import { composer } from "./ui/actions";
 import { detail } from "./ui/detail";
 import { help } from "./ui/help";
-import { ROW_HEIGHT, sections } from "./ui/list";
+import { ROW_HEIGHT, RUN_HEIGHT, sections } from "./ui/list";
 import type { ListHandlers } from "./ui/list";
 import { log } from "./ui/log";
 import { besides, configScreen, header, listColumn, message } from "./ui/screens";
@@ -63,6 +63,8 @@ const NARROW = 520;
 const REDRAW_MS = 30_000;
 /** Fetch a detail once its row stays selected this long: holding a key fetches nothing. */
 const DETAIL_DELAY = 200;
+/** Rest the pointer this long on a row before it grows, ms: a sweep grows none. */
+const REST_MS = 80;
 /** What a held key may repeat: moves, never a write. */
 const REPEATS: ReadonlySet<KeyCommand["kind"]> = new Set(["move", "cursor", "menu"]);
 
@@ -125,8 +127,10 @@ export default class Forge extends View {
   private sourceAt = 0;
   /** The details of the rows around the selection, as last rendered. */
   private nearby: readonly DetailSource[] = [];
-  /** The row whose card is open, and its detail source. */
-  private hovered: { readonly row: string; readonly source: DetailSource | null } | null = null;
+  /** The row the pointer is on. */
+  private over: string | null = null;
+  /** The row that is grown, and its detail source. */
+  private grown: { readonly row: string; readonly source: DetailSource | null } | null = null;
   /** The list as last built, and what from: a key press or a move does not build it again. */
   private listed: {
     readonly from: string;
@@ -318,7 +322,7 @@ export default class Forge extends View {
             const runs = state === null ? null : shownValue(state);
             return (runs ?? []).filter(pending).map(({ workflowId }) => ({ account, workflowId }));
           });
-    const opened = [this.source, this.hovered?.source ?? null].flatMap((source) => {
+    const opened = [this.source, this.grown?.source ?? null].flatMap((source) => {
       const fetched = this.detailOf(source);
       if (source === null || fetched === null) return [];
       return pendingRuns(fetched).map(({ workflowId }) => ({
@@ -339,11 +343,11 @@ export default class Forge extends View {
     const { loader, source, openLog } = this;
     if (source !== null && force) loader.refresh(source.key);
     const settled = source !== null && now - this.sourceAt >= DETAIL_DELAY;
-    const hovered = this.hovered?.source ?? null;
+    const grown = this.grown?.source ?? null;
     loader.poll(
       this,
       {
-        shown: [...(settled ? [source] : []), ...(hovered === null ? [] : [hovered])],
+        shown: [...(settled ? [source] : []), ...(grown === null ? [] : [grown])],
         nearby: settled ? this.nearby : [],
         log: openLog,
       },
@@ -430,7 +434,7 @@ export default class Forge extends View {
     this.tab = tab;
     [this.selection, this.parked] = [this.parked, this.selection];
     this.pending = null;
-    this.hovered = null;
+    this.grown = null;
     this.cursor = null;
     this.keyFocus = "list";
     this.screen = { kind: "list" };
@@ -523,7 +527,10 @@ export default class Forge extends View {
       accounts: this.listed?.view.accounts.length ?? 0,
       closes: this.overlay !== null && this.screen.kind === "list",
       keys: this.keys,
-      halfPage: Math.max(1, Math.floor(this.height / ROW_HEIGHT / 2)),
+      halfPage: Math.max(
+        1,
+        Math.floor(this.height / (this.tab === "runs" ? RUN_HEIGHT : ROW_HEIGHT) / 2),
+      ),
     };
   }
 
@@ -801,23 +808,33 @@ export default class Forge extends View {
     return this.narrow() ? body : besides(body, pane(), this.keyFocus === "detail", t);
   }
 
-  /** Opens or closes a row's card, and fetches what it shows. */
-  private hover(input: ListInput, row: Row, open: boolean, cx: Context): void {
-    if (open) {
+  /**
+   * Grows a row once the pointer rests on it, and fetches what it shows. It
+   * stays grown until another one is, or the pointer leaves the list: a row
+   * shrinking alone would pull the next ones away from the pointer.
+   */
+  private hover(input: ListInput, row: Row, over: boolean, cx: Context): void {
+    if (!over) {
+      if (this.over === row.id) this.over = null;
+      return;
+    }
+    this.over = row.id;
+    cx.timer.after(REST_MS, (timer) => {
+      if (this.over !== row.id || this.grown?.row === row.id) return;
       const target = targetOf(input.accounts, row);
-      this.hovered = { row: row.id, source: target === null ? null : detailSource(target) };
-      this.tick(cx, false);
-    } else if (this.hovered?.row === row.id) this.hovered = null;
-    cx.notify();
+      this.grown = { row: row.id, source: target === null ? null : detailSource(target) };
+      this.tick(timer, false);
+      timer.notify();
+    });
   }
 
-  /** The open card, from the row as listed now. */
-  private card(input: ListInput, view: ListView): ListHandlers["card"] {
-    const { hovered } = this;
-    const row = view.rows.find((one) => one.id === hovered?.row);
-    if (hovered === null || row === undefined) return null;
-    const { source } = hovered;
-    const shown = cardView(
+  /** The grown row, as listed now. */
+  private grownRow(input: ListInput, view: ListView): ListHandlers["grown"] {
+    const { grown } = this;
+    const row = view.rows.find((one) => one.id === grown?.row);
+    if (grown === null || row === undefined) return null;
+    const { source } = grown;
+    const shown = grownView(
       row,
       prOf(targetOf(input.accounts, row)),
       this.detailOf(source),
@@ -846,8 +863,9 @@ export default class Forge extends View {
         click,
         space: selectSpace,
         fold: (stack, cx) => this.fold(stack.root, stack.rootRow, view, cx),
-        card: this.card(input, view),
-        hover: (row, open, cx) => this.hover(input, row, open, cx),
+        grown: this.grownRow(input, view),
+        over: (row, over, cx) => this.hover(input, row, over, cx),
+        narrow: this.narrow(),
       },
       t,
     );
@@ -856,6 +874,11 @@ export default class Forge extends View {
     if (scrollTo !== null && scrollTo !== this.scrolledTo)
       handles.scroll.scroll_to_item(selectedChild);
     this.scrolledTo = scrollTo;
-    return listColumn(handles.input, this.typing, handles.scroll, children, t);
+    const leave = (cx: Context) => {
+      this.over = null;
+      this.grown = null;
+      cx.notify();
+    };
+    return listColumn(handles.input, this.typing, handles.scroll, children, leave, t);
   }
 }

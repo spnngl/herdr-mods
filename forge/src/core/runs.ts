@@ -3,7 +3,7 @@ import type { Account, CiState, ForgeError, Listing, Run } from "./model";
 import { onSpaceBranch, spaceTracks } from "./links";
 import type { SpaceRepos } from "./git";
 import { byTime, sorted } from "./sorted";
-import { runTime } from "./stats";
+import { runProgress, runTime } from "./stats";
 import type { HistoryOf } from "./stats";
 import { shownValue } from "./store";
 import type { EntryState } from "./store";
@@ -151,6 +151,7 @@ export function runsView(
           url: run.url,
           age: age(movedAt(run), now),
           time: runTime(run, pastOf(account), now),
+          progress: runProgress(run, pastOf(account), now),
           spaces: chipsOf(known, on),
         },
       });

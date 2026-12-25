@@ -211,10 +211,13 @@ export function parseCache(text: string | null): AccountCache {
 
 /** How many bytes `text` takes in UTF-8, as Herdr counts its limit. */
 export function utf8Bytes(text: string): number {
-  let bytes = 0;
-  for (const char of text) {
+  // Counting each character of a whole cache overruns Herdr's 500 ms per task
+  // on a busy machine, so the ASCII, nearly all of it, is counted at once.
+  const wide = text.replaceAll(/[\0-\u007F]+/g, "");
+  let bytes = text.length - wide.length;
+  for (const char of wide) {
     const code = char.codePointAt(0) ?? 0;
-    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x1_00_00 ? 3 : 4;
+    bytes += code < 0x800 ? 2 : code < 0x1_00_00 ? 3 : 4;
   }
   return bytes;
 }

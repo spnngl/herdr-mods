@@ -47,7 +47,7 @@ shared state): the changes become toasts, so two copies never post the
 same one, and a restart posts nothing old. The selected row → its target
 (`core/target.ts`: account, PR, branch or inbox item) → its detail and job
 logs, and the writes it offers. The row under the pointer gets its detail
-the same way, for its card (`core/card.ts`). Why a PR cannot merge is worked
+the same way, to grow in place (`core/grown.ts`). Why a PR cannot merge is worked
 out from both (`core/blockers.ts`). The Actions tab (`core/runs.ts`) lists
 the workflow runs on the heads of each listing's PRs and branches
 (`Adapter.runs`, `null` where a forge has none yet), read only while a
