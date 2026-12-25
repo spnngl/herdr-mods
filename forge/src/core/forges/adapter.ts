@@ -16,6 +16,7 @@ import type {
   PullRequest,
   RetryScope,
   Role,
+  Run,
   WriteError,
 } from "../model";
 import type { Http, LogPorts } from "../ports";
@@ -68,6 +69,18 @@ export interface Adapter {
   detail(account: Account, http: Http, pr: PullRequest): Promise<Result<Detail, ForgeError>>;
   /** A branch's head commit jobs, with no body or discussion. */
   branchDetail(account: Account, http: Http, ref: BranchRef): Promise<Result<Detail, ForgeError>>;
+  /**
+   * The workflow runs on the head of each PR, then of each branch; one the
+   * forge no longer has is left out. `null` where forge does not read them yet.
+   */
+  readonly runs:
+    | ((
+        account: Account,
+        http: Http,
+        prs: readonly PullRequest[],
+        refs: readonly BranchRef[],
+      ) => Promise<Result<readonly Run[], ForgeError>>)
+    | null;
   /** A job's log, or the browser with why not. Only for a job the forge controls. */
   log(account: Account, ports: LogPorts, job: Job): Promise<LogResult>;
   /**

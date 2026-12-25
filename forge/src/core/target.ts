@@ -32,7 +32,10 @@ export function targetOf(accounts: readonly AccountInput[], row: Row): Target | 
         if (account.id === row.account)
           return { key: row.id, account, subject: { kind: "inbox" }, unread: [row.thread] };
         break;
-      case "pr": {
+      case "pr":
+      case "branch":
+      case "run": {
+        // A PR's key and a branch's never look alike, and a run has one or the other.
         const pr = listing.prs.find((candidate) => candidate.key === row.key);
         if (pr !== undefined) {
           const unread = listing.inbox
@@ -41,9 +44,6 @@ export function targetOf(accounts: readonly AccountInput[], row: Row): Target | 
           const stack = stackFacts(listing, pr);
           return { key: row.key, account, subject: { kind: "pr", pr, stack }, unread };
         }
-        break;
-      }
-      case "branch": {
         const branch = listing.branches.find((candidate) => branchKey(candidate.ref) === row.key);
         if (branch !== undefined)
           return { key: row.key, account, subject: { kind: "branch", branch }, unread: [] };

@@ -1,5 +1,6 @@
 import { mergeBlockers, mergeText, someNames } from "./blockers";
 import type { Blocker } from "./blockers";
+import { runJobs } from "./detail";
 import { byCiRank } from "./model";
 import type { CiState, Detail, DiffSize, Job, PullRequest } from "./model";
 import { sorted } from "./sorted";
@@ -51,9 +52,9 @@ const line = (text: string, tone: Tone = "plain"): CardLine => ({ text, tone });
 
 const LOADING = line("Loading…", "muted");
 
-function ciLines(jobs: readonly Job[]): CardLine[] {
+function ciLines(jobs: readonly Job[], none = "No checks"): CardLine[] {
   const counts = jobCounts(jobs);
-  if (counts === null) return [line("No checks", "muted")];
+  if (counts === null) return [line(none, "muted")];
   const failing = jobs.filter((job) => job.state === "failure").map((job) => job.name);
   return [
     line(`CI: ${counts}`),
@@ -112,6 +113,15 @@ export function cardView(row: Row, pr: PullRequest | null, detail: Detail | null
         ref: row.repo,
         title: row.branch,
         lines: detail === null ? [LOADING] : ciLines(detail.jobs),
+      };
+    case "run":
+      return {
+        ref: row.repo,
+        title: row.subject,
+        lines: [
+          line(`${row.workflow} · ${row.event.replaceAll("_", " ")}`, "muted"),
+          ...(detail === null ? [LOADING] : ciLines(runJobs(detail.jobs, row.run), "No job ran")),
+        ],
       };
     case "inbox":
       return {

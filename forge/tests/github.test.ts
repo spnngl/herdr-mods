@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import * as fc from "fast-check";
 import fixture from "./fixtures/github/list.json";
 import { createGithub, github, graphqlUrl } from "../src/core/forges/github";
 import { ROLES } from "../src/core/model";
@@ -888,5 +889,103 @@ describe("states", () => {
     const { http, seen } = server(() => json({}));
     expect(await github.states(gh, http, [])).toEqual(ok(new Map()));
     expect(seen).toEqual([]);
+  });
+});
+
+const runSuite = (id: number, status = "COMPLETED", conclusion: string | null = "SUCCESS") => ({
+  status,
+  conclusion,
+  workflowRun: {
+    databaseId: id,
+    event: "push",
+    url: `https://run/${id}`,
+    createdAt: "2026-12-01T10:00:00Z",
+    updatedAt: "2026-12-01T11:00:00Z",
+    workflow: { name: "ci" },
+  },
+});
+
+const prWith = (id: string, suites: readonly unknown[]) => ({
+  id,
+  commits: { nodes: [{ commit: { checkSuites: { nodes: suites } } }] },
+});
+
+describe("runs", () => {
+  const otherApp = { status: "QUEUED", conclusion: null, workflowRun: null };
+
+  test("maps the runs of each PR, then of each branch, and leaves the rest out", async () => {
+    const { http } = fakeGithub({
+      nodes: {
+        id1: prWith("id1", [runSuite(1), otherApp, runSuite(2, "IN_PROGRESS", null)]),
+        id2: { id: "id2", commits: { nodes: [] } },
+      },
+      repos: {
+        "org/repo": {
+          heads: {
+            main: { checkSuites: { nodes: [runSuite(3, "COMPLETED", "FAILURE")] } },
+            tag: {},
+          },
+        },
+      },
+    });
+    const found = await github.runs?.(
+      gh,
+      http,
+      [openPr(1), openPr(2)],
+      [
+        ref("org/repo", "main"),
+        ref("org/repo", "tag"),
+        ref("org/repo", "gone"),
+        ref("org/none", "main"),
+      ],
+    );
+    const rest = {
+      workflow: "ci",
+      event: "push",
+      createdAt: "2026-12-01T10:00:00Z",
+      updatedAt: "2026-12-01T11:00:00Z",
+    };
+    const head = openPr(1).key;
+    expect(found).toEqual(
+      ok([
+        { id: 1, head, state: "success", url: "https://run/1", ...rest },
+        { id: 2, head, state: "running", url: "https://run/2", ...rest },
+        {
+          id: 3,
+          head: "github.com/org/repo@main",
+          state: "failure",
+          url: "https://run/3",
+          ...rest,
+        },
+      ]),
+    );
+  });
+
+  test("leaves out a PR GitHub no longer has", async () => {
+    const { http } = fakeGithub({ nodes: { id1: prWith("id1", [runSuite(1)]) } });
+    const found = await github.runs?.(gh, http, [openPr(1), openPr(2)], []);
+    expect(found).toMatchObject(ok([{ id: 1 }]));
+  });
+
+  test("asks nothing without a PR or a branch", async () => {
+    const { http, seen } = fakeGithub({});
+    expect(await github.runs?.(gh, http, [], [])).toEqual(ok([]));
+    expect(seen).toEqual([]);
+  });
+
+  test("fails when the PRs or the branches fail", async () => {
+    const error = err({ kind: "network", message: "down" });
+    expect<unknown>(await github.runs?.(gh, down, [openPr(1)], [])).toEqual(error);
+    expect<unknown>(await github.runs?.(gh, down, [], [ref("org/repo", "main")])).toEqual(error);
+  });
+
+  test("never throws on any answer", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.jsonValue(), async (body) => {
+        const { http } = server(() => json({ data: body }));
+        const found = await github.runs?.(gh, http, [openPr(1)], [ref("org/repo", "main")]);
+        expect(typeof found?.ok).toBe("boolean");
+      }),
+    );
   });
 });

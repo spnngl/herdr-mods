@@ -9,11 +9,12 @@ import type { SpaceFolder, SpaceGit } from "../core/git";
 import { authedHttp } from "../core/http";
 import { accountQueries, fetchListing } from "../core/listing";
 import { repoKey } from "../core/model";
-import type { Account, AccountId, ForgeError, Listing, RepoRef } from "../core/model";
+import type { Account, AccountId, ForgeError, Listing, RepoRef, Run } from "../core/model";
 import type { Http } from "../core/ports";
 import { err, ok } from "../core/result";
 import { createStore, shownValue } from "../core/store";
 import type { Copy, Store } from "../core/store";
+import type { RunsState } from "../core/runs";
 import { readRepos } from "../core/view";
 import type { SpaceInput } from "../core/view";
 import { badgeText, minePrs } from "../core/notify";
@@ -29,6 +30,8 @@ export interface PollRequest {
   readonly now: number;
   readonly visible: boolean;
   readonly force: boolean;
+  /** The copy shows the Actions tab: keep the runs fresh too. */
+  readonly runs: boolean;
 }
 
 /** What every copy of the mod shares: the config and the stores. */
@@ -36,6 +39,8 @@ export interface Forge {
   readonly configPath: string;
   /** Listings by account id. */
   readonly accounts: Store<Listing, ForgeError>;
+  /** `account`'s workflow runs; `null` where its forge lists none yet. */
+  runs(account: Account): RunsState | null;
   config(): ConfigState;
   /** Bumps when anything a copy shows changed. */
   version(): number;
@@ -73,6 +78,7 @@ function createForge(): Forge {
   let tokens: Tokens = createTokens(herdrExec, Date.now);
   const readGit = createGitReader(herdrExec);
   const accounts = createStore<Listing, ForgeError>(Date.now);
+  const runs = createStore<readonly Run[], ForgeError>(Date.now);
   const gits = createStore<SpaceGit, string>(Date.now);
 
   const accountsOf = (): Config["accounts"] => (config.kind === "ok" ? config.config.accounts : []);
@@ -94,11 +100,46 @@ function createForge(): Forge {
       }
     });
 
+  /**
+   * Loads the runs of what each account lists. A copy that does not show them
+   * asks for none, but stays alive for the loads it started.
+   */
+  const pollRuns = (copy: Copy, current: Config, request: PollRequest): void => {
+    const { now, visible, force } = request;
+    if (!visible || !request.runs) {
+      runs.tick(copy, now);
+      return;
+    }
+    const jobs = current.accounts.flatMap((account) => {
+      const load = adapterFor(account.forge).runs;
+      const listing = shownValue(accounts.state(account.id));
+      if (load === null || listing === null) return [];
+      const { prs, branches } = listing;
+      // A push moves a head: its runs are asked for at once.
+      const heads = [...prs.map((pr) => pr.head.sha), ...branches.map((branch) => branch.url)];
+      return [
+        {
+          key: account.id,
+          signature: [configVersion, refreshes.get(account.id) ?? 0, ...heads].join("\0"),
+          load: async () =>
+            load(
+              account,
+              authedHttp(herdrFetch, tokens, account),
+              prs,
+              branches.map((branch) => branch.ref),
+            ),
+        },
+      ];
+    });
+    runs.poll(copy, jobs, { now, maxAgeMs: current.pollSeconds * 1000, force });
+  };
+
   return {
     configPath,
     accounts,
+    runs: (account) => (adapterFor(account.forge).runs === null ? null : runs.state(account.id)),
     config: () => config,
-    version: () => accounts.version + gits.version + configVersion,
+    version: () => accounts.version + runs.version + gits.version + configVersion,
     async reloadConfig() {
       reads += 1;
       const read = reads;
@@ -141,7 +182,9 @@ function createForge(): Forge {
     refresh(account) {
       refreshes.set(account, (refreshes.get(account) ?? 0) + 1);
     },
-    poll(copy, current, { now, visible, force }) {
+    poll(copy, current, request) {
+      const { now, visible, force } = request;
+      pollRuns(copy, current, request);
       showBadge(
         badgeText(
           current.badge,

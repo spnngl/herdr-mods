@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MERGE_METHODS, ROLES, openedAt, prKey } from "../model";
+import { MERGE_METHODS, ROLES, branchKey, openedAt, prKey } from "../model";
 import type {
   PrRef,
   Account,
@@ -24,6 +24,7 @@ import type {
   RepoRef,
   Review,
   Role,
+  Run,
   Subject,
   Verdict,
   WriteError,
@@ -110,11 +111,25 @@ const CHECK_FIELDS = `checkSuites(first: 50) {
   nodes {
     app { name }
     repository { nameWithOwner }
-    workflowRun { databaseId workflow { name } }
+    workflowRun { databaseId event workflow { name } }
     checkRuns(first: 100) { nodes { databaseId name status conclusion detailsUrl url } }
   }
 }
 status { contexts { context state targetUrl } }`;
+
+// Without its jobs, which the detail has: they would cost ten times the points.
+const RUN_FIELDS = `checkSuites(first: 50) {
+  nodes {
+    status conclusion
+    workflowRun { databaseId event url createdAt updatedAt workflow { name } }
+  }
+}`;
+
+const RUNS_QUERY = `query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequest { id commits(last: 1) { nodes { commit { ${RUN_FIELDS} } } } }
+  }
+}`;
 
 const COMMENT_FIELDS = "author { login } body createdAt url";
 
@@ -244,7 +259,11 @@ const ChecksSchema = z.object({
         app: z.object({ name: z.string() }).nullable(),
         repository: z.object({ nameWithOwner: z.string() }),
         workflowRun: z
-          .object({ databaseId: z.number().int(), workflow: z.object({ name: z.string() }) })
+          .object({
+            databaseId: z.number().int(),
+            event: z.string(),
+            workflow: z.object({ name: z.string() }),
+          })
           .nullable(),
         checkRuns: z.object({ nodes: z.array(CheckRunSchema) }),
       }),
@@ -260,6 +279,50 @@ const ChecksSchema = z.object({
     .nullable(),
 });
 type Checks = z.infer<typeof ChecksSchema>;
+
+const RunSuitesSchema = z.object({
+  nodes: z.array(
+    z.object({
+      status: z.string(),
+      conclusion: z.string().nullable(),
+      // Checks of another app than Actions.
+      workflowRun: z
+        .object({
+          databaseId: z.number().int(),
+          event: z.string(),
+          url: z.string(),
+          createdAt: z.string(),
+          updatedAt: z.string(),
+          workflow: z.object({ name: z.string() }),
+        })
+        .nullable(),
+    }),
+  ),
+});
+
+// A PR deleted since the listing is `null`.
+const RunsSchema = z.object({
+  nodes: z.array(
+    z
+      .object({
+        id: z.string(),
+        commits: z.object({
+          nodes: z.array(z.object({ commit: z.object({ checkSuites: RunSuitesSchema }) })),
+        }),
+      })
+      .nullable(),
+  ),
+});
+
+// A repo or branch that does not exist is `null`; a ref to a tag has no `checkSuites`.
+const BranchRunsSchema = z.record(
+  z.string(),
+  z
+    .object({
+      ref: z.object({ target: z.object({ checkSuites: RunSuitesSchema.optional() }) }).nullable(),
+    })
+    .nullable(),
+);
 
 const CommentSchema = z.object({
   author: z.object({ login: z.string() }).nullable(),
@@ -714,14 +777,79 @@ async function branchCi(
   );
 }
 
-function runState(run: z.infer<typeof CheckRunSchema>): CiState {
+const branchRunsQuery = (count: number): string =>
+  perRepoQuery(
+    count,
+    (i) => `    ref(qualifiedName: $b${i}) {
+      target { ... on Commit { ${RUN_FIELDS} } }
+    }`,
+  );
+
+const toRuns = (head: string, suites: z.infer<typeof RunSuitesSchema>): Run[] =>
+  suites.nodes.flatMap(({ workflowRun: run, ...suite }) =>
+    run === null
+      ? []
+      : [
+          {
+            id: run.databaseId,
+            head,
+            workflow: run.workflow.name,
+            event: run.event,
+            state: runState(suite),
+            url: run.url,
+            createdAt: run.createdAt,
+            updatedAt: run.updatedAt,
+          },
+        ],
+  );
+
+async function runs(
+  account: Account,
+  http: Http,
+  prs: readonly PullRequest[],
+  refs: readonly BranchRef[],
+): Promise<Result<Run[], ForgeError>> {
+  const keys = new Map(prs.map((pr) => [pr.id, pr.key]));
+  const [onPrs, onBranches] = await Promise.all([
+    inChunks([...keys.keys()], NODES_CHUNK, (ids) =>
+      graphql(account, http, RUNS_QUERY, { ids }, RunsSchema),
+    ),
+    inChunks(refs, BRANCH_CHUNK, (chunk) =>
+      graphql(
+        account,
+        http,
+        branchRunsQuery(chunk.length),
+        perRepoVariables(chunk, (name) => `refs/heads/${name}`),
+        BranchRunsSchema,
+      ),
+    ),
+  ]);
+  if (!onPrs.ok) return onPrs;
+  if (!onBranches.ok) return onBranches;
+  return ok([
+    ...onPrs.value.flatMap(([, { nodes }]) =>
+      nodes.flatMap((node) => {
+        const head = node === null ? undefined : keys.get(node.id);
+        const commit = node?.commits.nodes[0]?.commit;
+        return head === undefined || commit === undefined ? [] : toRuns(head, commit.checkSuites);
+      }),
+    ),
+    ...byAlias(onBranches.value).flatMap(([ref, repo]) => {
+      const suites = repo?.ref?.target.checkSuites;
+      return suites === undefined ? [] : toRuns(branchKey(ref), suites);
+    }),
+  ]);
+}
+
+function runState(run: Pick<z.infer<typeof CheckRunSchema>, "status" | "conclusion">): CiState {
   if (run.status !== "COMPLETED") return RUN_STATUS[run.status] ?? "queued";
   return CONCLUSION[run.conclusion ?? ""] ?? "neutral";
 }
 
 /**
  * A commit's jobs: Actions jobs by workflow, other checks by app, then
- * commit statuses. A job run again keeps only its latest run.
+ * commit statuses. A job run again keeps only its latest run; a push and a
+ * pull request each run their own.
  */
 function toJobs(account: Account, checks: Checks, statusUrl: string): Job[] {
   const latest = new Map<string, { readonly runId: number; readonly job: Job }>();
@@ -733,7 +861,7 @@ function toJobs(account: Account, checks: Checks, statusUrl: string): Job[] {
     const workflow = suite.workflowRun;
     const group = workflow?.workflow.name ?? suite.app?.name ?? "Checks";
     for (const run of suite.checkRuns.nodes) {
-      const key = `${group}\0${run.name}`;
+      const key = `${group}\0${workflow?.event ?? ""}\0${run.name}`;
       const seen = latest.get(key);
       if (seen !== undefined && seen.runId > run.databaseId) continue;
       latest.set(key, {
@@ -1003,6 +1131,7 @@ export function createGithub(now: () => number): Adapter {
     branchCi,
     detail,
     branchDetail,
+    runs,
     log,
     merge,
     async approve(account, http, pr) {

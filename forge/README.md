@@ -159,6 +159,7 @@ refresh, toast and count in the badge.
 | `enter`             | `open`                    | Open the detail; on a check, its log                                             |
 | `tab`               | `switch`                  | Switch between the list and the detail                                           |
 | `/`                 | `filter`                  | Filter by repo, title, author, #N or !N                                          |
+| `p`                 | `view`                    | Switch between the PRs and the Actions runs                                      |
 | `o`                 | `browser`                 | Open in the browser                                                              |
 | `s`                 | `space`                   | Go to the space on this PR's branch                                              |
 | `r`                 | `refresh`                 | Refresh now (in a log: read it again)                                            |

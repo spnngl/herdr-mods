@@ -29,7 +29,7 @@ file. The bundle is committed, so installing a mod needs no toolchain.
   runtime global. All bun tests target it.
 - `host/`: binds the ports to Herdr's `fetch` and `exec`, and creates the
   module's one config, token cache and stores (accounts, spaces' git,
-  details, logs). Their logic is in `core/`.
+  details, logs, runs). Their logic is in `core/`.
 - `ui/`: turns view models into elements. Holds no logic worth a test.
 - `main.ts`: the `View` Herdr loads. Parses props, wires host to ui, and
   does what `core/keys.ts` says a key asks for, with the keys
@@ -48,7 +48,10 @@ same one, and a restart posts nothing old. The selected row → its target
 (`core/target.ts`: account, PR, branch or inbox item) → its detail and job
 logs, and the writes it offers. The row under the pointer gets its detail
 the same way, for its card (`core/card.ts`). Why a PR cannot merge is worked
-out from both (`core/blockers.ts`). Details are also fetched ahead, two at a
+out from both (`core/blockers.ts`). The Actions tab (`core/runs.ts`) lists
+the workflow runs on the heads of each listing's PRs and branches
+(`Adapter.runs`, `null` where a forge has none yet), read only while a
+visible copy shows it; a run's target is its PR or branch. Details are also fetched ahead, two at a
 time and only while Herdr is visible (`core/prefetch.ts`): the rows around
 each selection, the PRs that wait on you or are assigned to you, and the
 failing job logs of your PRs (which the Fix CI prompt then reuses). A
@@ -66,7 +69,7 @@ handoff in a space) → refresh.
 - A view holds one `state` field typed as a union, switched exhaustively
   with `satisfies never`.
 - One poller per module, and one store per kind (accounts, spaces' git,
-  details, logs), shared by every copy of the mod (window, tab, panel). The
+  details, logs, runs), shared by every copy of the mod (window, tab, panel). The
   detail store keeps what each live copy selects or hovers.
 - Persisted state lives in `shared("forge.state")`. Every mod can read it,
   and `setShared` re-renders every mod: write on change only (through

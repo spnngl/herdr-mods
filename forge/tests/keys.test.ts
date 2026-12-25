@@ -405,6 +405,7 @@ describe("the list", () => {
     ["s", { kind: "space", id: "s1" }],
     ["r", { kind: "refresh" }],
     ["/", { kind: "filter" }],
+    ["p", { kind: "view" }],
     ["z", null],
     ["1", { kind: "accounts", index: 0 }],
     ["2", { kind: "accounts", index: 1 }],

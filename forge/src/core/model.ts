@@ -230,6 +230,23 @@ export type ControlledJob = Job & { readonly control: Exclude<JobControl, { kind
 
 export const controlled = (job: Job): job is ControlledJob => job.control.kind !== "external";
 
+/** A workflow run on a head commit: what the Actions tab lists. */
+export interface Run {
+  /** The forge's id, which its jobs name as `runId`. */
+  readonly id: number;
+  /** The PR or branch whose head it ran on: a `PrKey`, or `host/path@branch`. */
+  readonly head: string;
+  readonly workflow: string;
+  /** What started it: `pull_request`, `push`, `schedule`, ... */
+  readonly event: string;
+  readonly state: CiState;
+  readonly url: string;
+  /** ISO 8601, as is `updatedAt`. */
+  readonly createdAt: string;
+  /** When it ended, once it has. */
+  readonly updatedAt: string;
+}
+
 /** Re-run a run's failed jobs, or one job. */
 export type RetryScope = "failed" | "job";
 

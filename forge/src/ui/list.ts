@@ -9,6 +9,7 @@ import type {
   ListView,
   PrRow,
   Row,
+  RunRow,
   SpaceChip,
   StackCell,
 } from "../core/view";
@@ -199,6 +200,17 @@ function inboxRow(row: InboxRow, t: Theme): Element {
     .child(div().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
 }
 
+function runRow(row: RunRow, show: ListHandlers["space"], t: Theme): Element {
+  return h_flex()
+    .gap(8)
+    .child(ciCell(row.ci, t))
+    .child(div().flex_none().text_size(12).text_color(t.muted_foreground).child(row.repo))
+    .child(div().flex_none().max_w(160).truncate().text_color(t.foreground).child(row.workflow))
+    .child(div().flex_1().min_w(0).truncate().text_color(t.muted_foreground).child(row.subject))
+    .children(spaceChips(row.spaces, show, t))
+    .child(div().w(28).flex_none().text_size(11).text_color(t.muted_foreground).child(row.age));
+}
+
 function content(item: Row, handlers: ListHandlers, t: Theme): Element {
   switch (item.kind) {
     case "pr":
@@ -207,6 +219,8 @@ function content(item: Row, handlers: ListHandlers, t: Theme): Element {
       return branchRow(item, handlers.space, t);
     case "inbox":
       return inboxRow(item, t);
+    case "run":
+      return runRow(item, handlers.space, t);
     default:
       item satisfies never;
       throw new Error("unknown row");
@@ -247,7 +261,9 @@ export function sections(
   handlers: ListHandlers,
   t: Theme,
 ): { children: Element[]; selectedChild: number } {
-  const children: Element[] = [];
+  const children: Element[] = view.notes.map((note) =>
+    div().px(14).py(4).text_size(12).text_color(t.muted_foreground).child(note),
+  );
   let selectedChild = -1;
   for (const section of view.sections) {
     children.push(
@@ -272,7 +288,7 @@ export function sections(
       children.push(rowElement(item, handlers, t));
     }
   }
-  if (view.rows.length === 0) {
+  if (view.rows.length === 0 && view.notes.length === 0) {
     children.push(v_flex().p(14).text_color(t.muted_foreground).child("Nothing here."));
   }
   return { children, selectedChild };

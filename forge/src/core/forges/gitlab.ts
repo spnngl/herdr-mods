@@ -792,6 +792,7 @@ export const gitlab: Adapter = {
   branchCi,
   detail,
   branchDetail,
+  runs: null,
   log,
   async merge(account, http, pr, method, deleteBranch) {
     if (pr.head.sha === "") return NO_HEAD;

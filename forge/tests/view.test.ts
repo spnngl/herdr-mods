@@ -682,7 +682,7 @@ describe("detailView of the new rows", () => {
       pipelines: [{ repo: REPO, branch: "main" }],
     };
     const row = listView({ ...input, sections: ["pipelines"] }).rows[0];
-    if (row === undefined) throw new Error("no row");
+    if (row?.kind !== "branch") throw new Error("no branch row");
     expect(detailIn(input.accounts, row, NOW)).toEqual({
       title: "main",
       ref: "org/repo",

@@ -211,6 +211,7 @@ describe("fetchListing", () => {
       },
       detail: notListing,
       branchDetail: notListing,
+      runs: null,
       log: notListing,
       merge: notListing,
       approve: notListing,
