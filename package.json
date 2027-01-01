@@ -16,7 +16,7 @@
     "typescript": "7.1.2"
   },
   "overrides": {
-    "minimatch": "11.0.30",
+    "minimatch": "11.0.31",
     "qs": "6.17.2"
   }
 }
